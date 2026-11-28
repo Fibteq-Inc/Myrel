@@ -438,6 +438,37 @@ describe("coordinator and thread agent", () => {
     ws.close();
   });
 
+  it("tells the coordinator a thread waiting on it runs no turn, though its status still says working", async () => {
+    const prompts: string[] = [];
+    setFakeModel((req) => {
+      if (req.turns > 1) return { text: "", toolCalls: [] };
+      prompts.push(req.prompt);
+      // The request is left unanswered, so the thread stays waiting on the coordinator.
+      if (req.prompt.includes("Requests from thread agents")) return { text: "", toolCalls: [] };
+      const id = newMessageId(req.prompt);
+      return id && req.prompt.includes("render the cliff")
+        ? { text: "", toolCalls: [call("start_thread", { message_id: id, title: "Cliff shots", instructions: "Render the cliff.", project_ack: "On it." })] }
+        : { text: "", toolCalls: [] };
+    });
+    const play: Play = async (turn) => {
+      await turn.call("request_coordinator", { kind: "routing", reason: "Give me the shared editor when it is free." });
+    };
+    const { ws, agent } = await setup(play);
+    ws.send(JSON.stringify({ type: "message.send", body: "render the cliff" }));
+    const thread: Thread = await until(async () => (await agent.listThreads())[0], "thread");
+    await until(() => (prompts.some((p) => p.includes("Requests from thread agents")) ? true : null), "the request");
+    const agentOf = await getAgentByName(env.THREAD_AGENT, thread.id);
+    await until(async () => ((await agentOf.turnState()) === "idle" ? true : null), "thread turn over");
+    expect((await agent.getThread(thread.id))?.status).toBe("working");
+
+    ws.send(JSON.stringify({ type: "message.send", body: "what is running now?" }));
+    const asked = await until(() => prompts.find((p) => p.includes("what is running now?")) ?? null, "coordinator turn");
+    expect(asked).toContain(`[${thread.id}] "Cliff shots" · working · started on`);
+    expect(asked).toContain("no turn running now: it is idle, waiting for your answer or note");
+    expect(asked).not.toContain("a turn is running now");
+    ws.close();
+  });
+
   it("keeps a thread on its person's computer when the coordinator passes it news nobody asked for in the chat", async () => {
     setFakeModel((req) => {
       if (req.turns > 1) return { text: "", toolCalls: [] };
@@ -1164,6 +1195,33 @@ describe("coordinator and thread agent", () => {
     });
     expect(prompt.trim().split("\n").at(-1)).toContain("Each NEW project chat message needs its own handling");
     expect(prompt.trim().split("\n").at(-1)).toContain("[cmsg_A]");
+  });
+
+  it("says in the coordinator's thread list which threads really run a turn now", () => {
+    const thread = (id: string, title: string, status: Thread["status"]) =>
+      ({ id, title, status, rootMessageId: "cmsg_R", resolved: false, createdAt: "", updatedAt: "" }) as unknown as Thread;
+    const prompt = coordinatorPrompt({
+      projectName: "P",
+      names: {},
+      chat: [],
+      threads: [thread("thr_A", "Runs", "working"), thread("thr_B", "Queued", "working"), thread("thr_C", "Waits", "working"), thread("thr_D", "Ready", "review_ready")],
+      turns: {
+        thr_A: { state: "running", label: "Bash: render" },
+        thr_B: { state: "queued", label: 'Queued: "Runs" is working in this folder' },
+        thr_C: { state: "idle" },
+        thr_D: { state: "idle" },
+      },
+      routines: [],
+      inbox: [],
+      knowledge: { instructions: "", memoryIndex: "", memory: [], files: [], moreFiles: 0 },
+      now: new Date("2026-10-23T09:30:05Z"),
+      defaultTimezone: "UTC",
+    });
+    expect(prompt).toContain('"Runs" · working · started on cmsg_R · a turn is running now\n');
+    expect(prompt).not.toContain("Bash: render");
+    expect(prompt).toContain('"Queued" · working · started on cmsg_R · a turn is due and waiting to start: Queued: "Runs" is working in this folder');
+    expect(prompt).toContain('"Waits" · working · started on cmsg_R · no turn running now: it is idle, waiting for your answer or note');
+    expect(prompt).toContain('"Ready" · review_ready · started on cmsg_R · no turn running now\n');
   });
 
   it("puts the time last in the coordinator's prompt, so turns share a prefix for the prompt cache", () => {
