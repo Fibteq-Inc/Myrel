@@ -344,6 +344,11 @@ export const tr: Catalog = {
   "decision.inMessage": "Mesajla yanıtlandı",
   "decision.step": "Soru {n} / {total}",
   "decision.danger": "Dikkat: bu geri alınamaz",
+  "decision.change": "Değiştir",
+  "decision.changeCancel": "Vazgeç",
+  "decision.own": "Kendi cevabımı yazayım",
+  "decision.ownPlaceholder": "Cevabın…",
+  "decision.ownSend": "Gönder",
 
   // Thread status
   "status.working": "Çalışıyor",

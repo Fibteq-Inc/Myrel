@@ -243,6 +243,9 @@ function renderPullRequest(pr: PullRequest): string {
   return `- ${pr.repo}#${pr.number} "${pr.title}" ${pr.url}: ${pr.draft && pr.state === "open" ? "draft" : pr.state}, ${ci}${review}`;
 }
 
+/** A question as an agent writes it: Myrel marks it as the agent's own (Decision.fromAgent). */
+const AgentDecision = Decision.omit({ fromAgent: true });
+
 /** The message body of choice cards: their context, then one card per question, answered in turn. */
 export function decisionCard(decisions: Decision[], context?: string): string {
   return [context, ...decisions.map((d) => formatDecision(d))].filter(Boolean).join("\n\n");
@@ -315,10 +318,10 @@ export function threadTools(host: ThreadHost): Tool[] {
       name: "ask_decision",
       description:
         "Ask the person to choose, shown as a card with buttons. Options: 2 to 4, each a 1-2 word label and a one-sentence consequence. Mark one as recommended (0-based index). The coordinator sees it first and answers it when the project's memory, instructions or an earlier decision already settle it; otherwise the card goes to the person. Several choices at once go in one call (more_questions), never in several calls: the person answers them one by one in a single card, and you get every answer together, each naming its question.",
-      input: Decision.extend({
+      input: AgentDecision.extend({
         context: z.string().max(1200).optional(),
         more_questions: z
-          .array(Decision)
+          .array(AgentDecision)
           .max(MAX_DECISION_QUESTIONS - 1)
           .optional()
           .describe("Further questions asked together with this one, each with its own 2 to 4 options; the coordinator settles each on its own."),
@@ -330,7 +333,8 @@ export function threadTools(host: ThreadHost): Tool[] {
           ),
       }),
       run: async ({ context, ask_person, more_questions, ...decision }) => {
-        const decisions = [decision, ...(more_questions ?? [])];
+        // The person may answer an agent's question in their own words, and change the answer later.
+        const decisions = [decision, ...(more_questions ?? [])].map((d) => ({ ...d, fromAgent: true }));
         const to = await host.askDecision({ decisions, context, askPerson: ask_person ?? false });
         if (decisions.length > 1) {
           return to === "person"

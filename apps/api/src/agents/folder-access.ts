@@ -21,6 +21,8 @@ export type AccessRequest = {
   kind?: "command" | "ssh";
   ssh?: { hostId: string; alias: string; command: string; danger: boolean };
   answer?: AccessAnswer;
+  /** Nobody answered in time (or the turn ended first): the agent carried on without it. */
+  expired?: boolean;
   /** Who answered. */
   by?: string;
   messageId?: string;
@@ -104,6 +106,19 @@ export function answeredAccessMessage(request: AccessRequest, language: string):
   const command = request.folder.replace(/\s+/g, " ").replaceAll("`", "'");
   const short = command.length > 160 ? `${command.slice(0, 159)}…` : command;
   return `\`${short}\`\n\n${formatDecision(commandDecision(lang))}`;
+}
+
+/**
+ * What a card nobody answered in time becomes: a line saying the agent carried on without it, and
+ * no card, so it no longer reads as waiting and a late tap does not pass for an answer.
+ */
+export function expiredAccessMessage(request: AccessRequest, language: string): string {
+  const tr = language === "tr";
+  const what = (request.kind === "ssh" && request.ssh ? `SSH ${request.ssh.alias}: ${request.ssh.command}` : request.folder).replace(/\s+/g, " ").replaceAll("`", "'");
+  const short = what.length > 160 ? `${what.slice(0, 159)}…` : what;
+  return tr
+    ? `\`${short}\`\n\nBu izne zamanında yanıt gelmedi; ajan onsuz devam etti.`
+    : `\`${short}\`\n\nNo answer came in time for this permission, so the agent carried on without it.`;
 }
 
 export function commandMessage(command: string, language: string): string {

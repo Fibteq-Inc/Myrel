@@ -347,6 +347,11 @@ export const en = {
   "decision.inMessage": "Answered in a message",
   "decision.step": "Question {n} of {total}",
   "decision.danger": "Careful: this cannot be undone",
+  "decision.change": "Change",
+  "decision.changeCancel": "Cancel",
+  "decision.own": "Write my own answer",
+  "decision.ownPlaceholder": "Your answer…",
+  "decision.ownSend": "Send",
 
   // Thread status
   "status.working": "Working",

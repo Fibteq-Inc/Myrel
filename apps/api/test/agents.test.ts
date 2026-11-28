@@ -1,4 +1,4 @@
-import { formatPlan, formatPlanUpdate, isPlanMessage, type Message, type Project, type ServerEvent, type Thread, type UsageSummary } from "@myrel/protocol";
+import { decisionsIn, formatPlan, formatPlanUpdate, isPlanMessage, type Message, type Project, type ServerEvent, type Thread, type UsageSummary } from "@myrel/protocol";
 import { getAgentByName } from "agents";
 import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
@@ -604,13 +604,13 @@ describe("coordinator and thread agent", () => {
     expect(shipCard.body.startsWith("```decision")).toBe(true);
 
     // Only the person can answer: straight to them, without the coordinator. A pick naming no option
-    // of that card goes as a plain message.
+    // of an agent's own card is the person's own words.
     ws.send(JSON.stringify({ type: "message.send", threadId: thread.id, body: "go", pick: { messageId: shipCard.id, card: 0 } }));
     await until(card("Delete the branch?"), "the card for the person");
     // The card is posted before the tool's answer gets back to the agent.
     await until(() => answers.length === 4 || null, "the agent's answer");
     expect(answers[3]).toContain("The person's choice arrives as their message");
-    expect((await messages()).find((m) => m.body === "go")?.pick).toBeUndefined();
+    expect((await messages()).find((m) => m.body === "go")?.pick).toEqual({ messageId: shipCard.id, card: 0, question: "Ship it?", own: true });
     expect(questions.some((q) => q.includes("Delete the branch?"))).toBe(false);
     expect(turns).toHaveLength(4);
     ws.close();
@@ -683,6 +683,38 @@ describe("coordinator and thread agent", () => {
     expect(prompt).toContain('(picked on the card "Ship it?" in [');
     await new Promise((r) => setTimeout(r, 300));
     expect(turns).toHaveLength(2);
+    ws.close();
+  }, 20_000);
+
+  it("takes the person's own words on an agent's card and lets them change the answer", async () => {
+    setFakeModel((req) => {
+      if (req.turns > 1) return { text: "", toolCalls: [] };
+      const id = newMessageId(req.prompt);
+      return id
+        ? { text: "", toolCalls: [call("start_thread", { message_id: id, title: "Button", instructions: "Fix the button.", project_ack: "On it." })] }
+        : { text: "", toolCalls: [] };
+    });
+    const colors = [{ label: "Blue", consequence: "" }, { label: "Red", consequence: "" }];
+    const play: Play = async (turn, index) => {
+      // Myrel marks it as the agent's own, whatever the agent sends.
+      if (index === 0) await turn.call("ask_decision", { question: "Which color?", options: colors, ask_person: true, fromAgent: false });
+    };
+    const { ws, agent, turns } = await setup(play);
+    ws.send(JSON.stringify({ type: "message.send", body: "fix the button" }));
+    const thread: Thread = await until(async () => (await agent.listThreads())[0], "thread");
+    const messages = async () => ((await agent.getThreadContext(thread.id))?.messages ?? []) as Message[];
+    const card = await until(async () => (await messages()).find((m) => m.body.includes('"question": "Which color?"')) ?? null, "the card");
+    expect(decisionsIn(card.body)[0]?.fromAgent).toBe(true);
+
+    ws.send(JSON.stringify({ type: "message.send", threadId: thread.id, body: "Green, like the logo", pick: { messageId: card.id, card: 0 } }));
+    await until(() => (turns.length === 2 ? true : null), "the turn with the person's own answer");
+    expect(turns[1]!.prompt).toContain('(answered the card "Which color?" in [' + card.id + "] in their own words) Green, like the logo");
+
+    ws.send(JSON.stringify({ type: "message.send", threadId: thread.id, body: "Red", pick: { messageId: card.id, card: 0 } }));
+    await until(() => (turns.length === 3 ? true : null), "the turn with the changed answer");
+    const changed = (await messages()).find((m) => m.body === "Red");
+    expect(changed?.pick).toEqual({ messageId: card.id, card: 0, question: "Which color?", was: "Green, like the logo" });
+    expect(turns[2]!.prompt).toContain('(changed their answer: picked on the card "Which color?" in [' + card.id + '], which they had answered with "Green, like the logo";');
     ws.close();
   }, 20_000);
 

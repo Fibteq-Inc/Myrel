@@ -16,6 +16,8 @@ import {
   createId,
   type DecisionPick,
   decisionsIn,
+  decisionState,
+  MAX_OWN_ANSWER,
   type MarkMemoryInput,
   MEMORY_INDEX,
   MemoryUpkeepMode,
@@ -470,8 +472,7 @@ export class ProjectAgent extends Agent<Env> {
         }
         // Only a new ask carries CLIs, and only ones installed on the sender's own computer.
         const clis = !event.threadId && event.clis?.length ? await this.offeredClis(userId, event.clis) : [];
-        const question = event.pick ? this.pickedQuestion(event.pick, event.threadId, event.body) : null;
-        const pick = event.pick && question !== null ? { messageId: event.pick.messageId, card: event.pick.card, question } : undefined;
+        const pick = event.pick ? (this.checkedPick(event.pick, event.threadId, event.body) ?? undefined) : undefined;
         const message = this.sendMessage({
           threadId: event.threadId,
           authorKind: "user",
@@ -736,15 +737,25 @@ export class ProjectAgent extends Agent<Env> {
   }
 
   /**
-   * The question of the card a person's tap names, when it is a card of an agent message in the same
-   * conversation and `label` is one of its options; otherwise null, and the tap is sent as a plain message.
+   * The pick a person's tap names, checked and filled in (its question; whether the reply is their own
+   * words; the answer it replaces), when it is a card of an agent message in the same conversation
+   * and `reply` is one of its options. An agent's own question (Decision.fromAgent) also takes the
+   * person's own words, and a new answer after an earlier one. Otherwise null, and the tap is sent
+   * as a plain message.
    */
-  private pickedQuestion(pick: DecisionPick, threadId: string | null, label: string): string | null {
+  private checkedPick(pick: DecisionPick, threadId: string | null, reply: string): DecisionPick | null {
     const target = this.getMessage(pick.messageId);
     if (!target || target.authorKind !== "agent" || target.threadId !== threadId) return null;
     const card = decisionsIn(target.body)[pick.card];
-    const key = label.trim().toLocaleLowerCase();
-    return card?.options.some((o) => o.label.trim().toLocaleLowerCase() === key) ? card.question : null;
+    if (!card) return null;
+    const key = reply.trim().toLocaleLowerCase();
+    const own = !card.options.some((o) => o.label.trim().toLocaleLowerCase() === key);
+    if (own && (!card.fromAgent || !reply.trim() || reply.length > MAX_OWN_ANSWER)) return null;
+    const checked: DecisionPick = { messageId: pick.messageId, card: pick.card, question: card.question, ...(own && { own: true }) };
+    if (!card.fromAgent) return checked;
+    const after = this.sql<MessageRow>`SELECT * FROM messages WHERE thread_id IS ${threadId} AND seq > ${target.seq} ORDER BY seq`.map((r) => this.toMessage(r));
+    const was = decisionState([target, ...after]).answers.get(target.id)?.[pick.card];
+    return was === undefined ? checked : { ...checked, was: (was ?? "").slice(0, MAX_OWN_ANSWER) };
   }
 
   /** Replaces a message's body and tells every client. Callable over RPC. */
