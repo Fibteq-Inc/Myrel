@@ -497,6 +497,43 @@ describe("coordinator and thread agent", () => {
     ws.close();
   });
 
+  it("keeps a thread on its person's computer when the coordinator follows it up from a routine it made itself", async () => {
+    let threadId = "";
+    setFakeModel((req) => {
+      if (req.turns > 1) return { text: "", toolCalls: [] };
+      if (req.prompt.includes("## Routines that just ran")) {
+        // Its own check-in ran: it nudges the open thread instead of starting one.
+        return { text: "", toolCalls: [call("message_thread", { thread_id: threadId, note: "Your turn with the editor.", project_ack: "Nudged it." })] };
+      }
+      const id = newMessageId(req.prompt);
+      return id
+        ? { text: "", toolCalls: [call("start_thread", { message_id: id, title: "Screens", instructions: "Take the screenshots.", project_ack: "On it." })] }
+        : { text: "", toolCalls: [] };
+    });
+    const play: Play = async (turn, index) => {
+      await turn.call("reply", { text: index === 0 ? "Waiting for the editor." : "Taking them on the computer." });
+    };
+    const { ws, agent, turns } = await setup(play);
+    ws.send(JSON.stringify({ type: "message.send", body: "take the screenshots" }));
+    const thread: Thread = await until(async () => (await agent.listThreads())[0], "thread");
+    threadId = thread.id;
+    const bodies = async () => ((await agent.getThreadContext(thread.id))?.messages ?? []).map((m: Message) => m.body);
+    await until(async () => (await bodies()).includes("Waiting for the editor.") || null, "the first turn");
+    const threadAgent = await getAgentByName(env.THREAD_AGENT, thread.id);
+    await until(async () => ((await threadAgent.turnState()) === "idle" ? true : null), "first turn over");
+
+    const routine = await agent.createRoutine(
+      { name: "Check in", prompt: "Look at the open threads.", target: { kind: "coordinator" }, schedule: { kind: "once", at: new Date(Date.now() + 3600_000).toISOString() } },
+      "agent",
+    );
+    await agent.runRoutineNow(routine.id);
+    // Not a turn for nobody in the cloud: the same computer, for the person the thread works for.
+    await until(async () => (await bodies()).includes("Taking them on the computer.") || null, "the follow-up turn on the computer");
+    expect(turns).toHaveLength(2);
+    expect(turns[1]!.prompt).toContain("Your turn with the editor.");
+    ws.close();
+  });
+
   it("opens a thread the coordinator starts on another thread's report for the person that thread works for", async () => {
     setFakeModel((req) => {
       if (req.prompt.includes("Requests from thread agents")) {
