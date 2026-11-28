@@ -2004,8 +2004,10 @@ export class ProjectAgent extends Agent<Env> {
         const m = this.getMessage(item.messageId);
         if (m?.authorKind === "user") people.add(m.authorId);
       } else if (item.kind === "routine") {
+        // One Myrel made for itself is nobody's ask (see personalAsk): it leaves the others' person as is.
+        if (!this.personalAsk(item)) continue;
         const routine = this.getRoutine(item.routineId);
-        people.add(routine && routine.createdBy !== "agent" ? routine.createdBy : "");
+        people.add(routine?.createdBy ?? "");
       } else if (item.kind === "goal") {
         people.add(this.getGoal()?.createdBy ?? "");
       }
@@ -2022,11 +2024,22 @@ export class ProjectAgent extends Agent<Env> {
    */
   private followUpFor(inbox: InboxItem[]): string | null | undefined {
     const asked = inbox.some((item) => {
-      if (item.kind === "routine" || item.kind === "goal") return true;
+      if (item.kind === "goal") return true;
+      if (item.kind === "routine") return this.personalAsk(item);
       if (item.kind !== "message" && item.kind !== "edited") return false;
       return this.getMessage(item.messageId)?.authorKind === "user";
     });
     return asked ? this.forwardedFor(inbox) : undefined;
+  }
+
+  /**
+   * A routine run is someone's ask unless Myrel made the routine itself (createdBy "agent": the
+   * coordinator's own check-ins, say). Such a run is like the coordinator passing on news: the
+   * threads it follows up keep working for their person, on their computer with their CLI, instead
+   * of for nobody in the cloud. A routine whose author is gone still counts, as nobody's.
+   */
+  private personalAsk(item: Extract<InboxItem, { kind: "routine" }>): boolean {
+    return this.getRoutine(item.routineId)?.createdBy !== "agent";
   }
 
   /**
@@ -2038,7 +2051,9 @@ export class ProjectAgent extends Agent<Env> {
   private startedFor(inbox: InboxItem[]): string | null {
     const requests = inbox.filter((i) => i.kind === "request");
     if (requests.length === 0) return this.forwardedFor(inbox);
-    const asked = inbox.filter((i) => i.kind === "message" || i.kind === "edited" || i.kind === "routine" || i.kind === "goal");
+    const asked = inbox.filter(
+      (i) => i.kind === "message" || i.kind === "edited" || (i.kind === "routine" && this.personalAsk(i)) || i.kind === "goal",
+    );
     const people = new Set(requests.map((r) => r.actor ?? ""));
     if (asked.length > 0) people.add(this.forwardedFor(asked) ?? "");
     const [only] = people;
