@@ -4,6 +4,7 @@ import {
   CliId,
   type CliUsage,
   COORDINATOR_CLIS,
+  type CoordinatorFallback,
   type CoordinatorSettings,
   type MessageStats,
   type ProjectWorkspace,
@@ -76,29 +77,46 @@ export type CoordinatorTarget = { workspace: ProjectWorkspace; cli: CliId; model
  * be the project's and belong to the member who turned it on, be online, and have a runner and CLI that
  * can run the coordinator without the CLI's own tools.
  */
-export async function coordinatorTarget(env: Env, projectId: string): Promise<{ ok: true; target: CoordinatorTarget } | { ok: false; reason: string } | null> {
+export async function coordinatorTarget(
+  env: Env,
+  projectId: string,
+): Promise<{ ok: true; target: CoordinatorTarget } | { ok: false; reason: string; fallback: CoordinatorFallback } | null> {
   const stored = await projectCoordinator(env, projectId);
   if (!stored) return null;
   const { runnerId, cli, by } = stored;
-  if (!(COORDINATOR_CLIS as readonly string[]).includes(cli)) return { ok: false, reason: `${cli} cannot work as the coordinator` };
+  const no = (code: CoordinatorFallback["reason"], reason: string, computer?: string) =>
+    ({ ok: false, reason, fallback: { cli, ...(computer && { computer }), reason: code } }) as const;
+  if (!(COORDINATOR_CLIS as readonly string[]).includes(cli)) return no("setting", `${cli} cannot work as the coordinator`);
   const db = createDb(env.DB);
   const [owner] = await db
     .select({ userId: schema.runners.userId })
     .from(schema.runners)
     .innerJoin(schema.projectMembers, and(eq(schema.projectMembers.userId, schema.runners.userId), eq(schema.projectMembers.projectId, projectId)))
     .where(eq(schema.runners.id, runnerId));
-  if (owner?.userId !== by) return { ok: false, reason: "the computer is no longer the member's who set it" };
+  if (owner?.userId !== by) return no("setting", "the computer is no longer the member's who set it");
   const workspace = await getWorkspace(env, projectId, { runnerId });
-  if (!workspace) return { ok: false, reason: "the project has no folder on the computer any more" };
-  if (!workspace.online) return { ok: false, reason: `${workspace.runnerName} is offline` };
-  if (!(await runnerHasFeature(env, runnerId, "coordinator"))) return { ok: false, reason: `myrel-runner on ${workspace.runnerName} is too old` };
+  if (!workspace) return no("setting", "the project has no folder on the computer any more");
+  const computer = workspace.runnerName;
+  if (!workspace.online) return no("offline", `${computer} is offline`, computer);
+  if (!(await runnerHasFeature(env, runnerId, "coordinator"))) return no("outdated", `myrel-runner on ${computer} is too old`, computer);
   const installed = (await workspaceClis(env, projectId, { runnerId }))?.clis.find((c) => c.id === cli);
-  if (!installed) return { ok: false, reason: `${cli} is not on ${workspace.runnerName} any more` };
+  if (!installed) return no("cli_missing", `${cli} is not on ${computer} any more`, computer);
   const model = resolveTaskModel(cli, null, { [cli]: { model: stored.model, effort: stored.effort } }, installed);
   // A login the computer no longer has runs the CLI's own, as a thread's does; the settings show the missing one.
   const login = resolveAccount({ project: stored.account }, installed);
-  if (login.missing) console.warn(`the coordinator's ${cli} account "${login.missing}" is gone from ${workspace.runnerName}; it runs with the CLI's own login`);
+  if (login.missing) console.warn(`the coordinator's ${cli} account "${login.missing}" is gone from ${computer}; it runs with the CLI's own login`);
   return { ok: true, target: { workspace, cli, by, ...(model && { model }), ...(login.account && { account: login.account }) } };
+}
+
+/** The stats a meter hands out for the coordinator's messages, each saying why the server's model wrote it (see CoordinatorFallback). */
+export function withFallback(meter: { take(): MessageStats | null }, fallback: CoordinatorFallback | null): { take(): MessageStats | null } {
+  if (!fallback) return meter;
+  return {
+    take: () => {
+      const stats = meter.take();
+      return stats && { ...stats, fallback };
+    },
+  };
 }
 
 /**

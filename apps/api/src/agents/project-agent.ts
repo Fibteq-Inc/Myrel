@@ -12,6 +12,8 @@ import {
   ResearchSummary,
   TaskTarget,
   ClientEvent,
+  type CoordinatorFallback,
+  type CoordinatorFallbackReason,
   type CreateRoutineInput,
   createId,
   type DecisionPick,
@@ -80,7 +82,7 @@ import {
 import { type Author, type KnowledgeHost, type KnowledgeSnapshot, KnowledgeStore } from "./knowledge";
 import { fillTurnHistory, markTurnHistory, TURN_HISTORY_BATCH } from "../projects/turn-history";
 import { meteredForTurn, recordTurn, TurnMeter, turnFigures, type TurnRow } from "../usage";
-import { CliMeter, type CoordinatorTarget, coordinatorTarget } from "../coordinator-cli";
+import { CliMeter, type CoordinatorTarget, coordinatorTarget, withFallback } from "../coordinator-cli";
 import { hashAgentToken, newAgentToken, sameHash } from "./harness-agent";
 import {
   UPKEEP_KEYS,
@@ -1753,7 +1755,11 @@ export class ProjectAgent extends Agent<Env> {
       return;
     }
     // On a member's computer when the project says so and it can run now; else the server's model.
-    const cli = await coordinatorTarget(this.env, this.name).catch((err: unknown) => ({ ok: false as const, reason: String(err) }));
+    const cli = await coordinatorTarget(this.env, this.name).catch((err: unknown) => ({
+      ok: false as const,
+      reason: String(err),
+      fallback: { cli: "", reason: "failed" } satisfies CoordinatorFallback,
+    }));
     if (cli && !cli.ok) console.warn("coordinator works with the server's model this turn:", cli.reason);
     let llm: ProviderResult | null = null;
     if (!cli?.ok) {
@@ -1815,8 +1821,9 @@ export class ProjectAgent extends Agent<Env> {
       ];
       // Something to answer, which a turn that called no tool at all has surely missed (its CLI never reached Myrel).
       const expectsTools = !onlyThreadUpdates;
-      const handled = cli?.ok ? await this.cliCoordinatorTurn(cli.target, prompt, tools, expectsTools, this.turnRequester(inbox)) : false;
-      if (!handled) {
+      // The project set its CLI and the server's model answers after all: its messages say why.
+      const handled = cli?.ok ? await this.cliCoordinatorTurn(cli.target, prompt, tools, expectsTools, this.turnRequester(inbox)) : (cli?.fallback ?? null);
+      if (handled !== true) {
         llm ??= await projectProvider(this.env, this.name);
         if (!llm.ok) throw new Error(llm.reason);
         const meter = new TurnMeter(llm.provider.model);
@@ -1829,7 +1836,7 @@ export class ProjectAgent extends Agent<Env> {
           ),
           system: COORDINATOR_SYSTEM,
           prompt,
-          tools: tools(meter),
+          tools: tools(withFallback(meter, handled)),
           maxSteps: 8,
           // One key per project: its turns share the system prompt, tools and most of the prompt.
           cacheKey: this.name,
@@ -1859,7 +1866,7 @@ export class ProjectAgent extends Agent<Env> {
   /**
    * One coordinator turn with the CLI on a member's computer (ProjectSettings.coordinator): the runner
    * starts it without its own tools, with only these tools on the coordinator's MCP endpoint, and this
-   * waits for it to end. True when the CLI handled the turn; false when it could not start or stopped
+   * waits for it to end. True when the CLI handled the turn; why not when it could not start or stopped
    * before it changed anything, so the server's model handles the same turn instead. A CLI that changed
    * something (posted, started a thread) and then failed is not repeated: people hear that it stopped.
    *
@@ -1872,11 +1879,12 @@ export class ProjectAgent extends Agent<Env> {
     tools: (meter: StatsMeter) => Tool[],
     expectsTools: boolean,
     requester: string | null,
-  ): Promise<boolean> {
+  ): Promise<true | CoordinatorFallback> {
     const startedAt = new Date();
     let outcome: TurnRow["outcome"] = "failed";
     let ran = false;
     const meter = new CliMeter(target.cli, target.workspace.runnerName);
+    const fallback = (reason: CoordinatorFallbackReason): CoordinatorFallback => ({ cli: target.cli, computer: target.workspace.runnerName, reason });
     const { token, hash } = await newAgentToken();
     const taskId = createId("task");
     let calls = 0;
@@ -1913,7 +1921,7 @@ export class ProjectAgent extends Agent<Env> {
       });
       if (!started.ok) {
         console.warn("the coordinator's CLI could not start:", started.reason);
-        return false;
+        return fallback("not_started");
       }
       ran = true;
       const timeout = new Promise<CliCoordinatorEnd>((resolve) => {
@@ -1925,7 +1933,7 @@ export class ProjectAgent extends Agent<Env> {
       if (end.ok && (calls > 0 || !expectsTools)) return true;
       if (!acted) {
         console.warn("the coordinator's CLI ended without handling the turn:", end.result.slice(0, 300));
-        return false;
+        return fallback(end.timedOut ? "timeout" : end.ok ? "no_answer" : "failed");
       }
       const name = CLI_NAMES[target.cli];
       const reason = end.result.trim().split("\n")[0]?.slice(0, 300) || "no reason given";

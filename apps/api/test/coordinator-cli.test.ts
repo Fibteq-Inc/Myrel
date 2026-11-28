@@ -134,6 +134,7 @@ describe("coordinator on a member's CLI", () => {
     expect(answer.body).toBe("Merhaba, buradayım.");
     // It ran on the computer, so its line says so; the CLI's subscription pays, so no cost.
     expect(answer.stats).toMatchObject({ runtime: "local", computer: "Laptop", harness: "claude", costMicros: null });
+    expect(answer.stats).not.toHaveProperty("fallback");
     expect(modelCalls).toBe(0);
 
     const start = coordinator[0]!.start;
@@ -164,7 +165,8 @@ describe("coordinator on a member's CLI", () => {
     ws.send(JSON.stringify({ type: "message.send", body: "Selam" }));
     const answer = await until(async () => (await chat()).find((m) => m.authorId === "coordinator"), "the model's answer");
     expect(answer.body).toBe("Model burada.");
-    expect(answer.stats).toMatchObject({ runtime: "cloud" });
+    // Its line says why the server's model answered instead of the CLI the project set.
+    expect(answer.stats).toMatchObject({ runtime: "cloud", fallback: { cli: "claude", computer: "Laptop", reason: "outdated" } });
     expect(frames.some((f) => f.type === "task.start")).toBe(false);
     ws.close();
   });
@@ -179,7 +181,22 @@ describe("coordinator on a member's CLI", () => {
     ws.send(JSON.stringify({ type: "message.send", body: "Selam" }));
     const answer = await until(async () => (await chat()).find((m) => m.authorId === "coordinator"), "the model's answer");
     expect(answer.body).toBe("Model burada.");
+    expect(answer.stats).toMatchObject({ runtime: "cloud", fallback: { cli: "claude", computer: "Laptop", reason: "failed" } });
     expect(frames.filter((f) => f.type === "task.start" && f.coordinator)).toHaveLength(1);
+    ws.close();
+  });
+
+  it("says the CLI ended without answering when the server's model answers after it", async () => {
+    setFakeModel((req) => {
+      if (!isCoordinator(req) || req.turns > 1) return { text: "", toolCalls: [] };
+      return { text: "", toolCalls: [call("post_message", { text: "Model burada." })] };
+    });
+    // The CLI ends fine but never reached Myrel's tools.
+    const play: Play = (turn) => (turn.start.coordinator ? "Nothing to do." : undefined);
+    const { ws, chat } = await cliProject(play);
+    ws.send(JSON.stringify({ type: "message.send", body: "Selam" }));
+    const answer = await until(async () => (await chat()).find((m) => m.authorId === "coordinator"), "the model's answer");
+    expect(answer.stats).toMatchObject({ runtime: "cloud", fallback: { cli: "claude", computer: "Laptop", reason: "no_answer" } });
     ws.close();
   });
 
