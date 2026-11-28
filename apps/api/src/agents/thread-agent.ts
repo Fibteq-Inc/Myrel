@@ -1330,6 +1330,8 @@ export class ThreadAgent extends Agent<Env> {
     if (kind) await project.notifyThread(threadId, kind, lastText ?? turn?.lastReply ?? row.summary ?? "");
     await project.setActivity(threadId, false);
     if (this.getMeta("dirty") === "1") await this.queue("threadTurn", null);
+    // Left open and idle, perhaps waiting on a coordinator note: an open standing goal looks whether anything still works.
+    if (!resolved) await project.threadTurnEnded();
   }
 
   /**

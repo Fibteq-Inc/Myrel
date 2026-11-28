@@ -212,6 +212,8 @@ type CliTurn = { hash: string; tools: Tool[]; meter: CliMeter; finish: (end: Cli
  * so a burst of replies costs one turn. A project-chat message runs it right away and takes them too.
  */
 const OBSERVE_DELAY_SEC = 60;
+/** How long after the observe look the idle-goal look comes, so a note that look relays has woken its thread. */
+const GOAL_IDLE_LAG_SEC = 15;
 /**
  * How long a coordinator turn on a member's CLI may take before it is stopped (and, when it changed
  * nothing yet, the server's model answers instead). The turn's callback waits this long at most,
@@ -1513,6 +1515,8 @@ export class ProjectAgent extends Agent<Env> {
       const wake: InboxItem = { kind: "goal", reason: "idle" };
       this.sql`INSERT INTO coordinator_inbox (kind, payload) VALUES (${wake.kind}, ${JSON.stringify(wake)})`;
     }
+    // Threads still open may all sit idle, waiting on the coordinator: a look after this one tells.
+    if (goal && othersOpen) await this.lookForGoalIdle();
     // With the observe delay, its last reply (sent just before it resolved) comes in the same look.
     await this.schedule(OBSERVE_DELAY_SEC, "coordinatorTurn", "observe", { idempotent: true });
   }
@@ -1613,8 +1617,53 @@ export class ProjectAgent extends Agent<Env> {
       return;
     }
     if (!payload.repeat) return;
-    if (!this.listThreads().some((t) => !t.resolved)) await this.notifyCoordinator({ kind: "goal", reason: "idle" });
+    if (await this.goalStalled()) await this.notifyCoordinator({ kind: "goal", reason: "idle" });
     await this.schedule(GOAL_CHECK_SEC, "goalCheck", payload, { idempotent: false });
+  }
+
+  /**
+   * A thread's turn ended and left it open (a reply, a question, a request). Callable over RPC by the
+   * ThreadAgent. With a goal open, a look shortly after checks whether nothing works any more.
+   */
+  async threadTurnEnded(): Promise<void> {
+    if (this.openGoal()) await this.lookForGoalIdle();
+  }
+
+  /** One look for an idle goal after the observe delay, so the coordinator's own look at the replies comes first. */
+  private async lookForGoalIdle() {
+    await this.schedule(OBSERVE_DELAY_SEC + GOAL_IDLE_LAG_SEC, "goalIdleCheck", null, { idempotent: true });
+  }
+
+  /**
+   * Schedule callback: wakes the coordinator for its open goal when no thread works any more, also
+   * when threads are still open but sit idle waiting on it. Counting open threads as work kept a
+   * goal asleep for good once every open thread waited on a coordinator note.
+   */
+  async goalIdleCheck(): Promise<void> {
+    if (!this.openGoal()) return;
+    // A coordinator turn still running may start or wake threads: look again once it is over.
+    if (this.active.has(null)) {
+      await this.schedule(OBSERVE_DELAY_SEC, "goalIdleCheck", null, { idempotent: false });
+      return;
+    }
+    const pending = this.sql<{ n: number }>`
+      SELECT COUNT(*) AS n FROM coordinator_inbox WHERE kind = 'goal' AND id > ${this.coordinatorTaken}`[0]!.n;
+    if (pending > 0) return;
+    if (await this.goalStalled()) await this.notifyCoordinator({ kind: "goal", reason: "idle" });
+  }
+
+  /**
+   * Whether nothing moves the goal forward but the coordinator: no thread runs a turn or has one due,
+   * and no thread is open, or one sits idle without waiting on a person (often it waits on a note from
+   * the coordinator). Open threads that all wait on a person are left to them, as before. A thread
+   * that does not say what its turn does counts as working.
+   */
+  private async goalStalled(): Promise<boolean> {
+    const open = this.listThreads().filter((t) => !t.resolved && !t.closeReason);
+    if (open.length === 0) return true;
+    const turns = await this.threadTurns(open);
+    if (open.some((t) => (turns[t.id]?.state ?? "running") !== "idle")) return false;
+    return open.some((t) => !threadWaitsOnPerson(t));
   }
 
   /**
@@ -2117,6 +2166,8 @@ export class ProjectAgent extends Agent<Env> {
         }
         this.sql`INSERT INTO coordinator_relays (from_thread_id, to_thread_id, note, created_at)
           VALUES (${from.id}, ${to.id}, ${note}, ${new Date().toISOString()})`;
+        // Waking a thread that waited on a note moves a standing goal along as much as starting one.
+        this.coordinatorWork++;
         relayInThread({ kind: "relay", threadId: to.id, fromThreadId: from.id, note }, relayLine("relay", note, from.title));
         const wake = { kind: "coordinator", note: `From the "${from.title}" thread: ${note}` } as const;
         if (interrupt) return (await getAgentByName(this.env.THREAD_AGENT, to.id)).coordinatorInterrupt(wake);

@@ -3,6 +3,7 @@ import { getAgentByName } from "agents";
 import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
 import { coordinatorPrompt } from "../src/agents/coordinator";
+import type { ProjectAgent } from "../src/agents/project-agent";
 import { agentProject, api, type Play, signUp, until } from "./fake-agent";
 import { type FakeRequest, resetFakeModel, setFakeModel } from "./fake-llm";
 
@@ -1006,7 +1007,7 @@ describe("coordinator and thread agent", () => {
           ],
         };
       }
-      if (req.prompt.includes("No thread is open and the standing goal is still open")) {
+      if (req.prompt.includes("No thread is working now (none is open, or every open one is idle with no turn running) and the standing goal is still open")) {
         return req.prompt.includes('"Part two"')
           ? { text: "", toolCalls: [call("finish_goal", { summary: "İki bölüm de bitti." })] }
           : { text: "", toolCalls: [call("post_message", { text: "Sırada ikinci bölüm var." })] };
@@ -1034,7 +1035,7 @@ describe("coordinator and thread agent", () => {
     await finish(one);
     await agent.coordinatorTurn();
     expect(prompts.at(-1)).toContain("## Standing goal");
-    expect(prompts.at(-1)).toContain("No thread is open and the standing goal is still open");
+    expect(prompts.at(-1)).toContain("No thread is working now (none is open, or every open one is idle with no turn running) and the standing goal is still open");
     expect(prompts.at(-1)).toContain(`- Thread [${one.id}] "Part one" finished at`);
     const chat = async () => (await agent.getMessagesAfter(0)).messages.filter((m: Message) => m.threadId === null);
     expect((await chat()).map((m: Message) => m.body)).toContain("Sırada ikinci bölüm var.");
@@ -1102,6 +1103,85 @@ describe("coordinator and thread agent", () => {
     expect(await agent.getGoal()).toBeNull();
     const chat = (await agent.getMessagesAfter(0)).messages.filter((m: Message) => m.threadId === null);
     expect(chat.at(-1)!.body).toContain("The standing goal ended");
+    ws.close();
+  }, 20_000);
+
+  it("wakes the coordinator for its goal when the open threads all sit idle, waiting on it", async () => {
+    const prompts: string[] = [];
+    setFakeModel((req) => {
+      if (req.turns > 1 || !isCoordinator(req)) return { text: "", toolCalls: [] };
+      prompts.push(req.prompt);
+      const id = newMessageId(req.prompt);
+      if (id) {
+        return {
+          text: "",
+          toolCalls: [
+            call("set_goal", { message_id: id, goal: "Take the screenshots.", line: "Sabaha kadar devam ediyorum." }),
+            call("start_thread", { message_id: id, title: "Screens", instructions: "Take the screenshots.", project_ack: "Başlıyorum." }),
+          ],
+        };
+      }
+      const waiting = /\[(thr_[0-9A-Z]{26})\][^\n]*no turn running now/.exec(req.prompt)?.[1];
+      return req.prompt.includes("No thread is working now") && waiting
+        ? { text: "", toolCalls: [call("message_thread", { thread_id: waiting, note: "GPU sende." })] }
+        : { text: "", toolCalls: [] };
+    });
+    // The thread ends its turn open, waiting on a note from the coordinator, as people saw it do.
+    const { ws, agent } = await setup(async (turn) => {
+      await turn.call("reply", { text: turn.prompt.includes("GPU sende") ? "Taking them now." : "I wait until the coordinator writes GPU sende." });
+    });
+    ws.send(JSON.stringify({ type: "message.send", body: "Ekran görüntülerini sabaha kadar bitir" }));
+    const screens = await until(async () => (await agent.listThreads())[0] ?? null, "thread");
+    const replies = async () => (await agent.getMessagesAfter(0)).messages.filter((m: Message) => m.threadId === screens.id).map((m: Message) => m.body);
+    await until(async () => ((await replies()).some((b: string) => b.includes("I wait until")) ? true : null), "waits");
+    const looks = () =>
+      runInDurableObject(agent as unknown as DurableObjectStub, (instance: ProjectAgent) => instance.getSchedules().filter((x) => x.callback === "goalIdleCheck").length);
+    await until(async () => ((await looks()) > 0 ? true : null), "idle look scheduled");
+
+    // The thread is still open, so the old check never woke the goal: nothing ran, the goal slept for good.
+    expect((await agent.getThread(screens.id))?.resolved).toBe(false);
+    await agent.goalIdleCheck();
+    await agent.coordinatorTurn();
+    expect(prompts.at(-1)).toContain("No thread is working now");
+    expect(prompts.at(-1)).toContain(`[${screens.id}]`);
+    await until(async () => ((await replies()).includes("Taking them now.") ? true : null), "note reached the thread");
+    // Waking the waiting thread is the goal's work: the idle count does not grow.
+    expect(await agent.getGoal()).toMatchObject({ wakes: 1, idle: 0 });
+    ws.close();
+  }, 20_000);
+
+  it("leaves a standing goal asleep while a thread's turn still runs", async () => {
+    setFakeModel((req) => {
+      if (req.turns > 1 || !isCoordinator(req)) return { text: "", toolCalls: [] };
+      const id = newMessageId(req.prompt);
+      return id
+        ? {
+            text: "",
+            toolCalls: [
+              call("set_goal", { message_id: id, goal: "Keep going.", line: "Devam ediyorum." }),
+              call("start_thread", { message_id: id, title: "Long", instructions: "Long.", project_ack: "On it." }),
+            ],
+          }
+        : { text: "", toolCalls: [] };
+    });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const { ws, agent } = await setup(async (turn) => {
+      await turn.call("reply", { text: "Working on it." });
+      await held;
+    });
+    ws.send(JSON.stringify({ type: "message.send", body: "Keep going until morning" }));
+    const long = await until(async () => (await agent.listThreads())[0] ?? null, "thread");
+    await until(async () => (await agent.getMessagesAfter(0)).messages.some((m: Message) => m.threadId === long.id && m.body === "Working on it.") || null, "running");
+
+    await agent.goalIdleCheck();
+    const { createdAt } = (await agent.getGoal())!;
+    await agent.goalCheck({ createdAt, repeat: true });
+    const inbox = await runInDurableObject(agent as unknown as DurableObjectStub, (_, state) =>
+      state.storage.sql.exec<{ kind: string }>("SELECT kind FROM coordinator_inbox").toArray(),
+    );
+    expect(inbox.filter((r) => r.kind === "goal")).toEqual([]);
+    release();
     ws.close();
   }, 20_000);
 
