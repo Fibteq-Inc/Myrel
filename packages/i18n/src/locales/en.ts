@@ -200,6 +200,8 @@ export const en = {
   "chat.earlierMore": "Show earlier messages",
   "chat.loading": "Loading messages",
   "chat.toEnd": "Jump to latest",
+  "chat.waiting": { one: "1 card waiting for you", other: "{count} cards waiting for you" },
+  "chat.waitingJump": "Go to the card waiting for you",
   "chat.placeholder": "Give Myrel a task",
   "chat.emptyTitle": "What should Myrel work on?",
   "chat.emptyBody":

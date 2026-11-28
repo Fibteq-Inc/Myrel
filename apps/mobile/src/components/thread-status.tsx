@@ -1,7 +1,9 @@
 import { parseChecklist } from "@myrel/client";
 import type { MessageKey } from "@myrel/i18n";
 import type { Thread, ThreadCloseReason } from "@myrel/protocol";
+import { useT } from "@myrel/i18n/react";
 import { CircleAlert, CircleCheck, CircleDot, CircleMinus, CirclePause } from "lucide-react-native";
+import { Text, View } from "react-native";
 import { type Colors, useColors } from "../theme";
 import { Spinner } from "./ui";
 
@@ -65,4 +67,17 @@ export function ThreadStatusIcon({ thread, size = 16 }: { thread: Thread; size?:
     case "closed":
       return <CircleMinus size={size} color={colors.subtle} />;
   }
+}
+
+/** "⚠ N": cards in the thread still waiting for people (ThreadSummary.waiting); nothing when none. */
+export function WaitingBadge({ count }: { count: number | undefined }) {
+  const t = useT();
+  const colors = useColors();
+  if (!count) return null;
+  return (
+    <View accessible accessibilityLabel={t("chat.waiting", { count })} style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
+      <CircleAlert size={13} color={colors.warn} />
+      <Text style={{ color: colors.warn, fontSize: 12, fontWeight: "600" }}>{count}</Text>
+    </View>
+  );
 }

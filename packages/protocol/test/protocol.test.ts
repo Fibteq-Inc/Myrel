@@ -6,11 +6,13 @@ import {
   decisionsIn,
   decisionState,
   openCards,
+  waitingMessages,
   withoutDecisions,
   CreateConnectorInput,
   CreateRoutineInput,
   CronExpression,
   createId,
+  formatConnectorSuggestion,
   formatDecision,
   Message,
   nextCronRun,
@@ -323,6 +325,18 @@ describe("decision answers", () => {
     expect(answers.get("msg_3")).toEqual([undefined]);
     expect(openCards(answers)).toEqual([{ messageId: "msg_3", card: 0 }]);
     expect([...picks]).toEqual(["u1", "u2", "u3"]);
+  });
+
+  it("lists the messages whose cards still wait for people, connector cards among them", () => {
+    const connectors = (state: "open" | "connected") =>
+      formatConnectorSuggestion({ id: "sug_1", reason: "Linear", offers: [{ id: "o1", name: "Linear", url: "https://mcp.linear.app/mcp", auth: "oauth" }], state });
+    const messages = [
+      ...cards,
+      { id: "msg_4", authorKind: "agent", threadId: "thr_1", body: connectors("open") },
+      { id: "msg_5", authorKind: "agent", threadId: "thr_1", body: connectors("connected") },
+      { id: "u1", authorKind: "user", body: "Large", pick: { messageId: "msg_2", card: 0 } },
+    ];
+    expect(waitingMessages(messages, decisionState(messages).answers)).toEqual(["msg_1", "msg_3", "msg_4"]);
   });
 
   it("shows a tap whose card is not loaded as a bubble", () => {

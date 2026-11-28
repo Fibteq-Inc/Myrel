@@ -9,4 +9,5 @@ export {
   MAX_OWN_ANSWER,
   openCards,
   parseDecision,
+  waitingMessages,
 } from "@myrel/protocol";

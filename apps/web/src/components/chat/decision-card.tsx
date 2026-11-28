@@ -284,7 +284,7 @@ function OwnAnswer({ onSend }: { onSend: (text: string) => void }) {
   return (
     <form onSubmit={submit} className="flex flex-col gap-2">
       <textarea
-        // biome-ignore lint/a11y/noAutofocus: opened by the person's own click, to type at once
+        // Opened by the person's own click, to type at once.
         autoFocus
         value={text}
         onChange={(e) => setText(e.target.value)}

@@ -7,6 +7,7 @@ const thread = (id: string, state: LiveThread["state"]): LiveThread => ({
   title: id,
   state,
   needs: null,
+  cards: 0,
   step: null,
   progress: null,
   updatedAt: "2026-11-04T10:00:00.000Z",

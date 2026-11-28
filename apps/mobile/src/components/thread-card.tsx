@@ -6,7 +6,7 @@ import { type Href, useRouter } from "expo-router";
 import { ChevronRight, ScanEye, SquareTerminal } from "lucide-react-native";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { makeStyles, mono, radius, useColors } from "../theme";
-import { threadActivity, ThreadStatusIcon } from "./thread-status";
+import { threadActivity, ThreadStatusIcon, WaitingBadge } from "./thread-status";
 
 /**
  * The card under a project-chat message that opened a thread: title, reply
@@ -42,6 +42,7 @@ export function ThreadCard({
         <Text style={styles.title} numberOfLines={1}>
           {thread.title}
         </Text>
+        <WaitingBadge count={thread.resolved ? 0 : thread.summary?.waiting} />
         <Text style={styles.replies}>{t("threadCard.replies", { count: replies })}</Text>
         <ChevronRight size={15} color={colors.subtle} />
       </View>

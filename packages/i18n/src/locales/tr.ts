@@ -197,6 +197,8 @@ export const tr: Catalog = {
   "chat.earlierMore": "Önceki mesajları göster",
   "chat.loading": "Mesajlar yükleniyor",
   "chat.toEnd": "En alta in",
+  "chat.waiting": { other: "Seni bekleyen {count} kart" },
+  "chat.waitingJump": "Seni bekleyen karta git",
   "chat.placeholder": "Myrel'e bir görev ver",
   "chat.emptyTitle": "Myrel ne üzerinde çalışsın?",
   "chat.emptyBody":

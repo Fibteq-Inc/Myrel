@@ -705,9 +705,12 @@ describe("coordinator and thread agent", () => {
     const messages = async () => ((await agent.getThreadContext(thread.id))?.messages ?? []) as Message[];
     const card = await until(async () => (await messages()).find((m) => m.body.includes('"question": "Which color?"')) ?? null, "the card");
     expect(decisionsIn(card.body)[0]?.fromAgent).toBe(true);
+    // The thread counts it as waiting for the person, even while its agent works, until it is answered.
+    expect((await agent.getThread(thread.id))?.summary?.waiting).toBe(1);
 
     ws.send(JSON.stringify({ type: "message.send", threadId: thread.id, body: "Green, like the logo", pick: { messageId: card.id, card: 0 } }));
     await until(() => (turns.length === 2 ? true : null), "the turn with the person's own answer");
+    expect((await agent.getThread(thread.id))?.summary?.waiting).toBe(0);
     expect(turns[1]!.prompt).toContain('(answered the card "Which color?" in [' + card.id + "] in their own words) Green, like the logo");
 
     ws.send(JSON.stringify({ type: "message.send", threadId: thread.id, body: "Red", pick: { messageId: card.id, card: 0 } }));

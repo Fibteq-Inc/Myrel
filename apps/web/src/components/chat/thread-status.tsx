@@ -1,5 +1,6 @@
 import { checklistProgress, parseChecklist } from "@myrel/client";
 import type { MessageKey, Translate } from "@myrel/i18n";
+import { useT } from "@myrel/i18n/react";
 import type { Thread, ThreadCloseReason } from "@myrel/protocol";
 import { CircleAlert, CircleCheck, CircleDot, CircleMinus, CirclePause, LoaderCircle } from "lucide-react";
 
@@ -76,4 +77,17 @@ export function ThreadStatusIcon({ thread, size = 16 }: { thread: Thread; size?:
     case "closed":
       return <CircleMinus {...props} className="flex-none text-subtle" />;
   }
+}
+
+/** "⚠ N": cards in the thread still waiting for people (ThreadSummary.waiting); nothing when none. */
+export function WaitingBadge({ count }: { count: number | undefined }) {
+  const t = useT();
+  if (!count) return null;
+  const label = t("chat.waiting", { count });
+  return (
+    <span role="img" aria-label={label} title={label} className="flex flex-none items-center gap-1 text-xs font-medium tabular-nums text-warn">
+      <CircleAlert size={13} aria-hidden="true" />
+      {count}
+    </span>
+  );
 }

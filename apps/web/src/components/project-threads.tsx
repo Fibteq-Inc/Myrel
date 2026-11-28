@@ -7,7 +7,7 @@ import { useMemo, useState } from "react";
 import { useProjectContext } from "../lib/project-context";
 import { cn, Kbd, useRelativeTime } from "../lib/ui";
 import { ChildThreads } from "./chat/thread-card";
-import { threadActivity, ThreadStatusIcon } from "./chat/thread-status";
+import { threadActivity, ThreadStatusIcon, WaitingBadge } from "./chat/thread-status";
 import { ProjectResearch } from "./project-research";
 import { useProjectView } from "./project-view";
 
@@ -151,9 +151,12 @@ function ThreadRow({ projectId, thread }: { projectId: string; thread: Thread })
         <span className={cn("truncate", !thread.resolved && "font-medium")}>{thread.title}</span>
         <span className={cn("truncate text-xs", activity.tone)}>{activity.label}</span>
       </span>
-      <time dateTime={thread.updatedAt} className="mt-0.5 flex-none text-xs text-subtle">
-        {relativeTime(thread.updatedAt)}
-      </time>
+      <span className="mt-0.5 flex flex-none items-center gap-2">
+        <WaitingBadge count={thread.resolved ? 0 : thread.summary?.waiting} />
+        <time dateTime={thread.updatedAt} className="text-xs text-subtle">
+          {relativeTime(thread.updatedAt)}
+        </time>
+      </span>
     </Link>
   );
 }

@@ -10,7 +10,7 @@ import {
   threadUsage,
 } from "@myrel/client";
 import { useT } from "@myrel/i18n/react";
-import { decisionState, lastPromptSize, parsePlanUpdate, planChecklist, waitsForAgent } from "@myrel/protocol";
+import { decisionState, lastPromptSize, parsePlanUpdate, planChecklist, waitingMessages, waitsForAgent } from "@myrel/protocol";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { ChartColumn, CircleCheck, GitPullRequest, Maximize2, MessageSquareText, Minimize2, RotateCcw, X } from "lucide-react";
@@ -37,6 +37,7 @@ import { ThreadCliNote, ThreadRunnerNote, ThreadSettingsPicker, useOwnWorkspaces
 import { ContextPicker } from "../chat/context-gauge";
 import { ThreadUsageLabel } from "../chat/message-stats";
 import { ThreadStatsPicker } from "../chat/thread-stats";
+import { waitingAnchor } from "../chat/waiting-cards";
 import { threadStatus, ThreadStatusIcon } from "../chat/thread-status";
 import { withTasks } from "../workspace/tasks";
 import { defaultWorkspaceTabs, EmptyTab, type WorkspaceTab } from "../workspace/workspace-panel";
@@ -399,6 +400,9 @@ function Conversation({
   });
   // Each card has its own answer; a tap on a card is shown on the card itself, not again as a bubble.
   const { answers, picks } = decisionState(messages);
+  // Cards still waiting for people: a pill over the end of the conversation leads to them.
+  const waitingIds = waitingMessages(messages, answers);
+  const waitingCards = new Set(waitingIds);
   const choose = useCallback(
     (messageId: string, card: number, label: string) => send(label, threadId, [], [], { messageId, card }),
     [send, threadId],
@@ -442,6 +446,7 @@ function Conversation({
         busy={active}
         mine={last?.authorKind === "user" && last.authorId === me}
         className="flex-1 overflow-y-auto"
+        waiting={held.loaded ? { ids: waitingIds, reveal: history.reveal } : undefined}
       >
         {!held.loaded ? (
           // The thread's shape while its newest messages load, at the bottom where they will be.
@@ -482,7 +487,7 @@ function Conversation({
                   <PlanUpdateNote key={m.id} update={update} onOpenPlan={thread.statusText ? () => setPlanOpen(true) : undefined} />
                 );
               }
-              return (
+              const view = (
                 <MessageView
                   key={m.id}
                   message={m}
@@ -504,6 +509,12 @@ function Conversation({
                   ) : null}
                   {m.authorKind === "agent" && <PullRequestCards pullRequests={mentionedPullRequests(m.body, pullRequests)} />}
                 </MessageView>
+              );
+              // The same element while it waits and after, so answering it does not redraw the message.
+              return (
+                <div key={m.id} id={waitingCards.has(m.id) ? waitingAnchor(m.id) : undefined} className="scroll-my-6 transition-shadow">
+                  {view}
+                </div>
               );
             })}
             <PullRequestCards pullRequests={unmentioned} />

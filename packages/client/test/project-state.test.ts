@@ -222,7 +222,7 @@ describe("thread usage", () => {
 
   it("takes the server's summary over the messages it holds, which may be only the newest", () => {
     const root = msg(1);
-    const summary = { replies: 40, usage: { tokens: 9000, durationMs: 60_000, costMicros: 1200 }, planMessageId: null };
+    const summary = { replies: 40, usage: { tokens: 9000, durationMs: 60_000, costMicros: 1200 }, planMessageId: null, waiting: 0 };
     const th = thread(root.id, { summary });
     let s = applyEvent(emptyProjectState, { type: "thread.updated", thread: th });
     s = applyMessages(s, [root, msg(2, th.id)]);
