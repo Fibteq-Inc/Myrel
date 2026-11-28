@@ -40,11 +40,16 @@ export type InboxItem =
    * The standing goal wakes the coordinator: idle when no thread is open any more (the last one
    * finished, or the fallback check found none), end when its time ran out.
    */
-  | { kind: "goal"; reason: "idle" | "end" };
+  | { kind: "goal"; reason: "idle" | "end" }
+  /**
+   * With no goal open, every open thread sits idle and some wait on nobody but perhaps the coordinator;
+   * their last words come as thread items in the same turn. It may only pass on what they wait for.
+   */
+  | { kind: "stalled" };
 
 /** Items the coordinator only looks at for links between threads; a turn with nothing else may only relay. */
 export function onlyObserving(inbox: InboxItem[]): boolean {
-  return inbox.length > 0 && inbox.every((i) => i.kind === "thread" || i.kind === "finished");
+  return inbox.length > 0 && inbox.every((i) => i.kind === "thread" || i.kind === "finished" || i.kind === "stalled");
 }
 
 /** A thread that just finished, with how it ended and what the coordinator told open threads about it. */
@@ -302,7 +307,9 @@ export function coordinatorPrompt(input: {
       : input.goal && input.goalWake === "idle"
         ? `No thread is working now (none is open, or every open one is idle with no turn running) and the standing goal is still open, so nobody else will move it forward. First give each open thread that waits on you (a note, an answer, a go-ahead it said it waits for) what it waits for with relay_to_thread or message_thread, when what it waits for is done. Then look at what the finished threads delivered and what the goal still needs, and start the next piece of work now (post_message one line naming it, then start_thread on that post), or call finish_goal with a short summary when it is reached or nothing useful is left. After ${GOAL_MAX_IDLE} such turns in a row that neither start nor wake any work, the goal ends on its own.`
         : "",
-    onlyThreadUpdates
+    onlyThreadUpdates && input.inbox.some((i) => i.kind === "stalled")
+      ? "Nothing new in the project chat, no thread is working now and no standing goal is open: every open thread is idle with no turn running, and their last messages are under Thread updates. If one waits on you for something that is now done or decided (a note, a go-ahead, an answer, another thread's result), give it that now: relay_to_thread from the thread whose work it is, or message_thread when it waits on you yourself. Start no new work and post nothing in the project chat. When nothing waits on you, or what it waits for is not done yet, call no tools."
+      : onlyThreadUpdates
       ? `Nothing new in the project chat. Relay only what changes another open thread's work${finished.length ? ", deliver completed review findings and report/evidence links to the implementation thread even if it never said it was waiting, and tell threads waiting on a finished one that it is done" : ""}; otherwise call no tools.`
       : newChat.length
         ? `Handle everything new now with your tools. Each NEW project chat message needs its own handling, even when thread updates or requests arrived with it: ${newChat.map((id) => `[${id}]`).join(", ")}.${asked}`
@@ -377,7 +384,8 @@ function indent(text: string) {
 export function coordinatorTools(
   host: CoordinatorHost,
   knowledge: KnowledgeHost,
-  opts: { onlyThreadUpdates?: boolean } = {},
+  /** stalled: a look at idle threads with no goal open, which may also answer a waiting thread with message_thread. */
+  opts: { onlyThreadUpdates?: boolean; stalled?: boolean } = {},
 ): Tool[] {
   const relay = tool({
     name: "relay_to_thread",
@@ -400,6 +408,40 @@ export function coordinatorTools(
   });
   // Routing needs memory and a view of the files, not file contents.
   const memory = knowledgeTools(knowledge).filter((t) => t.name.startsWith("memory_") || t.name === "list_files");
+  const messageThread = tool({
+    name: "message_thread",
+    description:
+      "Send a note to a thread's agent: continue or change its own task, or answer its request. An independent review of its work or PR belongs in a separate review thread, not here. People can open the note under a one-line marker in the thread (and under project_ack).",
+    input: z.object({
+      thread_id: z.string(),
+      note: z.string().min(1).max(8000),
+      project_ack: z
+        .string()
+        .max(200)
+        .optional()
+        .describe(
+          "When forwarding a person's follow-up: one short line posted in the project chat saying it went to that thread. Leave out when answering a thread's request.",
+        ),
+      interrupt: interruptInput,
+    }),
+    run: async ({ thread_id, note, project_ack, interrupt }) => {
+      const thread = host.getThread(thread_id);
+      if (!thread) throw new Error(`No thread ${thread_id}.`);
+      // A look at idle threads posts nothing in the project chat.
+      const ack = opts.stalled ? undefined : project_ack?.trim();
+      const outcome = await host.messageThread(thread_id, note, ack ? "follow_up" : "reply", interrupt);
+      // People should be one tap from the thread their message went to, even when the model forgot the link.
+      if (ack) {
+        host.post(ack.includes(`(#${thread.id})`) ? ack : `${ack} ${threadLink(thread)}`, {
+          kind: "follow_up",
+          threadId: thread.id,
+          note,
+        });
+      }
+      return `Delivered.${interruptText(outcome)}`;
+    },
+  });
+  if (opts.stalled) return [...memory, relay, messageThread];
   if (opts.onlyThreadUpdates) return [...memory, relay];
   return [
     ...memory,
@@ -508,38 +550,7 @@ export function coordinatorTools(
         return `Closed ${thread.id}.`;
       },
     }),
-    tool({
-      name: "message_thread",
-      description:
-        "Send a note to a thread's agent: continue or change its own task, or answer its request. An independent review of its work or PR belongs in a separate review thread, not here. People can open the note under a one-line marker in the thread (and under project_ack).",
-      input: z.object({
-        thread_id: z.string(),
-        note: z.string().min(1).max(8000),
-        project_ack: z
-          .string()
-          .max(200)
-          .optional()
-          .describe(
-            "When forwarding a person's follow-up: one short line posted in the project chat saying it went to that thread. Leave out when answering a thread's request.",
-          ),
-        interrupt: interruptInput,
-      }),
-      run: async ({ thread_id, note, project_ack, interrupt }) => {
-        const thread = host.getThread(thread_id);
-        if (!thread) throw new Error(`No thread ${thread_id}.`);
-        const ack = project_ack?.trim();
-        const outcome = await host.messageThread(thread_id, note, ack ? "follow_up" : "reply", interrupt);
-        // People should be one tap from the thread their message went to, even when the model forgot the link.
-        if (ack) {
-          host.post(ack.includes(`(#${thread.id})`) ? ack : `${ack} ${threadLink(thread)}`, {
-            kind: "follow_up",
-            threadId: thread.id,
-            note,
-          });
-        }
-        return `Delivered.${interruptText(outcome)}`;
-      },
-    }),
+    messageThread,
     tool({
       name: "answer_question",
       description:

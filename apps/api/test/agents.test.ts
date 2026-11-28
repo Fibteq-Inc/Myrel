@@ -1135,18 +1135,72 @@ describe("coordinator and thread agent", () => {
     const replies = async () => (await agent.getMessagesAfter(0)).messages.filter((m: Message) => m.threadId === screens.id).map((m: Message) => m.body);
     await until(async () => ((await replies()).some((b: string) => b.includes("I wait until")) ? true : null), "waits");
     const looks = () =>
-      runInDurableObject(agent as unknown as DurableObjectStub, (instance: ProjectAgent) => instance.getSchedules().filter((x) => x.callback === "goalIdleCheck").length);
+      runInDurableObject(agent as unknown as DurableObjectStub, (instance: ProjectAgent) => instance.getSchedules().filter((x) => x.callback === "idleCheck").length);
     await until(async () => ((await looks()) > 0 ? true : null), "idle look scheduled");
 
     // The thread is still open, so the old check never woke the goal: nothing ran, the goal slept for good.
     expect((await agent.getThread(screens.id))?.resolved).toBe(false);
-    await agent.goalIdleCheck();
+    await agent.idleCheck();
     await agent.coordinatorTurn();
     expect(prompts.at(-1)).toContain("No thread is working now");
     expect(prompts.at(-1)).toContain(`[${screens.id}]`);
     await until(async () => ((await replies()).includes("Taking them now.") ? true : null), "note reached the thread");
     // Waking the waiting thread is the goal's work: the idle count does not grow.
     expect(await agent.getGoal()).toMatchObject({ wakes: 1, idle: 0 });
+    ws.close();
+  }, 20_000);
+
+  it("without a goal, wakes the coordinator once to pass a note to a thread idle and waiting on it", async () => {
+    const prompts: string[] = [];
+    const tools: string[][] = [];
+    setFakeModel((req) => {
+      if (req.turns > 1 || !isCoordinator(req)) return { text: "", toolCalls: [] };
+      prompts.push(req.prompt);
+      tools.push(req.tools);
+      const id = newMessageId(req.prompt);
+      if (id) {
+        return { text: "", toolCalls: [call("start_thread", { message_id: id, title: "Screens", instructions: "Take the screenshots.", project_ack: "Başlıyorum." })] };
+      }
+      const waiting = /\[(thr_[0-9A-Z]{26})\][^\n]*no turn running now/.exec(req.prompt)?.[1];
+      return req.prompt.includes("no standing goal is open") && waiting
+        ? { text: "", toolCalls: [call("message_thread", { thread_id: waiting, note: "GPU sende.", project_ack: "Not geçildi." })] }
+        : { text: "", toolCalls: [] };
+    });
+    const { ws, agent } = await setup(async (turn) => {
+      await turn.call("reply", { text: turn.prompt.includes("GPU sende") ? "Taking them now." : "I wait until the coordinator writes GPU sende." });
+    });
+    ws.send(JSON.stringify({ type: "message.send", body: "Ekran görüntülerini al" }));
+    const screens = await until(async () => (await agent.listThreads())[0] ?? null, "thread");
+    const replies = async () => (await agent.getMessagesAfter(0)).messages.filter((m: Message) => m.threadId === screens.id).map((m: Message) => m.body);
+    await until(async () => ((await replies()).some((b: string) => b.includes("I wait until")) ? true : null), "waits");
+    // The look counts only threads whose turn is over, not just their reply sent.
+    const turnOver = () =>
+      until(async () => ((await (await getAgentByName(env.THREAD_AGENT, screens.id)).turnState()) === "idle" ? true : null), "turn over");
+    await turnOver();
+    expect(await agent.getGoal()).toBeNull();
+
+    await agent.idleCheck();
+    await agent.coordinatorTurn();
+    const look = prompts.at(-1)!;
+    expect(look).toContain("no standing goal is open");
+    expect(look).toContain("I wait until the coordinator writes GPU sende.");
+    // It may only pass notes on: no new threads, nothing in the project chat.
+    expect(tools.at(-1)).toContain("message_thread");
+    expect(tools.at(-1)).not.toContain("start_thread");
+    expect(tools.at(-1)).not.toContain("post_message");
+    await until(async () => ((await replies()).includes("Taking them now.") ? true : null), "note reached the thread");
+    await turnOver();
+    const chat = (await agent.getMessagesAfter(0)).messages.filter((m: Message) => m.threadId === null);
+    expect(chat.map((m: Message) => m.body)).not.toContain("Not geçildi.");
+
+    // Idle again with new last words, it looks once more; with the same words, not again.
+    const looks = prompts.length;
+    await agent.idleCheck();
+    await agent.coordinatorTurn();
+    expect(prompts.length).toBe(looks + 1);
+    await agent.idleCheck();
+    await agent.coordinatorTurn();
+    expect(prompts.length).toBe(looks + 1);
     ws.close();
   }, 20_000);
 
@@ -1174,7 +1228,7 @@ describe("coordinator and thread agent", () => {
     const long = await until(async () => (await agent.listThreads())[0] ?? null, "thread");
     await until(async () => (await agent.getMessagesAfter(0)).messages.some((m: Message) => m.threadId === long.id && m.body === "Working on it.") || null, "running");
 
-    await agent.goalIdleCheck();
+    await agent.idleCheck();
     const { createdAt } = (await agent.getGoal())!;
     await agent.goalCheck({ createdAt, repeat: true });
     const inbox = await runInDurableObject(agent as unknown as DurableObjectStub, (_, state) =>
