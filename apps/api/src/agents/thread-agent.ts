@@ -892,6 +892,18 @@ export class ThreadAgent extends Agent<Env> {
     return true;
   }
 
+  /**
+   * Whether a turn really runs now (running), one is due and waits to start (for the shared folder,
+   * a computer reconnecting, the turn before it) (queued), or nothing does (idle). The thread's
+   * "working" status also stays on between turns while it waits on the coordinator, so the coordinator
+   * asks here instead of reading that status as work going on. Callable over RPC by the ProjectAgent.
+   */
+  turnState(): "running" | "queued" | "idle" {
+    if (this.getMeta("closed") === "1") return "idle";
+    if (this.runningTask()) return "running";
+    return this.getMeta("dirty") === "1" ? "queued" : "idle";
+  }
+
   /** Whether `taskId` is this thread's running task, for a RunnerAgent that thinks it still runs. Callable over RPC. */
   runsTask(taskId: string): boolean {
     return this.runningTask()?.id === taskId;

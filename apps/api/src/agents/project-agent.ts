@@ -73,6 +73,7 @@ import {
   type InboxItem,
   onlyObserving,
   type Relay,
+  type TurnNow,
 } from "./coordinator";
 import { type Author, type KnowledgeHost, type KnowledgeSnapshot, KnowledgeStore } from "./knowledge";
 import { fillTurnHistory, markTurnHistory, TURN_HISTORY_BATCH } from "../projects/turn-history";
@@ -931,6 +932,29 @@ export class ProjectAgent extends Agent<Env> {
     });
   }
 
+  /**
+   * What each open thread's turn really does now, asked from the thread itself: its "working" status
+   * also stays on between turns while it waits on the coordinator, and the activity map is lost when
+   * this object is evicted. A thread that does not answer is left out (not known).
+   */
+  private async threadTurns(threads: Thread[]): Promise<Record<string, TurnNow>> {
+    const open = threads.filter((t) => !t.resolved && !t.closeReason);
+    const turns = await Promise.all(
+      open.map(async (t): Promise<[string, TurnNow] | null> => {
+        try {
+          const state = await (await getAgentByName(this.env.THREAD_AGENT, t.id)).turnState();
+          // The activity line says what a turn due to start waits for (the shared folder, a computer).
+          const label = state === "queued" ? this.active.get(t.id) : undefined;
+          return [t.id, label ? { state, label } : { state }];
+        } catch (err) {
+          console.warn("thread turn state", t.id, err);
+          return null;
+        }
+      }),
+    );
+    return Object.fromEntries(turns.filter((e) => e !== null));
+  }
+
   listThreads(): Thread[] {
     return this.sql<ThreadRow>`SELECT * FROM threads ORDER BY created_at`.map((r) => this.toThread(r));
   }
@@ -1684,11 +1708,13 @@ export class ProjectAgent extends Agent<Env> {
       const computerClis = choosing ? ((await workspaceClis(this.env, this.name))?.clis ?? []) : undefined;
       // The offer a thread on the coordinator's own post inherits: the newest new ask's.
       const askClis = chat.filter((m) => fresh.has(m.id) && m.authorKind === "user" && (m.clis?.length ?? 0) > 0).at(-1)?.clis ?? [];
+      const threads = this.listThreads();
       const prompt = coordinatorPrompt({
         projectName,
         names,
         chat,
-        threads: this.listThreads(),
+        threads,
+        turns: await this.threadTurns(threads),
         routines: this.listRoutines(),
         goal: this.getGoal(),
         goalWake,

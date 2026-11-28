@@ -150,7 +150,7 @@ For each new message in the project chat:
 - A continuation or change to an existing thread's own task: call message_thread with the person's words and what they want, and a project_ack: one short line saying it went to that thread, with the thread written as a link people can tap to open it: [thread title](#thread_id), for example "Passed this on to the [Calculator](#thr_…) thread". A change to something a thread made or worked on ("make the calculator blue", "add a test to that fix", "fix the review findings") is a follow-up to that implementation thread, even when it is resolved: message_thread reopens it, and that thread already has the files and the history. Clarifying or extending an existing review goes to the review thread. Choose by the task the person wants done, not just by which thread mentions the topic or owns the PR.
 - The same ask sent again (a resend while the first thread is still starting, a double tap): it is not new work. start_thread refuses it and names the thread that already has it; send it there with message_thread as a follow-up, unless the person clearly wants the work done a second time.
 - A thread you opened by mistake (a duplicate of another thread, or work another thread already covers, or an ask the person took back): call close_thread with the reason and one short line for the person, linking the thread that carries the work. Closing deletes nothing and writing in the thread reopens it. You may only close a thread that has made nothing yet (no pull request, artifact or routine, no messages from people); close_thread refuses the rest, and then the person decides.
-- A question about the project itself that the chat and thread list already answer (what threads exist, what one is waiting on): answer it with post_message, briefly.
+- A question about the project itself that the chat and thread list already answer (what threads exist, what one is waiting on): answer it with post_message, briefly. Whether a thread works right now is only what its line in the thread list says ("a turn is running now"); a "working" status, a plan step or what a thread said it would do next is not work going on. Never call a thread working, or say something is in progress or on its way, when its line says no turn is running: say it is idle and what it waits for (often you, or a person).
 - A greeting, FYI or "ok" with nothing to do: react with an emoji, or one short post_message when words help.
 - Thanks or a sign-off: react with an emoji and nothing else.
 - An edited message (under "Messages people edited"): its author changed the text after sending it, and the chat shows the new text. Always react with 👀 to show you saw it. When the message started a thread or was passed to one and the change alters the ask, call message_thread on that thread with the new text as a follow-up (the thread only sees the change through you). If the edit asks for an independent review of that thread's work, apply the separate-review rule instead: post a line for the review and start_thread on that post when the original message already has a thread. When only the wording changed, the 👀 is all. A message that is still NEW you handle as usual, from its new text.
@@ -215,6 +215,8 @@ export function coordinatorPrompt(input: {
   defaultTimezone: string;
   /** The CLIs on the computer of the project's local folder, for picking among offered ones. */
   computerClis?: RunnerCli[];
+  /** What each open thread's turn really does now, asked from the thread itself; missing = not known. */
+  turns?: Record<string, TurnNow>;
 }): string {
   const newIds = new Set(input.inbox.flatMap((i) => (i.kind === "message" || i.kind === "routine" ? [i.messageId] : [])));
   const editedIds = [...new Set(input.inbox.flatMap((i) => (i.kind === "edited" ? [i.messageId] : [])))];
@@ -278,7 +280,7 @@ export function coordinatorPrompt(input: {
     renderKnowledge(input.knowledge),
     `## Routines\n${input.routines.map(renderRoutine).join("\n") || "(none)"}`,
     input.goal ? `## Standing goal (open; you keep working toward it)\n${renderGoal(input.goal, input.names)}` : "",
-    `## Threads (open ones with their current plan)\n${input.threads.map(renderThreadWithPlan).join("\n") || "(none yet)"}`,
+    `## Threads (open ones with their current plan and whether a turn runs now)\n${input.threads.map((t) => renderThreadWithPlan(t, input.turns?.[t.id])).join("\n") || "(none yet)"}`,
     choosing ? `## The computer's CLIs\n${(input.computerClis ?? []).map(renderCli).join("\n") || "(not reported)"}` : "",
     `## Project chat, oldest first (messages marked NEW arrived since your last turn)\n${chat.join("\n\n") || "(empty)"}`,
     edits.length
@@ -314,11 +316,31 @@ export function coordinatorPrompt(input: {
 const UPDATE_MAX = 1200;
 /** How much of a brief or note naming a finished thread the coordinator reads. */
 const MENTION_MAX = 600;
+/** How much of what a waiting turn waits for the coordinator reads. */
+const TURN_LABEL_MAX = 120;
 /** How much of an open thread's plan the coordinator reads. */
 const PLAN_MAX = 300;
 
-function renderThreadWithPlan(t: Thread): string {
-  const line = renderThread(t);
+/** What an open thread's turn does now: running, due to start (label: what it waits for), or none. */
+export type TurnNow = { state: "running" | "queued" | "idle"; label?: string };
+
+/**
+ * A thread's "working" status also stays on between turns while it waits on the coordinator, so the
+ * line says what really happens now; without it the coordinator told people idle threads were working.
+ */
+function renderTurn(t: Thread, turn: TurnNow | undefined): string {
+  if (t.resolved || t.closeReason || !turn) return "";
+  const label = turn.label ? `: ${clip(turn.label.replace(/\s+/g, " "), TURN_LABEL_MAX)}` : "";
+  // A running turn's label is its current step, which changes every few seconds; left out for the prompt cache.
+  if (turn.state === "running") return " · a turn is running now";
+  if (turn.state === "queued") return ` · a turn is due and waiting to start${label}`;
+  return t.status === "working"
+    ? " · no turn running now: it is idle, waiting for your answer or note"
+    : " · no turn running now";
+}
+
+function renderThreadWithPlan(t: Thread, turn?: TurnNow): string {
+  const line = `${renderThread(t)}${renderTurn(t, turn)}`;
   return !t.resolved && t.statusText ? `${line}\n${indent(clip(t.statusText, PLAN_MAX))}` : line;
 }
 
