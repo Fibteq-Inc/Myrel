@@ -197,6 +197,8 @@ export const tr: Catalog = {
   "chat.earlierMore": "Önceki mesajları göster",
   "chat.loading": "Mesajlar yükleniyor",
   "chat.toEnd": "En alta in",
+  "chat.waiting": { other: "Seni bekleyen {count} kart" },
+  "chat.waitingJump": "Seni bekleyen karta git",
   "chat.placeholder": "Myrel'e bir görev ver",
   "chat.emptyTitle": "Myrel ne üzerinde çalışsın?",
   "chat.emptyBody":
@@ -344,6 +346,11 @@ export const tr: Catalog = {
   "decision.inMessage": "Mesajla yanıtlandı",
   "decision.step": "Soru {n} / {total}",
   "decision.danger": "Dikkat: bu geri alınamaz",
+  "decision.change": "Değiştir",
+  "decision.changeCancel": "Vazgeç",
+  "decision.own": "Kendi cevabımı yazayım",
+  "decision.ownPlaceholder": "Cevabın…",
+  "decision.ownSend": "Gönder",
 
   // Thread status
   "status.working": "Çalışıyor",

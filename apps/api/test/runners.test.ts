@@ -672,9 +672,16 @@ describe("local workspace", () => {
     // Commands are allowed for the rest of the turn.
     expect((await ask("Bash", { command: "git status" })).behavior).toBe("allow");
     expect(await cards()).toHaveLength(8);
+    // A card left waiting when the turn ends closes: it no longer reads as waiting, nor takes a late tap.
+    const unanswered = ask("Read", { file_path: "/Users/ismail/c/z.md" });
+    await until(async () => (await cards()).length === 9, "a card nobody answers");
     // Answers to the cards did not queue another turn; Ada's message, an ordinary one, queued one.
     runnerSide.send({ type: "task.done", taskId: start.taskId, ok: true, result: "Done." });
     await until(async () => (await projectAgent.getThread(thread.id))?.status === "review_ready", "idle");
+    expect((await unanswered).behavior).toBe("deny");
+    expect(await cards()).toHaveLength(8);
+    const closed = ((await projectAgent.getThreadContext(thread.id))?.messages ?? []).find((m) => m.body.startsWith("`/Users/ismail/c`"));
+    expect(closed?.body).toBe("`/Users/ismail/c`\n\nNo answer came in time for this permission, so the agent carried on without it.");
     // The queued turn is put together after the thread goes idle, which can take a while on a busy machine.
     await until(() => runnerSide.frames.filter((f) => f.type === "task.start").length >= 2, "second turn");
     const turns = runnerSide.frames.filter((f): f is Start => f.type === "task.start");

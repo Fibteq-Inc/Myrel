@@ -200,6 +200,8 @@ export const en = {
   "chat.earlierMore": "Show earlier messages",
   "chat.loading": "Loading messages",
   "chat.toEnd": "Jump to latest",
+  "chat.waiting": { one: "1 card waiting for you", other: "{count} cards waiting for you" },
+  "chat.waitingJump": "Go to the card waiting for you",
   "chat.placeholder": "Give Myrel a task",
   "chat.emptyTitle": "What should Myrel work on?",
   "chat.emptyBody":
@@ -347,6 +349,11 @@ export const en = {
   "decision.inMessage": "Answered in a message",
   "decision.step": "Question {n} of {total}",
   "decision.danger": "Careful: this cannot be undone",
+  "decision.change": "Change",
+  "decision.changeCancel": "Cancel",
+  "decision.own": "Write my own answer",
+  "decision.ownPlaceholder": "Your answer…",
+  "decision.ownSend": "Send",
 
   // Thread status
   "status.working": "Working",

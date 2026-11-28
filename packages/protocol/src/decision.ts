@@ -16,6 +16,12 @@ export const Decision = z.object({
   recommended: z.number().int().nonnegative().optional(),
   /** The step it asks about cannot be undone (an SSH command that deletes, say): the card is red. */
   danger: z.boolean().optional(),
+  /**
+   * An agent's own question (ask_decision), whose answer Myrel only passes on: the person may answer
+   * it in their own words and change the answer later. Cards Myrel acts on itself (a folder, a
+   * command, a repository) leave it out, since what their answer did cannot be taken back.
+   */
+  fromAgent: z.boolean().optional(),
 });
 export type Decision = z.infer<typeof Decision>;
 export type DecisionInput = z.input<typeof Decision>;
@@ -24,6 +30,9 @@ export const DECISION_LANG = "decision";
 
 /** At most this many questions in one ask (ask_decision with more_questions), answered one by one in one card. */
 export const MAX_DECISION_QUESTIONS = 4;
+
+/** At most this long, a person's own answer to an agent's question (Decision.fromAgent) on its card. */
+export const MAX_OWN_ANSWER = 4000;
 
 /** The fenced block an agent message carries for a decision card. */
 export function formatDecision(decision: DecisionInput): string {
@@ -73,6 +82,14 @@ export const DecisionPick = z.object({
   card: z.number().int().nonnegative().max(20),
   /** The card's question, filled in by the server (what clients send is ignored), so prompts can name it. */
   question: z.string().max(300).optional(),
+  /** Filled in by the server: the reply is the person's own words, not one of the options. */
+  own: z.boolean().optional(),
+  /**
+   * Filled in by the server: the card was answered already and this changes that answer (an
+   * agent's question only, see Decision.fromAgent). The earlier answer, "" when a message of the
+   * person's closed it.
+   */
+  was: z.string().max(MAX_OWN_ANSWER).optional(),
 });
 export type DecisionPick = z.infer<typeof DecisionPick>;
 
@@ -98,7 +115,8 @@ const labelKey = (s: string) => s.trim().toLocaleLowerCase();
  * The answers to the decision cards in a conversation (oldest message first), and the people's
  * messages that only pick an option, which clients leave out because the card shows the pick.
  *
- * - A message with a pick answers that card alone; other open cards stay open.
+ * - A message with a pick answers that card alone; other open cards stay open. On an agent's
+ *   question (Decision.fromAgent) a later pick replaces the answer: the person changed their mind.
  * - A message whose text is an option of an open card (one sent by a client without picks, or
  *   typed) answers the oldest open card with that option.
  * - Any other message closes every card still open: with one open card, its text is the answer;
@@ -113,6 +131,7 @@ export function decisionState(messages: readonly DecisionMessage[]): {
   const answers = new Map<string, (DecisionAnswer | undefined)[]>();
   const picks = new Set<string>();
   let open: { id: string; card: number; labels: string[] }[] = [];
+  const cardsOf = new Map<string, Decision[]>();
   const answer = (c: { id: string; card: number }, value: DecisionAnswer) => {
     answers.get(c.id)![c.card] = value;
   };
@@ -121,6 +140,7 @@ export function decisionState(messages: readonly DecisionMessage[]): {
       const cards = decisionsIn(m.body);
       if (!cards.length) continue;
       answers.set(m.id, cards.map(() => undefined));
+      cardsOf.set(m.id, cards);
       cards.forEach((d, card) => open.push({ id: m.id, card, labels: d.options.map((o) => labelKey(o.label)) }));
       continue;
     }
@@ -132,7 +152,7 @@ export function decisionState(messages: readonly DecisionMessage[]): {
       if (at >= 0) {
         answer(open[at]!, m.body);
         open.splice(at, 1);
-      }
+      } else if (cardsOf.get(messageId)?.[card]?.fromAgent) answer({ id: messageId, card }, m.body);
       // Shown on its card; a second tap on a card already answered (from another device) too.
       if (bare && (answers.get(messageId)?.length ?? 0) > card) picks.add(m.id);
       continue;
@@ -149,6 +169,13 @@ export function decisionState(messages: readonly DecisionMessage[]): {
     open = [];
   }
   return { answers, picks };
+}
+
+/** The cards still waiting for an answer, oldest first: from decisionState's `answers`. */
+export function openCards(answers: ReadonlyMap<string, readonly (DecisionAnswer | undefined)[]>): { messageId: string; card: number }[] {
+  const open: { messageId: string; card: number }[] = [];
+  for (const [messageId, cards] of answers) cards.forEach((a, card) => a === undefined && open.push({ messageId, card }));
+  return open;
 }
 
 /**

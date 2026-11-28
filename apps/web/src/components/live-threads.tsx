@@ -5,6 +5,7 @@ import { Link } from "@tanstack/react-router";
 import { CircleAlert, CircleCheck, CircleDashed, CirclePause, LoaderCircle, MessageSquareText } from "lucide-react";
 import { useState } from "react";
 import { cn, useRelativeTime } from "../lib/ui";
+import { WaitingBadge } from "./chat/thread-status";
 import { ProjectBadge } from "./project-badge";
 
 /** Rows a group shows before "N more". */
@@ -115,6 +116,7 @@ function Row({ project, thread }: LiveThreadRow) {
           <StateLabel thread={thread} />
         </span>
       </span>
+      <WaitingBadge count={thread.cards} />
       <time dateTime={thread.updatedAt} className="flex-none text-xs tabular-nums text-subtle">
         {relativeTime(thread.updatedAt)}
       </time>
@@ -142,6 +144,7 @@ function StateLabel({ thread }: { thread: LiveThread }) {
   if (thread.state === "failed") return <span className="truncate text-bad">{t("status.failed")}</span>;
   if (thread.state === "queued") return <span className="truncate">{t("projects.liveQueued")}</span>;
   if (thread.state === "waiting") {
+    if (thread.cards && !thread.needs) return <span className="truncate">{t("chat.waiting", { count: thread.cards })}</span>;
     const label = thread.needs === "decision" ? t("projects.liveDecision") : thread.needs === "review" ? t("projects.liveReview") : t("status.reviewReady");
     return <span className="truncate">{label}</span>;
   }

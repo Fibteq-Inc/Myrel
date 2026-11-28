@@ -1,6 +1,7 @@
 import { useT } from "@myrel/i18n/react";
 import { ArrowDown } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { WaitingCards } from "./waiting-cards";
 
 /** How far from the end (in px) the reader has to be before the "jump to latest" button shows. */
 const AWAY = 400;
@@ -10,19 +11,23 @@ const AWAY = 400;
  * It follows what is at the end (the last message, and whether someone is thinking), not how much there is:
  * a reply and the end of "Thinking" often arrive in the same batch, and a count would stay the same.
  * A message the reader just sent (`mine`) brings them to the end even when they had scrolled up.
- * Far from the end, a button takes the reader back down in one tap.
+ * Far from the end, a button takes the reader back down in one tap; a card waiting for people out
+ * of view gets one of its own (WaitingCards).
  */
 export function ScrollToEnd({
   last,
   busy,
   mine,
   className,
+  waiting,
   children,
 }: {
   last: string | undefined;
   busy: boolean;
   mine: boolean;
   className: string;
+  /** Messages with a card waiting for people (waitingMessages), and how to draw one held above the drawn page. */
+  waiting?: { ids: string[]; reveal?: (messageId: string) => void };
   children: ReactNode;
 }) {
   const t = useT();
@@ -53,20 +58,23 @@ export function ScrollToEnd({
       >
         {children}
       </div>
-      {away && (
-        <button
-          type="button"
-          aria-label={t("chat.toEnd")}
-          title={t("chat.toEnd")}
-          onClick={() => {
-            const el = ref.current;
-            if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-          }}
-          className="absolute bottom-3 left-1/2 flex size-9 -translate-x-1/2 items-center justify-center rounded-full border border-line bg-raised text-muted shadow-lg transition-colors hover:border-edge hover:text-fg"
-        >
-          <ArrowDown size={16} aria-hidden="true" />
-        </button>
-      )}
+      <div className="pointer-events-none absolute inset-x-0 bottom-3 flex items-center justify-center gap-2 px-3 [&>*]:pointer-events-auto">
+        {waiting && waiting.ids.length > 0 && <WaitingCards ids={waiting.ids} root={ref} reveal={waiting.reveal} />}
+        {away && (
+          <button
+            type="button"
+            aria-label={t("chat.toEnd")}
+            title={t("chat.toEnd")}
+            onClick={() => {
+              const el = ref.current;
+              if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+            }}
+            className="flex size-9 items-center justify-center rounded-full border border-line bg-raised text-muted shadow-lg transition-colors hover:border-edge hover:text-fg"
+          >
+            <ArrowDown size={16} aria-hidden="true" />
+          </button>
+        )}
+      </div>
     </div>
   );
 }

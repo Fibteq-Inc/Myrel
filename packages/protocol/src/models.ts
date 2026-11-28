@@ -250,6 +250,8 @@ export const ThreadSummary = z.object({
   usage: z.object({ tokens: Count, durationMs: Count, costMicros: Count.nullable() }).nullable(),
   /** The newest plan card, the one the agent is moving along. */
   planMessageId: MessageId.nullable(),
+  /** Messages whose card still waits for people (waitingMessages): an agent's question, a permission, a sign-in… 0 from older servers. */
+  waiting: Count.default(0),
 });
 export type ThreadSummary = z.infer<typeof ThreadSummary>;
 
@@ -299,8 +301,10 @@ export const Thread = z.object({
 export type Thread = z.infer<typeof Thread>;
 
 /** Whether a person has to act for an open thread to go on. The project list counts the same threads. */
-export function threadWaitsOnPerson(thread: Pick<Thread, "status" | "needs" | "resolved">): boolean {
+export function threadWaitsOnPerson(thread: Pick<Thread, "status" | "needs" | "resolved"> & { waiting?: number }): boolean {
   if (thread.resolved) return false;
+  // A card left open waits for them even while the agent carries on with other work.
+  if (thread.waiting) return true;
   return thread.status === "blocked" || thread.status === "failed" || (thread.status === "review_ready" && thread.needs !== null);
 }
 
@@ -391,6 +395,8 @@ export const LiveThread = z.object({
   /** working: mid-turn. queued: marked working with no turn running yet. waiting, failed: a person has to act. */
   state: z.enum(["working", "queued", "waiting", "failed"]),
   needs: ThreadNeeds.nullable(),
+  /** Messages whose card still waits for people (ThreadSummary.waiting); 0 from older servers. */
+  cards: Count.default(0),
   /** The step its plan is on, and how far the plan is ("2/5"). */
   step: z.string().nullable(),
   progress: z.string().nullable(),

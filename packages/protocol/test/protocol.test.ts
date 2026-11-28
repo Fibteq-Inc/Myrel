@@ -5,11 +5,14 @@ import {
   decisionPicks,
   decisionsIn,
   decisionState,
+  openCards,
+  waitingMessages,
   withoutDecisions,
   CreateConnectorInput,
   CreateRoutineInput,
   CronExpression,
   createId,
+  formatConnectorSuggestion,
   formatDecision,
   Message,
   nextCronRun,
@@ -306,6 +309,34 @@ describe("decision answers", () => {
     expect(withoutDecisions(body)).toBe("Two questions.");
     expect(withoutDecisions(`${color}\n\n${size}`)).toBe("");
     expect(withoutDecisions("```decision\nnot json\n```")).toBe("```decision\nnot json\n```");
+  });
+
+  it("lets a later tap or the person's own words change the answer to an agent's question", () => {
+    const asked = formatDecision({ question: "Color?", options: [{ label: "Blue" }, { label: "Red" }], fromAgent: true });
+    const { answers, picks } = decisionState([
+      { id: "msg_1", authorKind: "agent", body: asked },
+      cards[2]!,
+      { id: "u1", authorKind: "user", body: "Blue", pick: { messageId: "msg_1", card: 0 } },
+      { id: "u2", authorKind: "user", body: "Red", pick: { messageId: "msg_1", card: 0 } },
+      { id: "u3", authorKind: "user", body: "Green, like the logo", pick: { messageId: "msg_1", card: 0 } },
+    ]);
+    expect(answers.get("msg_1")).toEqual(["Green, like the logo"]);
+    // The other card stays open, and every tap shows on the card rather than as a bubble.
+    expect(answers.get("msg_3")).toEqual([undefined]);
+    expect(openCards(answers)).toEqual([{ messageId: "msg_3", card: 0 }]);
+    expect([...picks]).toEqual(["u1", "u2", "u3"]);
+  });
+
+  it("lists the messages whose cards still wait for people, connector cards among them", () => {
+    const connectors = (state: "open" | "connected") =>
+      formatConnectorSuggestion({ id: "sug_1", reason: "Linear", offers: [{ id: "o1", name: "Linear", url: "https://mcp.linear.app/mcp", auth: "oauth" }], state });
+    const messages = [
+      ...cards,
+      { id: "msg_4", authorKind: "agent", threadId: "thr_1", body: connectors("open") },
+      { id: "msg_5", authorKind: "agent", threadId: "thr_1", body: connectors("connected") },
+      { id: "u1", authorKind: "user", body: "Large", pick: { messageId: "msg_2", card: 0 } },
+    ];
+    expect(waitingMessages(messages, decisionState(messages).answers)).toEqual(["msg_1", "msg_3", "msg_4"]);
   });
 
   it("shows a tap whose card is not loaded as a bubble", () => {

@@ -141,6 +141,7 @@ import {
   accessTargets,
   allowAnswer,
   answeredAccessMessage,
+  expiredAccessMessage,
   commandAnswer,
   commandMessage,
   denyAnswer,
@@ -982,6 +983,8 @@ export class ThreadAgent extends Agent<Env> {
       language,
       mark: { at: Date.now(), inputTokens: 0, outputTokens: 0, costUsd: 0 },
     };
+    // Cards a turn that broke off left waiting say so, before the new turn's language replaces theirs.
+    await this.expireOpenAccess();
     this.setMeta("agent_turn", JSON.stringify(turn));
     // Lines Myrel writes in the thread between turns follow the person's language.
     this.setMeta("language", language);
@@ -1194,6 +1197,7 @@ export class ThreadAgent extends Agent<Env> {
     this.deleteMeta("agent_token");
     this.deleteMeta("agent_turn");
     this.deleteMeta("agent_connectors");
+    await this.expireOpenAccess();
     this.clearAccess();
     this.deleteMeta("agent_skills");
     const { projectId, threadId } = this.ids();
@@ -1533,12 +1537,15 @@ export class ThreadAgent extends Agent<Env> {
     const { projectId, threadId } = this.ids();
     const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
     const until = Date.now() + ACCESS_WAIT_MS;
+    // Only while the turn that asked runs: the next one (queued behind it, say) does not wait for it.
+    const taskId = this.runningTask()?.id;
+    const running = () => !!taskId && this.runningTask()?.id === taskId;
     // One card at a time: a card's answer is only its label, so with two open it could not tell
     // which folder it was about. A second folder waits for the first card to be answered.
-    while (Date.now() < until && this.runningTask() && this.accessRequests().some((r) => r.folder !== folder && !r.answer)) {
+    while (Date.now() < until && running() && this.accessRequests().some((r) => r.folder !== folder && !r.answer)) {
       await new Promise((resolve) => setTimeout(resolve, 1000));
     }
-    if (!this.runningTask() || Date.now() >= until) return null;
+    if (!running() || Date.now() >= until) return null;
     let request = this.accessRequests().find((r) => r.folder === folder && r.kind === kind && !r.answer);
     if (!request) {
       request = { id: crypto.randomUUID(), folder, ...(kind && { kind }), ...(ssh && { ssh: ssh.request }) };
@@ -1555,7 +1562,7 @@ export class ThreadAgent extends Agent<Env> {
       await project.notifyThread(threadId, "decision", body.split("\n")[0]!);
     }
     const id = request.id;
-    while (Date.now() < until && this.runningTask()) {
+    while (Date.now() < until && running()) {
       const answer = this.accessRequests().find((r) => r.id === id)?.answer;
       if (answer) {
         await project.updateThread(threadId, { status: "working" });
@@ -1563,7 +1570,29 @@ export class ThreadAgent extends Agent<Env> {
       }
       await new Promise((resolve) => setTimeout(resolve, 1000));
     }
+    await this.expireAccess(id).catch((err) => console.warn("access card not closed", err));
     return null;
+  }
+
+  /**
+   * A card nobody answered in time, or whose turn ended first: it closes, so it no longer reads as
+   * waiting for the person (nor holds up the next card), and a late tap is an ordinary message.
+   */
+  private async expireAccess(id: string): Promise<void> {
+    const request = this.accessRequests().find((r) => r.id === id);
+    if (!request || request.answer) return;
+    this.setMeta("access_requests", JSON.stringify(this.accessRequests().map((r) => (r.id === id ? { ...r, answer: "deny", expired: true } : r))));
+    const { projectId, threadId } = this.ids();
+    const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+    if (request.messageId) await project.editMessage(request.messageId, expiredAccessMessage(request, this.getMeta("language") ?? "en"));
+    if (this.runningTask()) await project.updateThread(threadId, { status: "working" });
+  }
+
+  /** The cards of a turn that ended while they waited (see expireAccess). */
+  private async expireOpenAccess(): Promise<void> {
+    for (const r of this.accessRequests()) {
+      if (!r.answer) await this.expireAccess(r.id).catch((err) => console.warn("access card not closed", err));
+    }
   }
 
   /**
@@ -1655,6 +1684,8 @@ export class ThreadAgent extends Agent<Env> {
     const body = reason.body ?? "";
     const answer = first?.kind === "ssh" ? sshAnswer(body, !!first.ssh?.danger) : first?.kind === "command" ? commandAnswer(body) : accessAnswer(body);
     if (!answer || !open.length || !this.runningTask()) return false;
+    // A tap on another card with the same label is that card's answer.
+    if (reason.pick && reason.pick.messageId !== first?.messageId) return false;
     const { projectId } = this.ids();
     // The folders are on someone's own computer: only they answer for it. Anyone else's
     // "yes" is an ordinary message.

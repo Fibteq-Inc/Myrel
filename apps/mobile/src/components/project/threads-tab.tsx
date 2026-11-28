@@ -8,7 +8,7 @@ import { Pressable, SectionList, StyleSheet, Text, View } from "react-native";
 import { useProject } from "../../lib/project";
 import { makeStyles, radius, useColors } from "../../theme";
 import { ChildThreads } from "../thread-card";
-import { threadActivity, ThreadStatusIcon } from "../thread-status";
+import { threadActivity, ThreadStatusIcon, WaitingBadge } from "../thread-status";
 import { useRelativeTime } from "../ui";
 import { Empty } from "./empty";
 import { ResearchList } from "./research-list";
@@ -92,7 +92,10 @@ export function ThreadsTab() {
                 </Text>
               </View>
               <View style={{ alignItems: "flex-end", gap: 3 }}>
-                <Text style={styles.meta}>{relativeTime(item.updatedAt)}</Text>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                  <WaitingBadge count={item.resolved ? 0 : item.summary?.waiting} />
+                  <Text style={styles.meta}>{relativeTime(item.updatedAt)}</Text>
+                </View>
                 <Text style={styles.meta}>{t("threadCard.replies", { count: threadReplyCount(state, item.id) })}</Text>
               </View>
             </Pressable>

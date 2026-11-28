@@ -16,6 +16,8 @@ import {
   createId,
   type DecisionPick,
   decisionsIn,
+  decisionState,
+  MAX_OWN_ANSWER,
   type MarkMemoryInput,
   MEMORY_INDEX,
   MemoryUpkeepMode,
@@ -246,9 +248,10 @@ const MAX_LIVE_THREADS = 12;
 function toLiveThread(
   row: Pick<ThreadRow, "id" | "title" | "needs" | "status_text" | "updated_at">,
   state: LiveThread["state"],
+  cards = 0,
 ): LiveThread {
   const { step, progress } = state === "working" && row.status_text ? checklistStep(row.status_text) : { step: null, progress: null };
-  return { id: row.id, title: row.title.slice(0, 120), state, needs: row.needs ?? null, step: step?.slice(0, 80) ?? null, progress, updatedAt: row.updated_at };
+  return { id: row.id, title: row.title.slice(0, 120), state, needs: row.needs ?? null, cards, step: step?.slice(0, 80) ?? null, progress, updatedAt: row.updated_at };
 }
 
 function capLiveThreads(live: LiveThread[]): LiveThread[] {
@@ -470,8 +473,7 @@ export class ProjectAgent extends Agent<Env> {
         }
         // Only a new ask carries CLIs, and only ones installed on the sender's own computer.
         const clis = !event.threadId && event.clis?.length ? await this.offeredClis(userId, event.clis) : [];
-        const question = event.pick ? this.pickedQuestion(event.pick, event.threadId, event.body) : null;
-        const pick = event.pick && question !== null ? { messageId: event.pick.messageId, card: event.pick.card, question } : undefined;
+        const pick = event.pick ? (this.checkedPick(event.pick, event.threadId, event.body) ?? undefined) : undefined;
         const message = this.sendMessage({
           threadId: event.threadId,
           authorKind: "user",
@@ -736,15 +738,25 @@ export class ProjectAgent extends Agent<Env> {
   }
 
   /**
-   * The question of the card a person's tap names, when it is a card of an agent message in the same
-   * conversation and `label` is one of its options; otherwise null, and the tap is sent as a plain message.
+   * The pick a person's tap names, checked and filled in (its question; whether the reply is their own
+   * words; the answer it replaces), when it is a card of an agent message in the same conversation
+   * and `reply` is one of its options. An agent's own question (Decision.fromAgent) also takes the
+   * person's own words, and a new answer after an earlier one. Otherwise null, and the tap is sent
+   * as a plain message.
    */
-  private pickedQuestion(pick: DecisionPick, threadId: string | null, label: string): string | null {
+  private checkedPick(pick: DecisionPick, threadId: string | null, reply: string): DecisionPick | null {
     const target = this.getMessage(pick.messageId);
     if (!target || target.authorKind !== "agent" || target.threadId !== threadId) return null;
     const card = decisionsIn(target.body)[pick.card];
-    const key = label.trim().toLocaleLowerCase();
-    return card?.options.some((o) => o.label.trim().toLocaleLowerCase() === key) ? card.question : null;
+    if (!card) return null;
+    const key = reply.trim().toLocaleLowerCase();
+    const own = !card.options.some((o) => o.label.trim().toLocaleLowerCase() === key);
+    if (own && (!card.fromAgent || !reply.trim() || reply.length > MAX_OWN_ANSWER)) return null;
+    const checked: DecisionPick = { messageId: pick.messageId, card: pick.card, question: card.question, ...(own && { own: true }) };
+    if (!card.fromAgent) return checked;
+    const after = this.sql<MessageRow>`SELECT * FROM messages WHERE thread_id IS ${threadId} AND seq > ${target.seq} ORDER BY seq`.map((r) => this.toMessage(r));
+    const was = decisionState([target, ...after]).answers.get(target.id)?.[pick.card];
+    return was === undefined ? checked : { ...checked, was: (was ?? "").slice(0, MAX_OWN_ANSWER) };
   }
 
   /** Replaces a message's body and tells every client. Callable over RPC. */
@@ -796,10 +808,18 @@ export class ProjectAgent extends Agent<Env> {
   private threadSummary(threadId: string): ThreadSummary {
     let summary = this.summaries.get(threadId);
     if (!summary) {
-      const rows = this.sql<Pick<MessageRow, "id" | "author_kind" | "body" | "stats">>`
-        SELECT id, author_kind, body, stats FROM messages WHERE thread_id = ${threadId} ORDER BY seq`;
+      const rows = this.sql<Pick<MessageRow, "id" | "author_kind" | "body" | "stats" | "attachments" | "pick">>`
+        SELECT id, author_kind, body, stats, attachments, pick FROM messages WHERE thread_id = ${threadId} ORDER BY seq`;
       summary = summarizeThread(
-        rows.map((r) => ({ id: r.id, authorKind: r.author_kind, body: r.body, stats: r.stats ? (JSON.parse(r.stats) as MessageStats) : undefined })),
+        rows.map((r) => ({
+          id: r.id,
+          threadId,
+          authorKind: r.author_kind,
+          body: r.body,
+          stats: r.stats ? (JSON.parse(r.stats) as MessageStats) : undefined,
+          attachments: r.attachments ? (JSON.parse(r.attachments) as Attachment[]) : undefined,
+          pick: r.pick ? (JSON.parse(r.pick) as DecisionPick) : undefined,
+        })),
       );
       this.summaries.set(threadId, summary);
     }
@@ -809,6 +829,10 @@ export class ProjectAgent extends Agent<Env> {
   /** A new message in a thread adds to its summary, and clients get the thread with it. */
   private threadMessageAdded(message: Message) {
     const threadId = message.threadId!;
+    // A person's message may answer a card, and an agent's may bring one: the cards are counted again.
+    const cards = message.authorKind === "user" || (message.authorKind === "agent" && /```(decision|connectors)\n/.test(message.body));
+    const before = this.summaries.get(threadId)?.waiting;
+    if (cards) this.summaries.delete(threadId);
     const current = this.summaries.get(threadId);
     if (current) {
       const added = summarizeThread([message]);
@@ -825,10 +849,12 @@ export class ProjectAgent extends Agent<Env> {
         replies: current.replies + added.replies,
         usage,
         planMessageId: added.planMessageId ?? current.planMessageId,
+        waiting: current.waiting,
       });
     }
     const thread = this.getThread(threadId);
     if (thread) this.emit({ type: "thread.updated", thread });
+    if (cards && thread?.summary?.waiting !== before) this.syncActivity();
   }
 
   /** A message in a thread changed (its text or stats): the summary is added up again, and clients hear when it moved. */
@@ -838,6 +864,8 @@ export class ProjectAgent extends Agent<Env> {
     this.summaries.delete(threadId);
     const thread = this.getThread(threadId);
     if (thread && JSON.stringify(thread.summary) !== JSON.stringify(before)) this.emit({ type: "thread.updated", thread });
+    // A card answered on the server's side (a permission, a connector) stops waiting.
+    if (thread && thread.summary?.waiting !== before?.waiting) this.syncActivity();
   }
 
   addReaction(reaction: Reaction): void {
@@ -1175,16 +1203,17 @@ export class ProjectAgent extends Agent<Env> {
     for (const row of this.sql<Pick<ThreadRow, "id" | "title" | "status" | "needs" | "status_text" | "updated_at" | "parent_id">>`
       SELECT id, title, status, needs, status_text, updated_at, parent_id FROM threads WHERE resolved = 0 ORDER BY created_at`) {
       if (row.status === "working") working.add(row.id);
-      const waits = threadWaitsOnPerson({ ...row, resolved: false });
+      const cards = this.threadSummary(row.id).waiting;
+      const waits = threadWaitsOnPerson({ ...row, resolved: false, waiting: cards });
       if (waits) waiting++;
       const state = waits ? (row.status === "failed" ? "failed" : "waiting") : this.active.has(row.id) ? "working" : row.status === "working" ? "queued" : null;
       // A visual check's evaluator shows under the thread it checks, not as work of its own on the home page.
-      if (state && !row.parent_id) live.push(toLiveThread(row, state));
+      if (state && !row.parent_id) live.push(toLiveThread(row, state, cards));
     }
     const activeCount = working.size;
     const counts = { activeCount, waitingCount: waiting };
     const rows = capLiveThreads(live);
-    const key = `${activeCount}/${waiting}/${JSON.stringify(rows.map((r) => [r.id, r.title, r.state, r.needs]))}`;
+    const key = `${activeCount}/${waiting}/${JSON.stringify(rows.map((r) => [r.id, r.title, r.state, r.needs, r.cards]))}`;
     const steps = JSON.stringify(rows.map((r) => [r.step, r.progress]));
     if (key === this.syncedActivity) {
       if (steps === this.syncedSteps) return;

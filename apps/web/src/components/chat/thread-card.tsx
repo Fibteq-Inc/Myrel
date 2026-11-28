@@ -5,7 +5,7 @@ import type { Thread } from "@myrel/protocol";
 import { Link } from "@tanstack/react-router";
 import { ChevronRight, ScanEye, SquareTerminal } from "lucide-react";
 import { cn } from "../../lib/ui";
-import { threadActivity, ThreadStatusIcon } from "./thread-status";
+import { threadActivity, ThreadStatusIcon, WaitingBadge } from "./thread-status";
 
 /**
  * The card under a project-chat message that opened a thread: title, reply
@@ -36,7 +36,8 @@ export function ThreadCard({
       <span className="flex items-center gap-2.5 px-3.5 py-3">
         <ThreadStatusIcon thread={thread} />
         <span className="truncate font-semibold">{thread.title}</span>
-        <span className="ml-auto flex-none text-xs text-subtle">
+        <span className="ml-auto flex flex-none items-center gap-2.5 text-xs text-subtle">
+          <WaitingBadge count={thread.resolved ? 0 : thread.summary?.waiting} />
           {t("threadCard.replies", { count: replies })}
         </span>
         <ChevronRight
