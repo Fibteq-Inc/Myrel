@@ -87,6 +87,24 @@ export const PromptSize = z.object({
 export type PromptSize = z.infer<typeof PromptSize>;
 
 /** What it took to write an agent's message: the model calls since its previous message, and any task it reports. */
+/**
+ * Why a coordinator turn the project set to run on a computer's CLI ran with the server's model:
+ * offline, outdated (myrel-runner too old), cli_missing (the CLI is gone from the computer), setting
+ * (the computer is no longer the project's or its owner's), not_started (the computer refused the
+ * task), timeout (the CLI did not finish in time), no_answer (it ended without answering), failed
+ * (it stopped with an error). A plain string, so apps that predate a new reason still read the message.
+ */
+export const COORDINATOR_FALLBACK_REASONS = ["offline", "outdated", "cli_missing", "setting", "not_started", "timeout", "no_answer", "failed"] as const;
+export type CoordinatorFallbackReason = (typeof COORDINATOR_FALLBACK_REASONS)[number];
+export const CoordinatorFallback = z.object({
+  /** The CLI the coordinator was set to run with. */
+  cli: z.string().max(40),
+  /** The computer it was set to run on, when known. */
+  computer: z.string().max(200).optional(),
+  reason: z.string().max(40),
+});
+export type CoordinatorFallback = z.infer<typeof CoordinatorFallback>;
+
 export const MessageStats = z.object({
   /** The model that answered (the one a router picked, when it says). */
   model: z.string(),
@@ -115,6 +133,8 @@ export const MessageStats = z.object({
   modelMs: Count.optional(),
   /** Time the run waited for a person to allow a step. */
   waitMs: Count.optional(),
+  /** Coordinator messages only: the server's model answered instead of the CLI the project set, and why. */
+  fallback: CoordinatorFallback.optional(),
 });
 export type MessageStats = z.infer<typeof MessageStats>;
 
