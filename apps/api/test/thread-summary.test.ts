@@ -19,7 +19,7 @@ describe("thread summary", () => {
     const agent = await getAgentByName(env.PROJECT_AGENT, createId("project"));
     const root = await agent.sendMessage({ threadId: null, authorKind: "user", authorId: "u", body: "do it" });
     const thread = await agent.createThread(root.id, "Work");
-    expect(thread.summary).toEqual({ replies: 0, usage: null, planMessageId: null });
+    expect(thread.summary).toEqual({ replies: 0, usage: null, planMessageId: null, waiting: 0 });
 
     const plan = await agent.sendMessage({ threadId: thread.id, authorKind: "agent", authorId: "a", body: formatPlan("Work\n✱ one") });
     await agent.sendMessage({ threadId: thread.id, authorKind: "agent", authorId: "a", body: "Starting.", stats: stats(90, 500) });
@@ -28,6 +28,7 @@ describe("thread summary", () => {
       replies: 2,
       usage: { tokens: 100, durationMs: 1000, costMicros: 500 },
       planMessageId: plan.id,
+      waiting: 0,
     });
 
     // Usage reported after the message was sent counts too; an unknown price makes the cost unknown.
