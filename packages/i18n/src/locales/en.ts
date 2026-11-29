@@ -306,6 +306,7 @@ export const en = {
   "stats.harness": "Agent",
   "stats.fallback": "instead of {cli}",
   "stats.fallbackWhy": "Why",
+  "stats.fallbackDetail": "It said",
   "stats.fallbackCli": "the computer's CLI",
   "stats.fallbackComputer": "the computer",
   "stats.fallback.offline": "{computer} was offline, so the server's model answered.",

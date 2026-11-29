@@ -102,6 +102,8 @@ export const CoordinatorFallback = z.object({
   /** The computer it was set to run on, when known. */
   computer: z.string().max(200).optional(),
   reason: z.string().max(40),
+  /** What the computer or the CLI itself said (its error, or its last words), first line only, when it said anything. */
+  detail: z.string().max(300).optional(),
 });
 export type CoordinatorFallback = z.infer<typeof CoordinatorFallback>;
 

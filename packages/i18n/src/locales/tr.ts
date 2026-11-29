@@ -303,6 +303,7 @@ export const tr: Catalog = {
   "stats.harness": "Ajan",
   "stats.fallback": "{cli} yerine",
   "stats.fallbackWhy": "Neden",
+  "stats.fallbackDetail": "Gelen yanıt",
   "stats.fallbackCli": "bilgisayardaki CLI",
   "stats.fallbackComputer": "bilgisayar",
   "stats.fallback.offline": "{computer} çevrimdışıydı, bu yüzden sunucu modeli cevap verdi.",

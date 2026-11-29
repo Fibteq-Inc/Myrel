@@ -1934,7 +1934,11 @@ export class ProjectAgent extends Agent<Env> {
     let outcome: TurnRow["outcome"] = "failed";
     let ran = false;
     const meter = new CliMeter(target.cli, target.workspace.runnerName);
-    const fallback = (reason: CoordinatorFallbackReason): CoordinatorFallback => ({ cli: target.cli, computer: target.workspace.runnerName, reason });
+    // What the computer or CLI said goes along, first line only: a bare "failed" tells nobody what to fix.
+    const fallback = (reason: CoordinatorFallbackReason, said?: string): CoordinatorFallback => {
+      const detail = said?.trim().split("\n")[0]?.trim().slice(0, 300);
+      return { cli: target.cli, computer: target.workspace.runnerName, reason, ...(detail && { detail }) };
+    };
     const { token, hash } = await newAgentToken();
     const taskId = createId("task");
     let calls = 0;
@@ -1971,7 +1975,7 @@ export class ProjectAgent extends Agent<Env> {
       });
       if (!started.ok) {
         console.warn("the coordinator's CLI could not start:", started.reason);
-        return fallback("not_started");
+        return fallback("not_started", started.reason);
       }
       ran = true;
       const timeout = new Promise<CliCoordinatorEnd>((resolve) => {
@@ -1983,7 +1987,7 @@ export class ProjectAgent extends Agent<Env> {
       if (end.ok && (calls > 0 || !expectsTools)) return true;
       if (!acted) {
         console.warn("the coordinator's CLI ended without handling the turn:", end.result.slice(0, 300));
-        return fallback(end.timedOut ? "timeout" : end.ok ? "no_answer" : "failed");
+        return end.timedOut ? fallback("timeout") : fallback(end.ok ? "no_answer" : "failed", end.result);
       }
       const name = CLI_NAMES[target.cli];
       const reason = end.result.trim().split("\n")[0]?.slice(0, 300) || "no reason given";
