@@ -118,7 +118,8 @@ export function MessageStatsLine({ stats }: { stats: MessageStats }) {
               <hr className="col-span-2 my-1 border-line" />
             </>
           )}
-          {fallback && <Row label={t("stats.fallbackWhy")} value={fallbackReason(fallback, t)} />}
+          {fallback && <Row label={t("stats.fallbackWhy")} value={fallbackReason(fallback, t)} wrap />}
+          {fallback?.detail && <Row label={t("stats.fallbackDetail")} value={fallback.detail} mono wrap />}
           {stats.computer && <Row label={t("stats.computer")} value={stats.computer} />}
           {stats.harness && <Row label={t("stats.harness")} value={harnessName(stats.harness)} />}
           {stats.model && <Row label={t("stats.model")} value={modelName(stats.model)} mono />}
@@ -167,11 +168,12 @@ export function duration(ms: number, t: ReturnType<typeof useT>, locale: Locale)
   return t("duration.hours", { hours: Math.floor(total / 3600), minutes: Math.floor((total % 3600) / 60) });
 }
 
-function Row({ label, value, mono = false }: { label: string; value: string; mono?: boolean }) {
+/** A figure and its label; `wrap` for a sentence, which would otherwise be cut at the box's edge. */
+function Row({ label, value, mono = false, wrap = false }: { label: string; value: string; mono?: boolean; wrap?: boolean }) {
   return (
     <>
       <dt className="text-subtle">{label}</dt>
-      <dd className={mono ? "truncate font-mono text-[11px] text-body" : "truncate text-body"}>{value}</dd>
+      <dd className={`${wrap ? "break-words" : "truncate"} text-body ${mono ? "font-mono text-[11px]" : ""}`}>{value}</dd>
     </>
   );
 }

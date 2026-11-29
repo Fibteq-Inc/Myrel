@@ -167,6 +167,7 @@ describe("coordinator on a member's CLI", () => {
     expect(answer.body).toBe("Model burada.");
     // Its line says why the server's model answered instead of the CLI the project set.
     expect(answer.stats).toMatchObject({ runtime: "cloud", fallback: { cli: "claude", computer: "Laptop", reason: "outdated" } });
+    expect(answer.stats!.fallback).not.toHaveProperty("detail");
     expect(frames.some((f) => f.type === "task.start")).toBe(false);
     ws.close();
   });
@@ -181,7 +182,7 @@ describe("coordinator on a member's CLI", () => {
     ws.send(JSON.stringify({ type: "message.send", body: "Selam" }));
     const answer = await until(async () => (await chat()).find((m) => m.authorId === "coordinator"), "the model's answer");
     expect(answer.body).toBe("Model burada.");
-    expect(answer.stats).toMatchObject({ runtime: "cloud", fallback: { cli: "claude", computer: "Laptop", reason: "failed" } });
+    expect(answer.stats).toMatchObject({ runtime: "cloud", fallback: { cli: "claude", computer: "Laptop", reason: "failed", detail: "Claude AI usage limit reached" } });
     expect(frames.filter((f) => f.type === "task.start" && f.coordinator)).toHaveLength(1);
     ws.close();
   });
@@ -196,7 +197,7 @@ describe("coordinator on a member's CLI", () => {
     const { ws, chat } = await cliProject(play);
     ws.send(JSON.stringify({ type: "message.send", body: "Selam" }));
     const answer = await until(async () => (await chat()).find((m) => m.authorId === "coordinator"), "the model's answer");
-    expect(answer.stats).toMatchObject({ runtime: "cloud", fallback: { cli: "claude", computer: "Laptop", reason: "no_answer" } });
+    expect(answer.stats).toMatchObject({ runtime: "cloud", fallback: { cli: "claude", computer: "Laptop", reason: "no_answer", detail: "Nothing to do." } });
     ws.close();
   });
 

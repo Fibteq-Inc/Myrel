@@ -63,6 +63,7 @@ export function MessageStatsLine({ stats }: { stats: MessageStats }) {
         <View style={styles.box}>
           {task && <Row label={t("stats.task")} value={task.title} />}
           {fallback && <Row label={t("stats.fallbackWhy")} value={fallbackReason(fallback, t)} wrap />}
+          {!!fallback?.detail && <Row label={t("stats.fallbackDetail")} value={fallback.detail} mono wrap />}
           {!!stats.computer && <Row label={t("stats.computer")} value={stats.computer} />}
           {stats.harness && <Row label={t("stats.harness")} value={harnessName(stats.harness)} />}
           {!!stats.model && <Row label={t("stats.model")} value={modelName(stats.model)} mono />}
