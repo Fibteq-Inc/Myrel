@@ -162,6 +162,7 @@ describe("coordinator and thread agent", () => {
     ws.close();
   }, 15_000);
 
+  // A whole thread turn of seven tool calls: about a second locally, past the default 5 s on a busy CI runner.
   it("notes plan steps added while the plan card sits further up, one note for changes in a row", async () => {
     setFakeModel((req) => {
       if (req.turns > 1) return { text: "", toolCalls: [] };
@@ -207,7 +208,7 @@ describe("coordinator and thread agent", () => {
     // The notes are the plan's bookkeeping, not replies.
     expect(ctx.messages.filter((m) => m.authorId === "thread-agent" && !isPlanMessage(m.body))).toHaveLength(2);
     ws.close();
-  });
+  }, 15_000);
 
   it("opens a new plan card under the new ask when a resolved thread gets more work", async () => {
     setFakeModel((req) => {
