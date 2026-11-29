@@ -149,9 +149,15 @@ export async function readJson<T>(path: string): Promise<T | undefined> {
 }
 
 /** Written to a temp file and renamed, readable by the owner only: it can hold the runner token. */
+/** Tells apart the temporary files of writes that overlap in this process. */
+let writes = 0;
+
 export async function writeJson(path: string, value: unknown): Promise<void> {
   await mkdir(runnerHome(), { recursive: true, mode: 0o700 });
-  const tmp = `${path}.${process.pid}.tmp`;
+  // One temporary file per write: two overlapping writes to one path (a session saved early and again
+  // at the end of a turn) shared one before, so a rename could move the other's half-written file into
+  // place and the next read failed with "Unexpected end of JSON input".
+  const tmp = `${path}.${process.pid}.${++writes}.tmp`;
   await writeFile(tmp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
   await rename(tmp, path);
 }
