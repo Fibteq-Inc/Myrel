@@ -222,6 +222,8 @@ export function coordinatorPrompt(input: {
   computerClis?: RunnerCli[];
   /** What each open thread's turn really does now, asked from the thread itself; missing = not known. */
   turns?: Record<string, TurnNow>;
+  /** Older project chat messages left out to fit (see fitCoordinatorPrompt). */
+  omitted?: number;
 }): string {
   const newIds = new Set(input.inbox.flatMap((i) => (i.kind === "message" || i.kind === "routine" ? [i.messageId] : [])));
   const editedIds = [...new Set(input.inbox.flatMap((i) => (i.kind === "edited" ? [i.messageId] : [])))];
@@ -287,7 +289,9 @@ export function coordinatorPrompt(input: {
     input.goal ? `## Standing goal (open; you keep working toward it)\n${renderGoal(input.goal, input.names)}` : "",
     `## Threads (open ones with their current plan and whether a turn runs now)\n${input.threads.map((t) => renderThreadWithPlan(t, input.turns?.[t.id])).join("\n") || "(none yet)"}`,
     choosing ? `## The computer's CLIs\n${(input.computerClis ?? []).map(renderCli).join("\n") || "(not reported)"}` : "",
-    `## Project chat, oldest first (messages marked NEW arrived since your last turn)\n${chat.join("\n\n") || "(empty)"}`,
+    `## Project chat, oldest first (messages marked NEW arrived since your last turn)\n${
+      input.omitted ? `(${input.omitted} older messages left out to fit)\n\n` : ""
+    }${chat.join("\n\n") || "(empty)"}`,
     edits.length
       ? `## Messages people edited (react 👀 on each; pass a changed ask on to its thread)\n${edits.join("\n")}`
       : "",
@@ -317,6 +321,34 @@ export function coordinatorPrompt(input: {
   ]
     .filter(Boolean)
     .join("\n\n");
+}
+
+/**
+ * The coordinator's prompt in at most `limit` characters, for a CLI on a computer: task.start carries
+ * at most MAX_TASK_TEXT, and a busier project's prompt runs past it, so the server refused every such
+ * turn before it reached the computer and its model answered instead. The oldest project chat messages
+ * go first, never a NEW one; what is left over the limit, if anything, is the caller's to handle.
+ */
+export function fitCoordinatorPrompt(input: Parameters<typeof coordinatorPrompt>[0], limit: number): string {
+  let prompt = coordinatorPrompt(input);
+  if (prompt.length <= limit) return prompt;
+  const fresh = new Set(input.inbox.flatMap((i) => (i.kind === "message" || i.kind === "routine" || i.kind === "edited" ? [i.messageId] : [])));
+  const old = input.chat.filter((m) => !fresh.has(m.id)).map((m) => m.id);
+  // Fewest dropped that fits: the prompt shrinks as more go, so a binary search finds it in a few renders.
+  let [low, high] = [1, old.length];
+  let best: string | null = null;
+  while (low <= high) {
+    const drop = Math.floor((low + high) / 2);
+    const gone = new Set(old.slice(0, drop));
+    const candidate = coordinatorPrompt({ ...input, chat: input.chat.filter((m) => !gone.has(m.id)), omitted: drop });
+    if (candidate.length <= limit) {
+      best = candidate;
+      high = drop - 1;
+    } else low = drop + 1;
+  }
+  if (best) return best;
+  if (old.length) prompt = coordinatorPrompt({ ...input, chat: input.chat.filter((m) => fresh.has(m.id)), omitted: old.length });
+  return prompt;
 }
 
 /** How much of a thread message the coordinator reads; enough to spot a decision or a result. */
