@@ -1,7 +1,10 @@
 import type { ChatResponse } from "../src/llm";
 
-/** One OpenAI-style chat request as the fake model sees it. last: its newest message, e.g. the previous tool's result. */
-export type FakeRequest = { system: string; prompt: string; turns: number; last: string };
+/**
+ * One OpenAI-style chat request as the fake model sees it. last: its newest message, e.g. the previous
+ * tool's result; tools: the names of the tools it offers.
+ */
+export type FakeRequest = { system: string; prompt: string; turns: number; last: string; tools: string[] };
 export type FakeHandler = (req: FakeRequest) => ChatResponse;
 
 const silent: FakeHandler = () => ({ text: "", toolCalls: [] });
@@ -73,8 +76,10 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 
   const body = JSON.parse(init!.body as string) as {
     messages: { role: string; content: string | null }[];
+    tools?: { function: { name: string } }[];
   };
   const res = handler({
+    tools: (body.tools ?? []).map((t) => t.function.name),
     system: body.messages[0]!.content ?? "",
     prompt: body.messages[1]!.content ?? "",
     turns: body.messages.length - 1,
