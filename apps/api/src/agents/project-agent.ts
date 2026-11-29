@@ -3,6 +3,7 @@ import { createDb, schema } from "@myrel/db";
 import {
   CLI_NAMES,
   type CliUsage,
+  MAX_TASK_TEXT,
   type Attachment,
   type Artifact,
   type ArtifactVersion,
@@ -70,6 +71,7 @@ import { deliverNotification, excerpt } from "../notifications/deliver";
 import {
   type CoordinatorHost,
   coordinatorPrompt,
+  fitCoordinatorPrompt,
   coordinatorTools,
   offeredFor,
   COORDINATOR_SYSTEM,
@@ -1842,7 +1844,7 @@ export class ProjectAgent extends Agent<Env> {
       // The offer a thread on the coordinator's own post inherits: the newest new ask's.
       const askClis = chat.filter((m) => fresh.has(m.id) && m.authorKind === "user" && (m.clis?.length ?? 0) > 0).at(-1)?.clis ?? [];
       const threads = this.listThreads();
-      const prompt = coordinatorPrompt({
+      const promptInput: Parameters<typeof coordinatorPrompt>[0] = {
         projectName,
         names,
         chat,
@@ -1859,7 +1861,8 @@ export class ProjectAgent extends Agent<Env> {
         now: new Date(),
         defaultTimezone: this.defaultTimezone(),
         computerClis,
-      });
+      };
+      const prompt = coordinatorPrompt(promptInput);
       // The same tools either way; each way of working counts its own usage for the messages it posts.
       const tools = (meter: StatsMeter) => [
         ...coordinatorTools(this.coordinatorHost(meter, this.followUpFor(inbox), questions, reacted, this.startedFor(inbox), askClis), this.knowledgeHost({ kind: "agent", id: COORDINATOR_ID }), {
@@ -1872,7 +1875,7 @@ export class ProjectAgent extends Agent<Env> {
       // Something to answer, which a turn that called no tool at all has surely missed (its CLI never reached Myrel).
       const expectsTools = !onlyThreadUpdates;
       // The project set its CLI and the server's model answers after all: its messages say why.
-      const handled = cli?.ok ? await this.cliCoordinatorTurn(cli.target, prompt, tools, expectsTools, this.turnRequester(inbox)) : (cli?.fallback ?? null);
+      const handled = cli?.ok ? await this.cliCoordinatorTurn(cli.target, fitCoordinatorPrompt(promptInput, MAX_TASK_TEXT), tools, expectsTools, this.turnRequester(inbox)) : (cli?.fallback ?? null);
       if (handled !== true) {
         llm ??= await projectProvider(this.env, this.name);
         if (!llm.ok) throw new Error(llm.reason);

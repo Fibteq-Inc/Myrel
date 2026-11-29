@@ -2,7 +2,7 @@ import { decisionsIn, formatPlan, formatPlanUpdate, isPlanMessage, type Message,
 import { getAgentByName } from "agents";
 import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
-import { coordinatorPrompt } from "../src/agents/coordinator";
+import { coordinatorPrompt, fitCoordinatorPrompt } from "../src/agents/coordinator";
 import type { ProjectAgent } from "../src/agents/project-agent";
 import { agentProject, api, type Play, signUp, until } from "./fake-agent";
 import { type FakeRequest, resetFakeModel, setFakeModel } from "./fake-llm";
@@ -1429,6 +1429,36 @@ describe("coordinator and thread agent", () => {
     expect(prompt).toContain('"Queued" · working · started on cmsg_R · a turn is due and waiting to start: Queued: "Runs" is working in this folder');
     expect(prompt).toContain('"Waits" · working · started on cmsg_R · no turn running now: it is idle, waiting for your answer or note');
     expect(prompt).toContain('"Ready" · review_ready · started on cmsg_R · no turn running now\n');
+  });
+
+  it("fits the coordinator's prompt for a CLI by leaving out the oldest chat messages, never a new one", () => {
+    const msg = (n: number) =>
+      ({ id: `cmsg_${n}`, threadId: null, authorKind: "user", authorId: "u1", body: `ask ${n} ${"x".repeat(2000)}`, createdAt: "2026-10-23T09:30:00.000Z", seq: n }) as Message;
+    const input = {
+      projectName: "P",
+      names: { u1: "İsmail" },
+      chat: Array.from({ length: 40 }, (_, i) => msg(i + 1)),
+      threads: [],
+      routines: [],
+      inbox: [{ kind: "message" as const, messageId: "cmsg_1" }, { kind: "message" as const, messageId: "cmsg_40" }],
+      knowledge: { instructions: "", memoryIndex: "", memory: [], files: [], moreFiles: 0 },
+      now: new Date("2026-10-23T09:30:05Z"),
+      defaultTimezone: "UTC",
+    };
+    const full = coordinatorPrompt(input);
+    expect(fitCoordinatorPrompt(input, full.length)).toBe(full);
+    const fitted = fitCoordinatorPrompt(input, 30_000);
+    expect(fitted.length).toBeLessThanOrEqual(30_000);
+    // The new ones stay, even the oldest; the oldest of the rest go first, and the prompt says so.
+    expect(fitted).toContain("ask 1 ");
+    expect(fitted).toContain("ask 40 ");
+    expect(fitted).not.toContain("ask 2 ");
+    expect(fitted).toContain("ask 39 ");
+    expect(fitted).toMatch(/\((\d+) older messages left out to fit\)/);
+    // As few as needed: one more message would not fit.
+    const omitted = Number(/\((\d+) older/.exec(fitted)![1]);
+    const kept = input.chat.filter((m, i) => m.id === "cmsg_1" || i >= omitted + 1);
+    expect(coordinatorPrompt({ ...input, chat: [input.chat[omitted]!, ...kept], omitted: omitted - 1 }).length).toBeGreaterThan(30_000);
   });
 
   it("puts the time last in the coordinator's prompt, so turns share a prefix for the prompt cache", () => {
