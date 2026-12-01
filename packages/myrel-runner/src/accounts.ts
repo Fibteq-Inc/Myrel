@@ -117,6 +117,20 @@ export function accountEnv(config: RunnerConfig, cli: CliId, account: string | u
   return { CLAUDE_CONFIG_DIR: found.dir };
 }
 
+/** How Claude Code says its login is gone (expired, signed out); not Cloudflare's 403, which is no login problem. */
+const SIGNED_OUT = /claude auth login|run \/login|not logged in/i;
+
+/**
+ * A failed run's result, with the way to sign in again when another login (`account`) is what ended.
+ * Claude Code's own message says `claude auth login`, which signs in the CLI's own login, not this one.
+ */
+export function signInHint(config: RunnerConfig, cli: CliId, account: string | undefined, result: string): string {
+  if (!account || !SIGNED_OUT.test(result) || /cloudflare/i.test(result)) return result;
+  const found = ACCOUNT_CLIS.has(cli) ? config.claudeAccounts?.find((a) => a.id === account) : undefined;
+  if (!found) return result;
+  return `${result}\n\nThis thread runs with the Claude Code login "${found.name}". \`claude auth login\` signs in Claude Code's own login instead; sign this one in again on this computer with \`myrel-runner claude login ${found.id}\`.`;
+}
+
 /** Where limits.json keeps a login's limits: the CLI's id for its own login, `<cli>@<account>` for another. */
 export const limitsKey = (cli: CliId, account?: string) => (account ? `${cli}@${account}` : cli);
 

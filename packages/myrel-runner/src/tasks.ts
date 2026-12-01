@@ -6,7 +6,7 @@ import type { CliId, CliLimits, RunnerToServer, ServerToRunner, TaskGithub } fro
 import { type AcpMcpServer, AcpTurn } from "./acp";
 import { type AppServerAsk, AppServerTurn, type AppServerTurnOptions, approveAccess } from "./app-server";
 import { ClaudeStreamTurn } from "./claude-stream";
-import { accountEnv } from "./accounts";
+import { accountEnv, signInHint } from "./accounts";
 import { ADAPTERS, type ClaudeSessionTotals, type CliAdapter, hasAppServer, hasStreamInput, modelFlags, type ParseState, safeModel } from "./clis";
 import { childEnv, type RunnerConfig, type SessionStore, type StoredSession } from "./config";
 import { GitCredentials } from "./github";
@@ -500,7 +500,7 @@ export class TaskRunner {
         const result = idled
           ? idleMessage(adapter.bin, idleMs)
           : (state.result ?? (ok ? stdout.trim() : exitMessage(adapter.bin, code, signal, state.error ?? (stderr.trim() || stdout.trim()))));
-        finish(ok, result || "(no output)");
+        finish(ok, (ok ? result : signInHint(config, task.cli, task.account, result)) || "(no output)");
       });
     });
   }

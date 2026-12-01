@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RunnerInfo, type RunnerToServer, ServerToRunner } from "@myrel/protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { accountEnv, accountId, addAccount, claudeAccountsHome, findAccount, helloAccounts, limitsKey, removeAccount, renameAccount } from "../src/accounts";
+import { accountEnv, accountId, addAccount, claudeAccountsHome, findAccount, helloAccounts, limitsKey, removeAccount, renameAccount, signInHint } from "../src/accounts";
 import { type RunnerConfig, SessionStore, sessionKey } from "../src/config";
 import { TaskRunner } from "../src/tasks";
 
@@ -92,6 +92,34 @@ describe("a task's login", () => {
     expect(sessionKey("thr_1", "claude", "work")).toBe("claude@work:thr_1");
     expect(limitsKey("claude")).toBe("claude");
     expect(limitsKey("claude", "work")).toBe("claude@work");
+  });
+});
+
+describe("a signed-out login", () => {
+  const expired =
+    "Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again, or use `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN for unattended jobs";
+
+  it("says how to sign in again the login the thread ran with, not Claude Code's own", async () => {
+    const c = config();
+    await addAccount(c, "Fibtegis");
+    const hint = signInHint(c, "claude", "fibtegis", expired);
+    expect(hint.startsWith(expired)).toBe(true);
+    expect(hint).toContain('"Fibtegis"');
+    expect(hint).toContain("`myrel-runner claude login fibtegis`");
+  });
+
+  it("leaves other results alone", async () => {
+    const c = config();
+    await addAccount(c, "Fibtegis");
+    // Claude Code's own login: its message already names the right command.
+    expect(signInHint(c, "claude", undefined, expired)).toBe(expired);
+    // A login this computer no longer has.
+    expect(signInHint(c, "claude", "gone", expired)).toBe(expired);
+    // Not a sign-in problem.
+    expect(signInHint(c, "claude", "fibtegis", "Claude Code exited with code 1")).toBe("Claude Code exited with code 1");
+    // Cloudflare refusing the computer's address is no login problem either.
+    const cloudflare = "Failed to authenticate. API Error: 403 Attention Required! | Cloudflare. Please run /login";
+    expect(signInHint(c, "claude", "fibtegis", cloudflare)).toBe(cloudflare);
   });
 });
 
