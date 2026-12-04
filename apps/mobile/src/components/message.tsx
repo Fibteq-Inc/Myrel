@@ -4,6 +4,7 @@ import {
   type Attachment,
   DECISION_LANG,
   type Message,
+  parseConnectorInput,
   parseConnectorSuggestion,
   parseResearch,
   parseVisualCheck,
@@ -25,6 +26,7 @@ import { MessageStatsLine } from "./message-stats";
 import { QueuedLine } from "./queued-line";
 import { RelayNote } from "./relay-note";
 import { StopButton } from "./stop-button";
+import { ConnectorInputCard } from "./connector-input-card";
 import { ResearchCard } from "./research-card";
 import { VisualCheckCard } from "./visual-check-card";
 import { CliMark, RelativeTime, Spinner, useRelativeTime } from "./ui";
@@ -103,6 +105,7 @@ export function MessageView({
     const suggestion = message.threadId ? parseConnectorSuggestion(message.body) : null;
     const check = message.threadId && !suggestion ? parseVisualCheck(message.body) : null;
     const research = message.threadId && !suggestion && !check ? parseResearch(message.body) : null;
+    const input = message.threadId && !suggestion && !check && !research ? parseConnectorInput(message.body) : null;
     return (
       <View style={styles.agent}>
         {/* In a thread, the mark of the CLI that wrote it. */}
@@ -114,6 +117,8 @@ export function MessageView({
             <VisualCheckCard card={check} projectId={message.projectId} threadId={message.threadId!} />
           ) : research ? (
             <ResearchCard card={research} projectId={message.projectId} />
+          ) : input ? (
+            <ConnectorInputCard card={input} projectId={message.projectId} threadId={message.threadId!} />
           ) : (
             !!message.body && (
               <Pressable
