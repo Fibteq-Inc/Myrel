@@ -95,4 +95,4 @@ Only the computer's owner turns this on or changes it. Other owners and admins s
 
 ## Usage limits
 
-For Claude Code and Codex, **Devices** shows how much of the 5-hour and weekly limits you have used, for each Claude Code account on its own. The CLI picker marks a CLI **near its limit** or **at its limit**.
+For Claude Code and Codex, the computer's **Overview** tab in **Devices** shows how much of the 5-hour and weekly limits you have used, for each Claude Code account on its own. The CLI picker marks a CLI **near its limit** or **at its limit**.
