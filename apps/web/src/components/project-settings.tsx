@@ -36,7 +36,7 @@ import { Switch } from "./ui/controls";
 import { EvaluatorPicker } from "./evaluator-picker";
 import { BudgetInputs } from "./budget-inputs";
 import { type CoordinatorDraft, CoordinatorSection, coordinatorChange, coordinatorDraft, ModeChoice } from "./coordinator-settings";
-import { Badge, Field, List, Notice, Row, Section, Select } from "./settings";
+import { Badge, Field, HowItWorks, List, Notice, Row, Section, Select } from "./settings";
 import {
   api,
   keysQuery,
@@ -290,17 +290,6 @@ function SwitchRow({
       </span>
       <Switch checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
     </label>
-  );
-}
-
-/** "How does it work?": the longer explanation, folded away until asked for. */
-function HowItWorks({ children }: { children: ReactNode }) {
-  const t = useT();
-  return (
-    <details className="text-[13px]">
-      <summary className="cursor-pointer text-accent">{t("projectSettings.howItWorks")}</summary>
-      <div className="mt-2 space-y-2 text-xs text-subtle">{children}</div>
-    </details>
   );
 }
 
