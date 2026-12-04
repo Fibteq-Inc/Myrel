@@ -1,7 +1,7 @@
-import { ApiError } from "@myrel/client";
+import { ApiError, skillRisks } from "@myrel/client";
 import type { Translate } from "@myrel/i18n";
 import { useT } from "@myrel/i18n/react";
-import type { CreateSkillInput, Skill, SkillChoices, SkillFileUpload } from "@myrel/protocol";
+import type { CreateSkillInput, Skill, SkillChoices, SkillFileUpload, SkillRisks } from "@myrel/protocol";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   BookMarked,
@@ -17,6 +17,7 @@ import {
   RefreshCw,
   Search,
   Trash2,
+  TriangleAlert,
 } from "lucide-react";
 import { type FormEvent, useId, useRef, useState } from "react";
 import { api, platform, skillsQuery } from "../lib/api";
@@ -63,9 +64,21 @@ export function Skills({ projectId, canManage = true }: { projectId?: string; ca
   const refresh = () => queryClient.invalidateQueries({ queryKey: skillsQuery(projectId).queryKey });
   const [adding, setAdding] = useState<Adding>(null);
   const folderInput = useRef<HTMLInputElement>(null);
+  // An upload with risky commands waits here, with its files, for the person to confirm.
+  const [uploadRisks, setUploadRisks] = useState<{ risks: SkillRisks; files: SkillFileUpload[] } | null>(null);
 
   const upload = useMutation({
-    mutationFn: async (files: FileList) => api.createSkill({ kind: "upload", files: await readFolder(files) }, projectId),
+    mutationFn: async (input: { picked: File[] } | { files: SkillFileUpload[]; confirm: string }) => {
+      setUploadRisks(null);
+      const files = "picked" in input ? await readFolder(input.picked) : input.files;
+      try {
+        return await api.createSkill({ kind: "upload", files, ...("confirm" in input && { confirm: input.confirm }) }, projectId);
+      } catch (err) {
+        const risks = skillRisks(err);
+        if (risks) setUploadRisks({ risks, files });
+        throw err;
+      }
+    },
     onSuccess: () => refresh(),
   });
 
@@ -129,19 +142,76 @@ export function Skills({ projectId, canManage = true }: { projectId?: string; ca
               multiple
               className="hidden"
               onChange={(e) => {
-                if (e.target.files?.length) upload.mutate(e.target.files);
+                if (e.target.files?.length) upload.mutate({ picked: [...e.target.files] });
                 e.target.value = "";
               }}
             />
           </div>
         ))}
-      {upload.error && <Notice tone="bad">{skillError(upload.error, t)}</Notice>}
+      {uploadRisks && !upload.isPending ? (
+        <RiskReview
+          risks={uploadRisks.risks}
+          onConfirm={() => upload.mutate({ files: uploadRisks.files, confirm: uploadRisks.risks.confirm })}
+          onCancel={() => {
+            setUploadRisks(null);
+            upload.reset();
+          }}
+        />
+      ) : (
+        upload.error && <Notice tone="bad">{skillError(upload.error, t)}</Notice>
+      )}
     </Section>
   );
 }
 
+/**
+ * What the scan found in a skill that was not added (or updated) yet: each risky line with its
+ * file, line number and why it is risky, and the choice to go ahead anyway or not.
+ */
+function RiskReview({ risks, update = false, onConfirm, onCancel }: { risks: SkillRisks; update?: boolean; onConfirm: () => void; onCancel: () => void }) {
+  const t = useT();
+  const more = risks.total - risks.findings.length;
+  return (
+    <div role="alert" className="space-y-3 rounded-xl border border-warn-line bg-warn-soft p-3.5">
+      <div className="flex items-start gap-2.5">
+        <TriangleAlert size={16} className="mt-0.5 flex-none text-warn" aria-hidden="true" />
+        <div className="min-w-0">
+          <p className="text-[13px] font-medium text-fg">
+            {update ? t("skills.risky.updateTitle", { name: risks.name }) : t("skills.risky.title", { name: risks.name })}
+          </p>
+          <p className="mt-0.5 text-xs text-muted">{t("skills.risky.body", { count: risks.total })}</p>
+        </div>
+      </div>
+      <ul aria-label={t("skills.risky.findings")} className="max-h-80 divide-y divide-line overflow-y-auto rounded-lg border border-edge bg-panel">
+        {risks.findings.map((f, i) => (
+          <li key={`${f.file}:${f.line}:${f.signal}:${i}`} className="space-y-1 px-3 py-2.5">
+            <div className="font-mono text-[11px] text-subtle">
+              {f.file}:{f.line}
+            </div>
+            <code className="block whitespace-pre-wrap break-all rounded-md bg-raised px-2 py-1 font-mono text-xs text-fg">{f.text}</code>
+            <p className="text-xs text-muted">{t(`skills.risk.${f.signal}`)}</p>
+          </li>
+        ))}
+      </ul>
+      {more > 0 && <p className="text-xs text-subtle">{t("skills.risky.more", { count: more })}</p>}
+      <div className="flex items-center justify-end gap-2">
+        <GhostButton type="button" onClick={onCancel} className="h-9 px-3">
+          {t("skills.cancel")}
+        </GhostButton>
+        <button
+          type="button"
+          onClick={onConfirm}
+          className="inline-flex h-9 items-center justify-center rounded-lg bg-danger px-3 text-sm font-medium text-white hover:bg-danger-hover"
+        >
+          {update ? t("skills.risky.updateAnyway") : t("skills.risky.addAnyway")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /** A picked folder's files, relative to the folder, base64-encoded. Hidden files and folders are left out. */
-async function readFolder(list: FileList): Promise<SkillFileUpload[]> {
+async function readFolder(list: File[]): Promise<SkillFileUpload[]> {
   const files = [...list].map((f) => ({ file: f, path: (f.webkitRelativePath || f.name).split("/") }));
   // The picked folder itself is the first part of every path.
   const strip = files.every((f) => f.path.length > 1 && f.path[0] === files[0]!.path[0]) ? 1 : 0;
@@ -175,18 +245,20 @@ function SkillItem({ skill: s, projectId }: { skill: Skill; projectId?: string }
 
   const toggle = useMutation({ mutationFn: (enabled: boolean) => api.updateSkill(s.id, { enabled }, projectId), onSuccess: replace });
   const update = useMutation({
-    mutationFn: () => api.updateSkillFromSource(s.id, projectId),
+    mutationFn: (confirm?: string) => api.updateSkillFromSource(s.id, projectId, confirm ? { confirm } : {}),
     onSuccess: (res) => {
       replace(res.skill);
       setNotice(res.changed ? t("skills.updated") : t("skills.upToDate"));
       void queryClient.invalidateQueries({ queryKey: ["skill", s.id] });
     },
   });
+  // The new version has risky commands: shown until the person updates anyway or cancels.
+  const updateRisks = update.isPending ? null : skillRisks(update.error);
   const remove = useMutation({
     mutationFn: () => api.deleteSkill(s.id, projectId),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: key }),
   });
-  const error = toggle.error ?? update.error ?? remove.error;
+  const error = toggle.error ?? (updateRisks ? null : update.error) ?? remove.error;
   const link = githubUrl(s);
 
   return (
@@ -253,7 +325,7 @@ function SkillItem({ skill: s, projectId }: { skill: Skill; projectId?: string }
                       onSelect={() => {
                         close();
                         setNotice(null);
-                        update.mutate();
+                        update.mutate(undefined);
                       }}
                     >
                       {t("skills.updateFromGithub")}
@@ -305,6 +377,11 @@ function SkillItem({ skill: s, projectId }: { skill: Skill; projectId?: string }
       )}
       {notice && !update.isPending && <p className="-mt-1 px-3.5 pb-3 pl-[62px] text-xs text-ok">{notice}</p>}
       {error && <p className="-mt-1 px-3.5 pb-3 pl-[62px] text-xs text-bad">{skillError(error, t)}</p>}
+      {updateRisks && (
+        <div className="px-3.5 pb-3 sm:pl-[62px]">
+          <RiskReview risks={updateRisks} update onConfirm={() => update.mutate(updateRisks.confirm)} onCancel={() => update.reset()} />
+        </div>
+      )}
       {open && !editing && <SkillDetails skill={s} projectId={projectId} />}
       {editing && (
         <div className="border-t border-line p-3.5">
@@ -397,7 +474,9 @@ function GithubForm({ projectId, onDone, onCancel }: { projectId?: string; onDon
     setChoices(null);
     add.mutate({ kind: "github", source });
   };
-  const choosing = !!choices && !add.isPending;
+  // The skill has risky commands: its findings wait for "Add anyway", which sends the same request confirmed.
+  const risks = add.isPending ? null : skillRisks(add.error);
+  const choosing = !!choices && !add.isPending && !risks;
 
   return (
     <form onSubmit={submit} className="space-y-3 rounded-xl border border-edge bg-panel p-3.5">
@@ -434,7 +513,10 @@ function GithubForm({ projectId, onDone, onCancel }: { projectId?: string; onDon
           </ul>
         </div>
       )}
-      {add.error && !choices && <Notice tone="bad">{skillError(add.error, t)}</Notice>}
+      {risks && add.variables && (
+        <RiskReview risks={risks} onConfirm={() => add.mutate({ ...add.variables!, confirm: risks.confirm })} onCancel={() => add.reset()} />
+      )}
+      {add.error && !choices && !risks && <Notice tone="bad">{skillError(add.error, t)}</Notice>}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <button
           type="button"

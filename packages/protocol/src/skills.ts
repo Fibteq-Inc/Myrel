@@ -80,16 +80,80 @@ export type SkillDetail = z.infer<typeof SkillDetail>;
 export const SkillFileUpload = z.object({ path: SkillPath, content: z.string().max(Math.ceil((SKILL_LIMITS.fileBytes * 4) / 3) + 4) });
 export type SkillFileUpload = z.infer<typeof SkillFileUpload>;
 
+/**
+ * What Myrel looks for in a skill's files before adding one from GitHub or an upload (scanSkill in
+ * the API). A skill with findings is added only once a person has seen them and confirmed.
+ */
+export const SkillRiskSignal = z.enum([
+  /** Downloads code and runs it at once: curl … | sh, iex (iwr …). */
+  "pipe-to-shell",
+  /** Wipes data beyond the work: rm -rf / or ~, mkfs, dd onto a disk, a fork bomb. */
+  "destructive",
+  /** Reads keys, tokens or passwords: ~/.ssh, ~/.aws/credentials, .env, the keychain, browser cookies. */
+  "reads-secrets",
+  /** Sends files or the environment to another server: curl -d @~/…, nc, /dev/tcp. */
+  "sends-data",
+  /** Hides what it runs: decoded or downloaded text run as code, long base64 blobs, cleared history. */
+  "obfuscation",
+  /** Makes something run again later: crontab, shell startup files, files under /etc, launch agents. */
+  "persistence",
+  /** Takes more rights: sudo, chmod 777, setuid, sudoers. */
+  "privilege",
+  /** Turns off an agent's permission checks, or force-pushes to main. */
+  "disables-safety",
+  /** Text in its Markdown that tries to steer the agent against its instructions. */
+  "prompt-injection",
+]);
+export type SkillRiskSignal = z.infer<typeof SkillRiskSignal>;
+
+/** One risky line: where it is, what it says (cut short), and why it is risky. */
+export const SkillFinding = z.object({
+  file: z.string(),
+  line: z.number().int().positive(),
+  signal: SkillRiskSignal,
+  text: z.string(),
+  reason: z.string(),
+});
+export type SkillFinding = z.infer<typeof SkillFinding>;
+
+/** At most this many findings come back in a SkillRisks answer. */
+export const MAX_SKILL_FINDINGS = 40;
+
+/** The digest (SHA-256, hex) of the exact files a person confirmed adding despite their findings. */
+export const SkillConfirm = z.string().regex(/^[0-9a-f]{64}$/, "Invalid confirmation.");
+
+/**
+ * Answer (409) when a skill's files have findings; nothing was added. Send the same request again
+ * with `confirm` set to this `confirm` to add it anyway. If the files changed in between (a new
+ * commit on GitHub), the answer is this again, with the new findings.
+ */
+export const SkillRisks = z.object({
+  error: z.literal("confirm_risky"),
+  /** The skill's name. */
+  name: z.string(),
+  /** The first findings, at most MAX_SKILL_FINDINGS. */
+  findings: z.array(SkillFinding),
+  /** How many there are in all. */
+  total: z.number().int().nonnegative(),
+  confirm: z.string(),
+});
+export type SkillRisks = z.infer<typeof SkillRisks>;
+
 export const CreateSkillInput = z.discriminatedUnion("kind", [
-  /** Written in the settings: Myrel makes its SKILL.md. */
+  /** Written in the settings: Myrel makes its SKILL.md. Its writer is the one adding it, so it is not scanned. */
   z.object({ kind: z.literal("write"), name: SkillName, description: SkillDescription, instructions: z.string().max(100_000) }),
   /** A folder (or a .zip opened by the client) with SKILL.md at its top. */
-  z.object({ kind: z.literal("upload"), files: z.array(SkillFileUpload).min(1).max(SKILL_LIMITS.files) }),
+  z.object({ kind: z.literal("upload"), files: z.array(SkillFileUpload).min(1).max(SKILL_LIMITS.files), confirm: SkillConfirm.optional() }),
   /**
    * A public GitHub repository: "owner/repo", a github.com link (…/tree/<ref>/<path>), or a
    * skills.sh link. With more than one skill there, `skill` picks one by name.
    */
-  z.object({ kind: z.literal("github"), source: z.string().trim().min(3).max(500), skill: z.string().max(64).optional() }),
+  z.object({
+    kind: z.literal("github"),
+    source: z.string().trim().min(3).max(500),
+    skill: z.string().max(64).optional(),
+    confirm: SkillConfirm.optional(),
+  }),
 ]);
 export type CreateSkillInput = z.input<typeof CreateSkillInput>;
 
@@ -107,6 +171,10 @@ export const UpdateSkillInput = z.object({
   instructions: z.string().max(100_000).optional(),
 });
 export type UpdateSkillInput = z.input<typeof UpdateSkillInput>;
+
+/** Updating a GitHub skill from its source; `confirm` as in CreateSkillInput, after a SkillRisks answer. */
+export const UpdateSkillFromSourceInput = z.object({ confirm: SkillConfirm.optional() });
+export type UpdateSkillFromSourceInput = z.input<typeof UpdateSkillFromSourceInput>;
 
 /** What a turn's agent downloads (GET /api/agent-mcp/:threadId/skills with the turn's token). */
 export const SkillBundle = z.object({
