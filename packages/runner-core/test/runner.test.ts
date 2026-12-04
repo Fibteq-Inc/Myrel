@@ -430,7 +430,7 @@ describe("task script", () => {
     const threadUrl = "https://myrel.example/projects/p_1/threads/thr_1";
     // The repository's own commit-msg hook, as a clone of it would set up (husky and the like).
     const prompt = [
-      "mkdir -p .hooks && printf '#!/bin/sh\\necho own >> \"$1\"\\n' > .hooks/commit-msg && chmod +x .hooks/commit-msg",
+      "mkdir -p .hooks && printf '#!/bin/sh\\necho \"Checked-By: hook\" >> \"$1\"\\n' > .hooks/commit-msg && chmod +x .hooks/commit-msg",
       "git config core.hooksPath .hooks",
       "echo hi > a.txt && git add a.txt && git commit -q -m 'Add a'",
       "git commit -q --amend --no-edit",
@@ -441,9 +441,11 @@ describe("task script", () => {
     expect(stderr).toBe("");
     expect(code).toBe(0);
     const out = events.flatMap((e) => (e.type === "log" && e.stream === "stdout" ? [e.text] : []));
-    // Once, though the commit was amended; the repository's hook ran on both.
+    // Once, though the commit was amended; the repository's hook ran on both. (Its line is a trailer:
+    // git only reads the last paragraph as trailers while every line in it is one, so a hook that
+    // appended plain text would make an amend add the link again.)
     expect(out.filter((l) => l === `Myrel-Thread: ${threadUrl}`)).toHaveLength(1);
-    expect(out.filter((l) => l === "own")).toHaveLength(2);
+    expect(out.filter((l) => l === "Checked-By: hook")).toHaveLength(2);
   });
 
   it("ends a harness that keeps going after its turn is done, as finished", async () => {
