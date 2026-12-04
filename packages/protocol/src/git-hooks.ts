@@ -69,5 +69,7 @@ exec "$own" "$@"
 
 /** The thread's page, for the trailer. */
 export function threadPageUrl(origin: string, projectId: string, threadId: string): string {
-  return `${origin.replace(/\/+$/, "")}/projects/${projectId}/threads/${threadId}`;
+  let end = origin.length;
+  while (end > 0 && origin[end - 1] === "/") end--;
+  return `${origin.slice(0, end)}/projects/${projectId}/threads/${threadId}`;
 }
