@@ -11,6 +11,11 @@ import { type Tool, tool } from "../llm";
  * line in the thread up to date, saves the report to the project files and wakes the thread with it.
  * At the budget the run pauses and a second card asks whether to go on; only its approver can
  * raise the budget, since it is their money.
+ *
+ * No card when the person already said to start (İsmail, 2026-12-04: "ben araştırma görevi
+ * başlatabilirsin dediğimde tekrar bana onay için sormasın"): the agent names that message
+ * (approved_by) and the research starts at once on its author's own key, when Myrel can check it is
+ * theirs to give (approvedStart). Otherwise the card asks as before.
  */
 
 export const RESEARCH_DEFAULT_BUDGET_USD = 10;
@@ -33,8 +38,8 @@ export type ResearchState = {
   /** The agent's line on the start card, kept for a fresh card after a start that failed. */
   why?: string;
   status: "asking" | "running" | "budget";
-  /** The start card, and once started the research card and (at the cap) the budget card. */
-  askMessageId: string;
+  /** The start card (none when the person's own message started it), and once started the research card and (at the cap) the budget card. */
+  askMessageId?: string;
   cardMessageId?: string;
   budgetMessageId?: string;
   /** Who approved it and whose key pays. */
@@ -302,13 +307,49 @@ export function nextPollSec(startedAt: string | undefined, now = Date.now()): nu
   return ran < RESEARCH_FAST_POLLS_FOR_SEC ? RESEARCH_POLL_FIRST_SEC : RESEARCH_POLL_SEC;
 }
 
-export type ResearchRequest = { title: string; question: string; budgetUsd?: number; why?: string };
+export type ResearchRequest = { title: string; question: string; budgetUsd?: number; why?: string; approvedBy?: string };
+
+/** How recent the person's message that said to start a research must be. */
+export const RESEARCH_APPROVAL_MAX_AGE_SEC = 24 * 60 * 60;
+
+/** The message a person said to start a research in, as approvedStart needs it. */
+export type ApprovalMessage = { id: string; threadId: string | null; authorKind: string; authorId: string; body: string; createdAt: string };
+
+/**
+ * Whether `m` lets a research start without its card, on its author's own key: a person's message,
+ * in this thread or the project chat it came from, by the person the thread works for (so never
+ * another member's words, nor the agent's own), from the last day, not used for a research before.
+ * A budget above the default must be one the message names. Returns the approver, or why not.
+ */
+export function approvedStart(
+  m: ApprovalMessage | null,
+  ctx: { threadId: string; requester: string | null; used: string[]; budgetCents: number; now?: number },
+): { approver: string } | { refused: string } {
+  if (!m) return { refused: "no message with that id" };
+  if (m.authorKind !== "user") return { refused: "it is not a person's message" };
+  if (m.threadId !== null && m.threadId !== ctx.threadId) return { refused: "it is in another thread" };
+  if (!ctx.requester || m.authorId !== ctx.requester) return { refused: "only the person this thread works for can start a research without its card" };
+  if ((ctx.now ?? Date.now()) - Date.parse(m.createdAt) > RESEARCH_APPROVAL_MAX_AGE_SEC * 1000) return { refused: "the message is more than a day old" };
+  if (ctx.used.includes(m.id)) return { refused: "that message already started a research" };
+  if (ctx.budgetCents > RESEARCH_DEFAULT_BUDGET_USD * 100 && !namesAmount(m.body, ctx.budgetCents)) {
+    return { refused: `a budget above ${RESEARCH_DEFAULT_BUDGET_USD} USD needs the person to name it` };
+  }
+  return { approver: m.authorId };
+}
+
+/** Whether a message names this dollar amount ("20", "20 USD", "$20", "20,50"). */
+export function namesAmount(body: string, cents: number): boolean {
+  for (const match of body.matchAll(/\d+(?:[.,]\d{1,2})?/g)) {
+    if (Math.round(Number(match[0].replace(",", ".")) * 100) === cents) return true;
+  }
+  return false;
+}
 
 export function researchTools(host: { start: (input: ResearchRequest) => Promise<string> }): Tool[] {
   return [
     tool({
       name: "start_research",
-      description: `Have Claude do a deep web research: Anthropic's hosted research agent splits the question, searches and reads sources, and writes a report with citations, within a dollar budget. When a person asks for research on a topic ("research X", "araştır", "araştırma yap", "deep research", in any language), or the coordinator's brief passes such an ask on, use this tool: do not search the web yourself instead. Also propose it on your own judgment for questions that need many searches and careful sourcing (comparing products or approaches, current prices, terms or availability, the state of a field, rules and regulations). Look things up yourself only for a quick fact, one page or the docs the work at hand needs, or when the person declined the card. A dollar amount the person names with the ask is the research's budget_usd. It costs real money, paid from the own Anthropic key of the person who approves it, so it puts a card to people first: call it, then end your turn. Calling it again before anyone started the card replaces that card (to fix its question or budget). Once approved, the report is saved to the project files and wakes you with its text. The researcher sees nothing of this project but the question, so write it self-contained (what to find out, why, what matters, any constraints), and leave out secrets and private details. One research at a time per thread.`,
+      description: `Have Claude do a deep web research: Anthropic's hosted research agent splits the question, searches and reads sources, and writes a report with citations, within a dollar budget. When a person asks for research on a topic ("research X", "araştır", "araştırma yap", "deep research", in any language), or the coordinator's brief passes such an ask on, use this tool: do not search the web yourself instead. Also propose it on your own judgment for questions that need many searches and careful sourcing (comparing products or approaches, current prices, terms or availability, the state of a field, rules and regulations). Look things up yourself only for a quick fact, one page or the docs the work at hand needs, or when the person declined the card. A dollar amount the person names with the ask is the research's budget_usd. It costs real money, paid from the own Anthropic key of the person who approves it, so it puts a card to people first: call it, then end your turn. When the person's own message already tells you to start the research ("araştırma başlatabilirsin", "start a research on X", "do a deep research"), or the coordinator's brief says they did and names their message, pass that message's id as approved_by: it then starts at once on their key with no card. Only their own words count: not a question ("should we research this?"), not another member's message, not your own reading of the work. Calling it again before anyone started the card replaces that card (to fix its question or budget). Once approved, the report is saved to the project files and wakes you with its text. The researcher sees nothing of this project but the question, so write it self-contained (what to find out, why, what matters, any constraints), and leave out secrets and private details. One research at a time per thread.`,
       input: z.object({
         title: z.string().min(1).max(120).describe("A few words naming the research, in the person's language."),
         question: z
@@ -317,6 +358,11 @@ export function researchTools(host: { start: (input: ResearchRequest) => Promise
           .max(4000)
           .describe("The full research question with the context the researcher needs, in the language the report should be in."),
         why: z.string().max(400).optional().describe("One sentence for the card on why this research helps the work."),
+        approved_by: z
+          .string()
+          .max(80)
+          .optional()
+          .describe("Id of the person's own message that tells you to start this research (the [cmsg_…] before it). Myrel checks it is theirs; if not, the card asks as usual."),
         budget_usd: z
           .number()
           .min(1)
@@ -324,7 +370,7 @@ export function researchTools(host: { start: (input: ResearchRequest) => Promise
           .optional()
           .describe(`The most it may spend, in USD. Leave it out for the default of ${RESEARCH_DEFAULT_BUDGET_USD}; more only when the person asked for it.`),
       }),
-      run: ({ title, question, why, budget_usd }) => host.start({ title, question, why, budgetUsd: budget_usd }),
+      run: ({ title, question, why, budget_usd, approved_by }) => host.start({ title, question, why, budgetUsd: budget_usd, ...(approved_by && { approvedBy: approved_by }) }),
     }),
   ];
 }
