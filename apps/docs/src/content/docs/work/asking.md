@@ -9,6 +9,12 @@ Myrel answers under your message and opens a thread for the task. A follow-up ab
 
 ![A project chat: each ask gets a short reply and a thread card](../../../assets/screenshots/project-chat.png)
 
+## Ask from the home page
+
+**Home** at the top of the sidebar is one chat over all of your projects. Ask it what waits for you, what finished or how a thread is doing; it reads your projects and answers. When you want work done, it suggests a message for one project, and nothing goes until you choose **Send**. Cards waiting for your answer in any project show up at the end of this chat, where you can answer them too.
+
+To send something straight to a project, type **@** and pick it: your message goes to that project's chat as yours, and its coordinator's first answer comes back to the home chat. After picking the project you can pick one of its threads instead, to write in that thread.
+
 ## Write a good ask
 
 Write it as you would to a capable colleague who just joined:

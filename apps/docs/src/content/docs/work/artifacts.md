@@ -12,7 +12,7 @@ Artifacts are pages Myrel builds for you: reports, charts, comparisons, prototyp
 - In the thread, as a card under the reply that published it
 - In the thread's **Outputs** tab
 - In the project's **Artifacts** tab
-- Across all projects under **Artifacts** in the left rail, with **Search artifacts**
+- Across all projects under **Artifacts** in the sidebar, with **Search artifacts**
 
 ## In the viewer
 

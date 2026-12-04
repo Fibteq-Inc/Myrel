@@ -1,4 +1,4 @@
-import { formatDecision, type HomeChat, type HomeSettings, type Message, type Project } from "@myrel/protocol";
+import { createId, formatDecision, type HomeChat, type HomeSettings, type Message, type Project } from "@myrel/protocol";
 import { getAgentByName } from "agents";
 import { env } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
@@ -140,6 +140,76 @@ describe("home coordinator", () => {
     const dismissed = await json<HomeChat>(api(`/api/home/forwards/${card.id}/dismiss`, { method: "POST", token }));
     expect(dismissed.messages.find((m) => m.id === card.id)!.forward!.status).toBe("dismissed");
     expect((await api(`/api/home/forwards/${card.id}/send`, { method: "POST", token, body: "{}" })).status).toBe(409);
+  });
+
+  it("sends a message tagged with a project straight to its chat, and brings the coordinator's answer back", async () => {
+    const token = await signUp();
+    const project = await newProject(token, "Bahçe");
+    const stranger = await newProject(await signUp("Başkası"), "Gizli");
+    let homeTurns = 0;
+    setFakeModel((req) => {
+      if (isHome(req)) homeTurns++;
+      return { text: "", toolCalls: [] };
+    });
+    const tagged = (body: unknown) => api("/api/home/messages", { method: "POST", token, body: JSON.stringify(body) });
+
+    // Not to a project they are not in.
+    expect((await tagged({ body: "Sil", mention: { projectId: stranger.id } })).status).toBe(409);
+    expect(await projectChat(stranger.id)).toEqual([]);
+
+    const chat = await json<HomeChat>(tagged({ body: "Sulama ne durumda?", mention: { projectId: project.id } }));
+    const [message] = await projectChat(project.id);
+    expect(message).toMatchObject({ authorKind: "user", body: "Sulama ne durumda?", via: "home" });
+    expect(chat.messages.at(-1)).toMatchObject({
+      authorKind: "user",
+      body: "Sulama ne durumda?",
+      mention: { projectId: project.id, projectName: "Bahçe", threadId: null, threadTitle: null, messageId: message!.id },
+    });
+    expect(chat.turn).toEqual({ state: "idle" });
+
+    // The project's coordinator answers there; its first answer shows up at home, once.
+    const agent = await getAgentByName(env.PROJECT_AGENT, project.id);
+    await agent.sendMessage({ threadId: null, authorKind: "agent", authorId: "thread-agent", body: "Not the coordinator." });
+    const reply = await agent.sendMessage({ threadId: null, authorKind: "agent", authorId: "coordinator", body: "Sulama thread'i yarın biter." });
+    await agent.sendMessage({ threadId: null, authorKind: "agent", authorId: "coordinator", body: "Bir şey daha." });
+    const relayed = await until(async () => {
+      const now = await home(token);
+      return now.messages.some((m) => m.relay) ? now : null;
+    }, "the coordinator's answer at home");
+    expect(relayed.messages.filter((m) => m.relay)).toEqual([
+      expect.objectContaining({
+        authorKind: "agent",
+        body: "Sulama thread'i yarın biter.",
+        relay: { projectId: project.id, projectName: "Bahçe", threadId: null, threadTitle: null, messageId: reply.id },
+      }),
+    ]);
+    // Neither the tagged message nor the answer started a home coordinator turn.
+    expect(homeTurns).toBe(0);
+  });
+
+  it("sends a message tagged with a thread into that thread, and brings its agent's answer back", async () => {
+    const token = await signUp();
+    const project = await newProject(token, "Bahçe");
+    setFakeModel(() => ({ text: "", toolCalls: [] }));
+    const agent = await getAgentByName(env.PROJECT_AGENT, project.id);
+    const root = await agent.sendMessage({ threadId: null, authorKind: "user", authorId: "u", body: "Sulama" });
+    const thread = await agent.createThread(root.id, "Sulama planı");
+    const tagged = (body: unknown) => api("/api/home/messages", { method: "POST", token, body: JSON.stringify(body) });
+
+    expect((await tagged({ body: "Hızlan", mention: { projectId: project.id, threadId: createId("thread") } })).status).toBe(409);
+    const chat = await json<HomeChat>(tagged({ body: "Damlama olsun.", mention: { projectId: project.id, threadId: thread.id } }));
+    expect(chat.messages.at(-1)!.mention).toMatchObject({ projectId: project.id, threadId: thread.id, threadTitle: "Sulama planı" });
+    const inThread = (await agent.getMessagesAfter(0)).messages.filter((m: Message) => m.threadId === thread.id);
+    expect(inThread.at(-1)).toMatchObject({ authorKind: "user", body: "Damlama olsun.", via: "home" });
+
+    // The coordinator writing in the project chat is not the thread's answer.
+    await agent.sendMessage({ threadId: null, authorKind: "agent", authorId: "coordinator", body: "Sohbette bir not." });
+    await agent.sendMessage({ threadId: thread.id, authorKind: "agent", authorId: "thread-agent", body: "Damlamaya geçtim." });
+    const relayed = await until(async () => {
+      const now = await home(token);
+      return now.messages.some((m) => m.relay) ? now : null;
+    }, "the thread's answer at home");
+    expect(relayed.messages.filter((m) => m.relay).map((m) => [m.body, m.relay!.threadId, m.relay!.threadTitle])).toEqual([["Damlamaya geçtim.", thread.id, "Sulama planı"]]);
   });
 
   it("answers a project's card from the home page with one of its options", async () => {

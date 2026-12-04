@@ -1,12 +1,13 @@
 import { useT } from "@myrel/i18n/react";
 import { type HomeCard, type HomeChat, type HomeForward, type HomeMessage, type HomeSummary, type HomeSummaryThread, MAX_FORWARD_TEXT, MAX_HOME_MESSAGE, type Project } from "@myrel/protocol";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { recentThreads } from "@myrel/client";
 import { Link, useRouter } from "@tanstack/react-router";
-import { ArrowUp, CircleAlert, CloudCog, LoaderCircle, MonitorOff, RotateCw, Send, Sunrise } from "lucide-react";
-import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { ArrowUp, Check, CircleAlert, CloudCog, LoaderCircle, MonitorOff, RotateCw, Send, Sunrise, X } from "lucide-react";
+import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { api, homeCardsQuery, homeChatQuery, projectsQuery } from "../lib/api";
+import { api, homeCardsQuery, homeChatQuery, notificationsQuery, projectsQuery } from "../lib/api";
 import { Button, cn, errorMessage, GhostButton, MyrelMark, useRelativeTime } from "../lib/ui";
 import { DecisionCard } from "./chat/decision-card";
 import { MessageStatsLine } from "./chat/message-stats";
@@ -15,11 +16,25 @@ import { ProjectBadge } from "./project-badge";
 /** While a turn runs the chat is asked again this often; while it waits for a computer, less often. */
 const WORKING_POLL = 2_000;
 const WAITING_POLL = 15_000;
+/** While a tagged message waits for its answer from the project, the chat is asked this often, for this long. */
+const ANSWER_POLL = 4_000;
+const ANSWER_WAIT_MS = 10 * 60 * 1000;
+/** Otherwise, now and then, for answers that came later. */
+const IDLE_POLL = 30_000;
+
+/** Whether the newest tagged message has had no answer from its project yet, and is recent enough to wait for one. */
+function awaitingAnswer(messages: HomeMessage[]): boolean {
+  const i = messages.findLastIndex((m) => m.mention);
+  if (i < 0 || Date.now() - Date.parse(messages[i]!.createdAt) > ANSWER_WAIT_MS) return false;
+  const { projectId, threadId } = messages[i]!.mention!;
+  return !messages.slice(i + 1).some((m) => m.relay?.projectId === projectId && m.relay.threadId === threadId);
+}
 
 /**
- * The home coordinator's chat at the top of the home page: the person asks about any of their projects
- * and it answers from what it reads there. Work it suggests for a project comes as a forward card the
- * person sends or lets go; it never sends anything by itself.
+ * The home page: one chat over all of the person's projects. They ask the home coordinator, which answers
+ * from what it reads there; work it suggests comes as a forward card they send or let go. A message
+ * tagged with @project (or a thread) goes straight there, and the answer comes back here. Cards waiting
+ * for them sit at the end of the chat, and one line says what is at work.
  */
 export function HomeCoordinator({ projects }: { projects: Project[] }) {
   const t = useT();
@@ -27,8 +42,10 @@ export function HomeCoordinator({ projects }: { projects: Project[] }) {
   const { data: chat } = useQuery({
     ...homeChatQuery,
     refetchInterval: (q) => {
-      const state = q.state.data?.turn.state;
-      return state === "working" ? WORKING_POLL : state === "waiting" ? WAITING_POLL : false;
+      const data = q.state.data;
+      if (data?.turn.state === "working") return WORKING_POLL;
+      if (data && awaitingAnswer(data.messages)) return ANSWER_POLL;
+      return data?.turn.state === "waiting" ? WAITING_POLL : IDLE_POLL;
     },
   });
   const [earlier, setEarlier] = useState<HomeMessage[]>([]);
@@ -51,12 +68,13 @@ export function HomeCoordinator({ projects }: { projects: Project[] }) {
   const list = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
   const last = chat?.messages.at(-1)?.id;
+  const [cardCount, setCardCount] = useState(0);
   useEffect(() => {
     const el = list.current;
     if (el && pinned.current) el.scrollTop = el.scrollHeight;
-  }, [last, turn.state]);
+  }, [last, turn.state, cardCount]);
 
-  // A forward that was sent changes the project's activity; the cards list may change too.
+  // A forward or tagged message that was sent changes the project's activity; the cards list may change too.
   const refreshProjects = () =>
     Promise.all([
       queryClient.invalidateQueries({ queryKey: projectsQuery.queryKey }),
@@ -68,26 +86,22 @@ export function HomeCoordinator({ projects }: { projects: Project[] }) {
   });
 
   return (
-    <section aria-labelledby="home-coordinator" className="flex flex-col gap-3">
-      <h2 id="home-coordinator" className="flex h-8 items-center text-[15px] font-semibold">
-        {t("home.title")}
-      </h2>
-      <div className="flex flex-col overflow-hidden rounded-xl border border-line bg-raised">
-        <div
-          ref={list}
-          onScroll={(e) => {
-            const el = e.currentTarget;
-            pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
-          }}
-          className="flex max-h-[420px] min-h-0 flex-col gap-4 overflow-y-auto px-3.5 py-3"
-          aria-live="polite"
-        >
+    <section aria-label={t("home.title")} className="flex min-h-0 flex-1 flex-col">
+      <div
+        ref={list}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+        }}
+        className="min-h-0 flex-1 overflow-y-auto"
+      >
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-4 py-6 sm:px-6" aria-live="polite">
           {(hasEarlier ?? chat?.hasEarlier) && (
             <GhostButton type="button" className="self-center text-xs" disabled={loadEarlier.isPending} onClick={() => loadEarlier.mutate()}>
               {t("home.earlier")}
             </GhostButton>
           )}
-          {messages.length === 0 && <p className="text-[13px] text-subtle">{t("home.intro")}</p>}
+          {chat && messages.length === 0 && <HomeIntro />}
           {messages.map((m) => (
             <HomeMessageView
               key={m.id}
@@ -107,16 +121,74 @@ export function HomeCoordinator({ projects }: { projects: Project[] }) {
             pending={action.isPending}
           />
           {action.error && <p className="text-xs text-bad">{errorMessage(action.error, t)}</p>}
+          <HomeCards projects={projects} onCount={setCardCount} />
         </div>
+      </div>
+      <div className="mx-auto flex w-full max-w-3xl flex-none flex-col gap-2 px-4 pb-4 sm:px-6">
+        <StatusLine
+          projects={projects}
+          cards={cardCount}
+          onCards={() => document.getElementById("home-cards")?.scrollIntoView({ behavior: "smooth", block: "start" })}
+        />
         <HomeComposer
           busy={busy}
-          onSend={async (body) => {
+          projects={projects}
+          onSend={async (body, mention) => {
             pinned.current = true;
-            setChat(await api.postHome(body));
+            setChat(await api.postHome(body, mention));
+            if (mention) await refreshProjects();
           }}
         />
       </div>
     </section>
+  );
+}
+
+function HomeIntro() {
+  const t = useT();
+  return (
+    <div className="flex gap-2.5">
+      <span className="mt-0.5 flex-none">
+        <MyrelMark size={24} />
+      </span>
+      <div className="flex flex-col gap-1.5 text-[13.5px]">
+        <p className="text-body">{t("home.intro")}</p>
+        <p className="text-subtle">{t("home.introMention")}</p>
+      </div>
+    </div>
+  );
+}
+
+/** One line over the composer: how many threads are at work and how many cards wait, the latter a tap from them. */
+function StatusLine({ projects, cards, onCards }: { projects: Project[]; cards: number; onCards: () => void }) {
+  const t = useT();
+  const working = projects.reduce((n, p) => n + (p.live ? p.live.filter((l) => l.state === "working").length : (p.activity?.working ?? 0)), 0);
+  const waiting = projects.reduce((n, p) => n + (p.activity?.waiting ?? 0), 0);
+  if (!working && !waiting) return null;
+  const content = (
+    <>
+      {working > 0 && (
+        <span className="flex items-center gap-1.5">
+          <span className="size-1.5 animate-pulse rounded-full bg-accent" aria-hidden="true" />
+          {t("projects.working", { count: working })}
+        </span>
+      )}
+      {working > 0 && waiting > 0 && <span className="text-subtle" aria-hidden="true">·</span>}
+      {waiting > 0 && (
+        <span className="flex items-center gap-1.5">
+          <span className="size-1.5 rounded-full bg-warn" aria-hidden="true" />
+          {t("projects.waiting", { count: waiting })}
+        </span>
+      )}
+    </>
+  );
+  const className = "flex items-center gap-2 self-start rounded-full border border-line bg-raised px-3 py-1 text-xs text-muted";
+  return cards > 0 ? (
+    <button type="button" onClick={onCards} className={cn(className, "transition-colors hover:text-fg")}>
+      {content}
+    </button>
+  ) : (
+    <p className={className}>{content}</p>
   );
 }
 
@@ -136,7 +208,7 @@ function TurnLine({ chat, onRetry, onAskServer, pending }: { chat: HomeChat | un
   }
   if (turn.state === "waiting") {
     return (
-      <div className="flex flex-col gap-2 rounded-lg border border-line bg-ground px-3 py-2.5 text-[13px]">
+      <div className="flex flex-col gap-2 rounded-lg border border-line bg-raised px-3 py-2.5 text-[13px]">
         <span className="flex items-center gap-2 text-fg">
           <MonitorOff size={14} className="flex-none text-warn" aria-hidden="true" />
           {t("home.waiting", { computer: turn.computer })}
@@ -172,43 +244,220 @@ function TurnLine({ chat, onRetry, onAskServer, pending }: { chat: HomeChat | un
   );
 }
 
-function HomeComposer({ busy, onSend }: { busy: boolean; onSend: (body: string) => Promise<void> }) {
+type Mention = { project: Project; thread: { id: string; title: string } | null };
+type Pick = { key: string; label: string; project: Project; thread: { id: string; title: string } | null; dot?: string };
+
+/** An @ being typed right before the caret (at the start or after a space), and what follows it. */
+function typedTag(text: string, caret: number): { start: number; query: string } | null {
+  const before = text.slice(0, caret);
+  const at = before.lastIndexOf("@");
+  if (at < 0 || (at > 0 && !/\s/.test(before[at - 1]!))) return null;
+  const query = before.slice(at + 1);
+  if (query.length > 40 || query.includes("\n")) return null;
+  return { start: at, query };
+}
+
+const STATE_DOT: Record<string, string> = { working: "animate-pulse bg-accent", queued: "bg-subtle", waiting: "bg-warn", failed: "bg-bad" };
+
+/**
+ * The composer. Typing @ offers the person's projects; picking one tags the message for that project's
+ * chat, then offers its threads (open ones, then those that last finished) for a thread instead.
+ */
+function HomeComposer({
+  busy,
+  projects,
+  onSend,
+}: {
+  busy: boolean;
+  projects: Project[];
+  onSend: (body: string, mention?: { projectId: string; threadId?: string }) => Promise<void>;
+}) {
   const t = useT();
+  const { data: notifications } = useQuery(notificationsQuery);
   const [draft, setDraft] = useState("");
+  const [mention, setMention] = useState<Mention | null>(null);
+  const [tag, setTag] = useState<{ start: number; query: string } | null>(null);
+  const [threadsOpen, setThreadsOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const input = useRef<HTMLTextAreaElement>(null);
+
+  const picks: Pick[] = (() => {
+    if (tag && !mention) {
+      const q = tag.query.toLocaleLowerCase();
+      // Names starting with what was typed first, then the closest match, then the shortest name.
+      const at = (p: Project) => p.name.toLocaleLowerCase().indexOf(q);
+      return projects
+        .filter((p) => at(p) >= 0)
+        .sort((a, b) => at(a) - at(b) || a.name.length - b.name.length)
+        .slice(0, 8)
+        .map((p) => ({ key: p.id, label: p.name, project: p, thread: null }));
+    }
+    if (threadsOpen && mention && !mention.thread) {
+      const project = mention.project;
+      const recent = recentThreads(notifications?.notifications ?? [], projects).filter((r) => r.project.id === project.id);
+      return [
+        { key: "chat", label: t("home.mention.projectChat"), project, thread: null },
+        ...(project.live ?? []).map((l) => ({ key: l.id, label: l.title, project, thread: { id: l.id, title: l.title }, dot: STATE_DOT[l.state] })),
+        ...recent.map((r) => ({
+          key: r.notification.threadId!,
+          label: r.notification.title,
+          project,
+          thread: { id: r.notification.threadId!, title: r.notification.title },
+          dot: "bg-ok",
+        })),
+      ].slice(0, 9);
+    }
+    return [];
+  })();
+  const open = picks.length > 0;
+
   const send = useMutation({
-    mutationFn: (body: string) => onSend(body),
-    onSuccess: () => setDraft(""),
+    mutationFn: ({ body, mention }: { body: string; mention: Mention | null }) =>
+      onSend(body, mention ? { projectId: mention.project.id, ...(mention.thread && { threadId: mention.thread.id }) } : undefined),
+    onSuccess: () => {
+      setDraft("");
+      setMention(null);
+    },
   });
   const submit = (e?: FormEvent) => {
     e?.preventDefault();
     const body = draft.trim();
-    if (body && !send.isPending) send.mutate(body);
+    if (body && !send.isPending) send.mutate({ body, mention });
+  };
+  const choose = (pick: Pick) => {
+    if (!mention && tag) {
+      // The typed @name gives way to the tag above the box.
+      setDraft((d) => d.slice(0, tag.start) + d.slice(tag.start + 1 + tag.query.length));
+      setMention({ project: pick.project, thread: null });
+      setTag(null);
+      setThreadsOpen(true);
+    } else {
+      setMention({ project: pick.project, thread: pick.thread });
+      setThreadsOpen(false);
+    }
+    setActive(0);
+    input.current?.focus();
+  };
+  const onChange = (value: string, caret: number) => {
+    setDraft(value);
+    setThreadsOpen(false);
+    setTag(mention ? null : typedTag(value, caret));
+    setActive(0);
   };
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (open) {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        setActive((i) => (i + (e.key === "ArrowDown" ? 1 : picks.length - 1)) % picks.length);
+        return;
+      }
+      if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey && !e.nativeEvent.isComposing) {
+        e.preventDefault();
+        choose(picks[Math.min(active, picks.length - 1)]!);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setTag(null);
+        setThreadsOpen(false);
+        return;
+      }
+    }
+    if (e.key === "Backspace" && mention && input.current?.selectionStart === 0 && input.current.selectionEnd === 0) {
+      e.preventDefault();
+      setMention(mention.thread ? { ...mention, thread: null } : null);
+      return;
+    }
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       submit();
     }
   };
+
   return (
-    <form onSubmit={submit} className="flex flex-col gap-1 border-t border-line px-2.5 py-2">
-      <div className="flex items-end gap-2">
-        <label htmlFor="home-composer" className="sr-only">
-          {t("home.placeholder")}
-        </label>
-        <textarea
-          id="home-composer"
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={onKeyDown}
-          placeholder={t("home.placeholder")}
-          maxLength={MAX_HOME_MESSAGE}
-          rows={Math.min(6, Math.max(1, draft.split("\n").length))}
-          className="min-h-9 flex-1 resize-none bg-transparent px-1 py-1.5 text-[13.5px] text-fg outline-none placeholder:text-subtle"
-        />
-        <Button type="submit" aria-label={t("home.send")} title={t("home.send")} disabled={!draft.trim() || send.isPending} className="size-8 flex-none p-0">
-          {send.isPending || busy ? <LoaderCircle size={15} className="animate-spin" aria-hidden="true" /> : <ArrowUp size={16} aria-hidden="true" />}
-        </Button>
+    <form onSubmit={submit} className="relative flex flex-col gap-1">
+      {open && (
+        <ul
+          id="home-mention-list"
+          role="listbox"
+          aria-label={tag ? t("home.mention.projects") : t("home.mention.threads", { project: mention?.project.name ?? "" })}
+          className="absolute bottom-full left-0 z-20 mb-2 flex max-h-72 w-full max-w-sm flex-col overflow-y-auto rounded-xl border border-edge bg-menu p-1.5 shadow-[0_12px_40px_var(--color-shadow)]"
+        >
+          <li className="px-2 pb-1 pt-0.5 text-[11px] font-medium uppercase tracking-[0.06em] text-subtle" aria-hidden="true">
+            {tag ? t("home.mention.projects") : t("home.mention.threads", { project: mention?.project.name ?? "" })}
+          </li>
+          {picks.map((pick, i) => (
+            <li key={pick.key} role="option" aria-selected={i === active}>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onMouseEnter={() => setActive(i)}
+                onClick={() => choose(pick)}
+                className={cn("flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-[13px] text-fg", i === active && "bg-selected")}
+              >
+                {pick.thread || pick.key === "chat" ? (
+                  <span className={cn("mx-1.5 size-1.5 flex-none rounded-full", pick.dot ?? "bg-transparent ring-1 ring-subtle")} aria-hidden="true" />
+                ) : (
+                  <ProjectBadge name={pick.project.name} icon={pick.project.icon} color={pick.project.color} size={20} />
+                )}
+                <span className="min-w-0 flex-1 truncate">{pick.label}</span>
+                {!pick.thread && pick.key !== "chat" && (pick.project.activity?.waiting ?? 0) > 0 && (
+                  <span className="flex-none text-[11.5px] text-warn">{t("projects.waiting", { count: pick.project.activity!.waiting })}</span>
+                )}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="flex flex-col gap-1.5 rounded-2xl border border-edge bg-field px-3 py-2 focus-within:border-accent">
+        {mention && (
+          <span className="flex min-w-0 items-center gap-1.5 self-start rounded-md bg-accent-soft py-0.5 pl-1 pr-1.5 text-[12.5px] font-medium text-link">
+            <ProjectBadge name={mention.project.name} icon={mention.project.icon} color={mention.project.color} size={16} />
+            <span className="min-w-0 truncate">
+              {mention.thread ? `${mention.project.name} › ${mention.thread.title}` : mention.project.name}
+            </span>
+            <button
+              type="button"
+              aria-label={t("home.mention.remove")}
+              title={t("home.mention.remove")}
+              onClick={() => {
+                setMention(null);
+                setThreadsOpen(false);
+                input.current?.focus();
+              }}
+              className="flex-none rounded text-link/70 hover:text-fg"
+            >
+              <X size={13} aria-hidden="true" />
+            </button>
+          </span>
+        )}
+        <div className="flex items-end gap-2">
+          <label htmlFor="home-composer" className="sr-only">
+            {t("home.placeholder")}
+          </label>
+          <textarea
+            id="home-composer"
+            ref={input}
+            value={draft}
+            onChange={(e) => onChange(e.target.value, e.target.selectionStart)}
+            onKeyDown={onKeyDown}
+            onBlur={() => {
+              setTag(null);
+              setThreadsOpen(false);
+            }}
+            placeholder={mention ? t("home.mention.placeholder", { project: mention.project.name }) : t("home.placeholder")}
+            maxLength={MAX_HOME_MESSAGE}
+            rows={Math.min(8, Math.max(1, draft.split("\n").length))}
+            role="combobox"
+            aria-expanded={open}
+            aria-controls={open ? "home-mention-list" : undefined}
+            aria-autocomplete="list"
+            className="min-h-8 flex-1 resize-none bg-transparent py-1 text-[14px] text-fg outline-none placeholder:text-subtle"
+          />
+          <Button type="submit" aria-label={t("home.send")} title={t("home.send")} disabled={!draft.trim() || send.isPending} className="size-8 flex-none p-0">
+            {send.isPending || (busy && !mention) ? <LoaderCircle size={15} className="animate-spin" aria-hidden="true" /> : <ArrowUp size={16} aria-hidden="true" />}
+          </Button>
+        </div>
       </div>
       {send.error && <p className="px-1 text-xs text-bad">{errorMessage(send.error, t)}</p>}
     </form>
@@ -226,26 +475,63 @@ function HomeMessageView({
   onSend: (input: { projectId?: string; text?: string }) => Promise<void>;
   onDismiss: () => void;
 }) {
+  const t = useT();
   const relativeTime = useRelativeTime();
   if (message.summary) return <SummaryView summary={message.summary} createdAt={message.createdAt} />;
   if (message.authorKind === "user") {
+    const mention = message.mention;
     return (
-      <div className="flex flex-col items-end">
-        <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md border border-edge bg-bubble px-3.5 py-2 text-[13.5px] text-fg">
+      <div className="flex flex-col items-end gap-1">
+        <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-bubble px-3.5 py-2 text-[14px] text-fg">
+          {mention && (
+            <span className="mr-1.5 inline-flex items-center rounded-md bg-accent-soft px-1.5 text-[13px] font-medium text-link">
+              @{mention.threadTitle ? `${mention.projectName} › ${mention.threadTitle}` : mention.projectName}
+            </span>
+          )}
           {message.body}
         </div>
+        {mention && (
+          <span className="flex items-center gap-1.5 text-xs text-subtle">
+            <Check size={12} className="text-ok" aria-hidden="true" />
+            <PlaceLink place={mention}>{mention.threadTitle ? t("home.mention.sentThread") : t("home.mention.sentChat", { project: mention.projectName })}</PlaceLink>
+          </span>
+        )}
       </div>
     );
   }
   if (message.authorKind === "system") {
     return <p className="text-center text-xs text-subtle">{message.body}</p>;
   }
+  if (message.relay) {
+    const relay = message.relay;
+    const project = projects.find((p) => p.id === relay.projectId);
+    return (
+      <div className="flex gap-2.5">
+        <span className="mt-0.5 flex-none">
+          <ProjectBadge name={project?.name ?? relay.projectName} icon={project?.icon} color={project?.color} size={24} />
+        </span>
+        <div className="flex min-w-0 flex-1 flex-col gap-1 text-[14px]">
+          <span className="truncate text-xs text-subtle">
+            <span className="font-medium text-fg">{relay.threadTitle ? `${relay.projectName} › ${relay.threadTitle}` : t("home.relay.coordinator", { project: relay.projectName })}</span>
+          </span>
+          {message.body && <HomeMarkdown body={message.body} />}
+          <span className="flex items-center gap-2 text-xs text-subtle">
+            <time dateTime={message.createdAt}>{relativeTime(message.createdAt)}</time>
+            <span aria-hidden="true">·</span>
+            <PlaceLink place={relay} className="text-accent hover:underline">
+              {relay.threadId ? t("home.relay.openThread") : t("home.relay.openChat")}
+            </PlaceLink>
+          </span>
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="flex gap-2.5">
       <span className="mt-0.5 flex-none">
-        <MyrelMark size={20} />
+        <MyrelMark size={24} />
       </span>
-      <div className="flex min-w-0 flex-1 flex-col gap-2 text-[13.5px]">
+      <div className="flex min-w-0 flex-1 flex-col gap-2 text-[14px]">
         {message.body && <HomeMarkdown body={message.body} />}
         {message.forward && <ForwardCard forward={message.forward} projects={projects} onSend={onSend} onDismiss={onDismiss} />}
         <span className="flex items-center gap-2">
@@ -256,6 +542,19 @@ function HomeMessageView({
         </span>
       </div>
     </div>
+  );
+}
+
+/** A link to where a tagged message went or an answer came from: the thread, else the project chat. */
+function PlaceLink({ place, className = "hover:text-fg hover:underline", children }: { place: { projectId: string; threadId: string | null }; className?: string; children: ReactNode }) {
+  return place.threadId ? (
+    <Link to="/projects/$projectId/threads/$threadId" params={{ projectId: place.projectId, threadId: place.threadId }} className={className}>
+      {children}
+    </Link>
+  ) : (
+    <Link to="/projects/$projectId" params={{ projectId: place.projectId }} className={className}>
+      {children}
+    </Link>
   );
 }
 
@@ -406,7 +705,7 @@ function SummaryView({ summary, createdAt }: { summary: HomeSummary; createdAt: 
   const relativeTime = useRelativeTime();
   const quiet = !summary.waiting.length && !summary.finished.length && !summary.failed.length;
   return (
-    <div className="flex flex-col gap-2.5 rounded-xl border border-line bg-ground px-3.5 py-3 text-[13px]">
+    <div className="flex flex-col gap-2.5 rounded-xl border border-line bg-raised px-3.5 py-3 text-[13px]">
       <span className="flex items-center gap-2 font-medium text-fg">
         <Sunrise size={15} className="text-warn" aria-hidden="true" />
         {t("home.summary.title")}
@@ -454,10 +753,10 @@ function SummaryList({ title, rows, tone }: { title: string; rows: HomeSummaryTh
 }
 
 /**
- * Cards waiting for the person's answer across their projects, each answered right here: a tap sends
- * the option as their pick in its project, as if they had tapped it there.
+ * Cards waiting for the person's answer across their projects, at the end of the home chat, each answered
+ * right here: a tap sends the option as their pick in its project, as if they had tapped it there.
  */
-export function HomeCards({ projects }: { projects: Project[] }) {
+function HomeCards({ projects, onCount }: { projects: Project[]; onCount: (count: number) => void }) {
   const t = useT();
   const queryClient = useQueryClient();
   const waiting = projects.some((p) => (p.activity?.waiting ?? 0) > 0);
@@ -473,43 +772,49 @@ export function HomeCards({ projects }: { projects: Project[] }) {
         queryClient.invalidateQueries({ queryKey: projectsQuery.queryKey }),
       ]),
   });
-  if (!waiting || cards.length === 0) return null;
+  const count = waiting ? cards.length : 0;
+  useEffect(() => onCount(count), [count, onCount]);
+  if (count === 0) return null;
   return (
-    <section aria-labelledby="home-cards" className="flex flex-col gap-3">
-      <h2 id="home-cards" className="flex h-8 items-center justify-between text-[15px] font-semibold">
-        {t("home.cards.title")}
-        <span className="font-mono text-xs font-normal text-subtle">{cards.length}</span>
-      </h2>
-      <ul className="flex flex-col gap-3">
-        {cards.map((card) => {
-          const project = projects.find((p) => p.id === card.projectId);
-          return (
-            <li key={`${card.messageId}-${card.card}`} className="flex flex-col gap-1.5">
-              <span className="flex min-w-0 items-center gap-2 text-xs text-subtle">
-                {project && <ProjectBadge name={project.name} icon={project.icon} color={project.color} size={18} />}
-                <span className="max-w-[45%] flex-none truncate">{card.projectName}</span>
-                <span aria-hidden="true">·</span>
-                {card.threadId ? (
-                  <Link
-                    to="/projects/$projectId/threads/$threadId"
-                    params={{ projectId: card.projectId, threadId: card.threadId }}
-                    className="min-w-0 truncate hover:text-fg hover:underline"
-                  >
-                    {card.threadTitle}
-                  </Link>
-                ) : (
-                  <Link to="/projects/$projectId" params={{ projectId: card.projectId }} className="min-w-0 truncate hover:text-fg hover:underline">
-                    {t("home.cards.inChat")}
-                  </Link>
-                )}
-              </span>
-              {/* Only the card's options answer from here; the agent's own words, if it takes them, go in the thread. */}
-              <DecisionCard decision={{ ...card.decision, fromAgent: false }} onChoose={(label) => pick.mutate({ card, label })} />
-            </li>
-          );
-        })}
-      </ul>
-      {pick.error && <p className="text-xs text-bad">{errorMessage(pick.error, t)}</p>}
+    <section id="home-cards" aria-labelledby="home-cards-title" className="flex scroll-mt-4 gap-2.5">
+      <span className="mt-0.5 flex-none">
+        <MyrelMark size={24} />
+      </span>
+      <div className="flex min-w-0 flex-1 flex-col gap-3">
+        <h2 id="home-cards-title" className="text-[14px] text-body">
+          {t("home.cards.title", { count })}
+        </h2>
+        <ul className="flex flex-col gap-3">
+          {cards.map((card) => {
+            const project = projects.find((p) => p.id === card.projectId);
+            return (
+              <li key={`${card.messageId}-${card.card}`} className="flex flex-col gap-1.5">
+                <span className="flex min-w-0 items-center gap-2 text-xs text-subtle">
+                  {project && <ProjectBadge name={project.name} icon={project.icon} color={project.color} size={18} />}
+                  <span className="max-w-[45%] flex-none truncate">{card.projectName}</span>
+                  <span aria-hidden="true">›</span>
+                  {card.threadId ? (
+                    <Link
+                      to="/projects/$projectId/threads/$threadId"
+                      params={{ projectId: card.projectId, threadId: card.threadId }}
+                      className="min-w-0 truncate hover:text-fg hover:underline"
+                    >
+                      {card.threadTitle}
+                    </Link>
+                  ) : (
+                    <Link to="/projects/$projectId" params={{ projectId: card.projectId }} className="min-w-0 truncate hover:text-fg hover:underline">
+                      {t("home.cards.inChat")}
+                    </Link>
+                  )}
+                </span>
+                {/* Only the card's options answer from here; the agent's own words, if it takes them, go in the thread. */}
+                <DecisionCard decision={{ ...card.decision, fromAgent: false }} onChoose={(label) => pick.mutate({ card, label })} />
+              </li>
+            );
+          })}
+        </ul>
+        {pick.error && <p className="text-xs text-bad">{errorMessage(pick.error, t)}</p>}
+      </div>
     </section>
   );
 }

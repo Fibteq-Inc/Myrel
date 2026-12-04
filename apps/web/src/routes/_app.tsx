@@ -1,7 +1,7 @@
 import { useT } from "@myrel/i18n/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Outlet, redirect, useNavigate } from "@tanstack/react-router";
-import { IconRail } from "../components/shell/icon-rail";
+import { AppSidebar } from "../components/shell/app-sidebar";
 import { AppShell } from "../components/shell/shell";
 import { useState } from "react";
 import { api, canChooseServer, server, serverInfoQuery, sessionQuery } from "../lib/api";
@@ -34,7 +34,7 @@ function AppLayout() {
   }
 
   return (
-    <AppShell rail={<IconRail user={user} onSignOut={signOut} />} banner={<VerifyBanner email={user.email} verified={user.emailVerified} />}>
+    <AppShell rail={<AppSidebar user={user} onSignOut={signOut} />} banner={<VerifyBanner email={user.email} verified={user.emailVerified} />}>
       <Outlet />
     </AppShell>
   );

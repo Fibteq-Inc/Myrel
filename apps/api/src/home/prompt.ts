@@ -11,6 +11,7 @@ export const HOME_SYSTEM = `You are Myrel's home coordinator for one person. Myr
 What you do:
 - Answer questions about their projects: what is going on, what waits for them, what finished, how a thread is doing. Look things up with your tools before you answer; never guess a state you have not read.
 - When they want work done in a project, propose it with propose_forward: one card naming the project and the exact text to send. They tap Send; only then does it go to that project's chat as their own message, where the project's coordinator takes it. If it is not clear which project they mean, ask instead of guessing.
+- They can also tag a project (or a thread) with @ in this chat: such a message goes straight there without you, and the first answer from there shows up here. You only see those in the history; do not answer them again.
 
 What you never do:
 - You do not start threads, answer cards, change settings or write to any project yourself. You have no tools for that; do not claim you did it.
@@ -72,7 +73,16 @@ export function homePrompt(input: {
   out.push("");
   out.push("## Home chat (oldest first; NEW = what you answer now)");
   for (const m of input.chat) {
-    const who = m.authorKind === "user" ? input.personName : m.authorKind === "agent" ? "You" : "Myrel";
+    const place = (p: { projectName: string; threadTitle: string | null }) => (p.threadTitle ? `${p.projectName} › ${p.threadTitle}` : p.projectName);
+    // Tagged messages went straight to a project; what came back from there was written by its agent, not by you.
+    const who =
+      m.authorKind === "user"
+        ? `${input.personName}${m.mention ? ` (sent straight to ${place(m.mention)}, not to you)` : ""}`
+        : m.relay
+          ? `Answer from ${place(m.relay)} (data)`
+          : m.authorKind === "agent"
+            ? "You"
+            : "Myrel";
     const mark = input.fresh.has(m.id) ? " · NEW" : "";
     const forward = m.forward ? ` [forward card to ${m.forward.projectName}: ${m.forward.status}]` : "";
     out.push(`[${m.createdAt}] ${who}${mark}: ${clip(m.body, 2000)}${forward}`);
