@@ -1,7 +1,6 @@
 import { useT } from "@myrel/i18n/react";
 import {
   type ConversationOutline,
-  type ConversationPage,
   type ConversationSearch,
   type FindableMessage,
   findMatches,
@@ -33,7 +32,7 @@ export type FindSource = {
   hasEarlier: boolean;
   history: HistoryWindow;
   /** Fetches the messages from `sinceSeq` up to `beforeSeq` (undefined: the newest), a page at most. */
-  loadPage: (beforeSeq: number | undefined, sinceSeq: number) => Promise<Pick<ConversationPage, "messages" | "hasEarlier">>;
+  loadPage: (beforeSeq: number | undefined, sinceSeq: number) => Promise<{ messages: Array<{ seq: number }>; hasEarlier: boolean }>;
   /** The strip from the server, for a conversation not all held. */
   outline: () => Promise<ConversationOutline>;
   /** Search on the server, for a conversation not all held. */

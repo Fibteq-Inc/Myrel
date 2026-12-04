@@ -1,4 +1,4 @@
-import { HomeAgentInput, type HomeCard, HomeCardPick, HomeForwardSend, HomePost, HomeSummarySettings, MessageId } from "@myrel/protocol";
+import { HomeAgentInput, type HomeCard, HomeCardPick, HomeForwardSend, HomePost, HomeSummarySettings, MessageId, SEARCH_MAX, SEARCH_MIN } from "@myrel/protocol";
 import { getAgentByName } from "agents";
 import { Hono } from "hono";
 import { homeSettings, saveHomeAgent, saveHomeSummary } from "../home/settings";
@@ -27,8 +27,25 @@ export const homeRoutes = new Hono<AppEnv>()
   .get("/", async (c) => {
     const home = await getAgentByName(c.env.HOME_AGENT, c.get("user").id);
     const before = Number(c.req.query("before"));
-    const { firstSeq, ...chat } = await home.chatTracked(Number.isInteger(before) && before > 0 ? before : undefined);
+    // `since`: down to that message, for a jump to one not loaded yet (the strip, search).
+    const since = Number(c.req.query("since"));
+    const { firstSeq, ...chat } = await home.chatTracked(
+      Number.isInteger(before) && before > 0 ? before : undefined,
+      Number.isInteger(since) && since > 0 ? since : undefined,
+    );
     return c.json({ ...chat, before: firstSeq });
+  })
+  // The strip beside the home chat: the person's messages, loaded or not.
+  .get("/outline", async (c) => {
+    const home = await getAgentByName(c.env.HOME_AGENT, c.get("user").id);
+    return c.json(await home.outline());
+  })
+  // Search inside the home chat, loaded or not.
+  .get("/search", async (c) => {
+    const q = (c.req.query("q") ?? "").trim();
+    if (q.length < SEARCH_MIN || q.length > SEARCH_MAX) return c.json({ error: "invalid_input" }, 400);
+    const home = await getAgentByName(c.env.HOME_AGENT, c.get("user").id);
+    return c.json(await home.search(q));
   })
   .post("/messages", async (c) => {
     const input = HomePost.safeParse(await c.req.json().catch(() => null));

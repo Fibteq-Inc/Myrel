@@ -1108,8 +1108,23 @@ export class ApiClient {
   // --- home coordinator ---
 
   /** The person's home chat; before: a page of older messages ending before that point. */
-  homeChat(before?: number) {
-    return this.request<HomeChat & { before: number | null }>(`/api/home${before ? `?before=${before}` : ""}`);
+  homeChat(before?: number, since?: number) {
+    const query = new URLSearchParams();
+    if (before) query.set("before", String(before));
+    // since: down to that message, for a jump to one not loaded yet.
+    if (since) query.set("since", String(since));
+    const qs = query.toString();
+    return this.request<HomeChat & { before: number | null }>(`/api/home${qs ? `?${qs}` : ""}`);
+  }
+
+  /** The strip beside the home chat: the person's messages, loaded or not. */
+  homeOutline() {
+    return this.request<ConversationOutline>("/api/home/outline");
+  }
+
+  /** Search inside the home chat, loaded or not. */
+  searchHome(query: string) {
+    return this.request<ConversationSearch>(`/api/home/search?q=${encodeURIComponent(query)}`);
   }
 
   /**

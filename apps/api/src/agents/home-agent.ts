@@ -3,6 +3,10 @@ import {
   type Attachment,
   CLI_NAMES,
   type CliUsage,
+  buildOutline,
+  HOME_ME,
+  type ConversationOutline,
+  type ConversationSearch,
   createId,
   type HomeChat,
   type HomeForward,
@@ -17,6 +21,10 @@ import {
   MAX_TASK_TEXT,
   type MessageStats,
   type Project,
+  RANGE_CONTEXT,
+  RANGE_PAGE_SIZE,
+  SEARCH_MAX_HITS,
+  searchMessages,
 } from "@myrel/protocol";
 import { Agent, getAgentByName } from "agents";
 import { and, desc, eq, gte, inArray } from "drizzle-orm";
@@ -117,13 +125,21 @@ export class HomeAgent extends Agent<Env> {
   // ---- The chat --------------------------------------------------------------
 
   /** The newest messages (before `beforeSeq` when paging back), oldest first, and where the turn is. Callable over RPC. */
-  chat(beforeSeq?: number): HomeChat & { firstSeq: number | null } {
+  chat(beforeSeq?: number, sinceSeq?: number): HomeChat & { firstSeq: number | null } {
+    let limit = HOME_PAGE;
+    // `since`: everything from that message on (a few before it too), for a jump to an older message.
+    if (sinceSeq !== undefined) {
+      const before = beforeSeq ?? Number.MAX_SAFE_INTEGER;
+      const [above] = this.sql<{ seq: number }>`SELECT seq FROM messages WHERE seq < ${sinceSeq} ORDER BY seq DESC LIMIT 1 OFFSET ${RANGE_CONTEXT - 1}`;
+      const [row] = this.sql<{ n: number }>`SELECT COUNT(*) AS n FROM messages WHERE seq >= ${above?.seq ?? 1} AND seq < ${before}`;
+      limit = Math.min(RANGE_PAGE_SIZE, Math.max(limit, row?.n ?? 0));
+    }
     const rows =
       beforeSeq === undefined
-        ? this.sql<MessageRow>`SELECT * FROM messages ORDER BY seq DESC LIMIT ${HOME_PAGE + 1}`
-        : this.sql<MessageRow>`SELECT * FROM messages WHERE seq < ${beforeSeq} ORDER BY seq DESC LIMIT ${HOME_PAGE + 1}`;
-    const hasEarlier = rows.length > HOME_PAGE;
-    const page = rows.slice(0, HOME_PAGE).reverse();
+        ? this.sql<MessageRow>`SELECT * FROM messages ORDER BY seq DESC LIMIT ${limit + 1}`
+        : this.sql<MessageRow>`SELECT * FROM messages WHERE seq < ${beforeSeq} ORDER BY seq DESC LIMIT ${limit + 1}`;
+    const hasEarlier = rows.length > limit;
+    const page = rows.slice(0, limit).reverse();
     return { messages: page.map(toMessage), hasEarlier, turn: this.turnState(), firstSeq: page[0]?.seq ?? null };
   }
 
@@ -132,8 +148,8 @@ export class HomeAgent extends Agent<Env> {
    * forward cards) brought up to date from those projects while they can still change. The last status
    * is kept, so a final one, or one past TRACK_MS, is not asked for again. Callable over RPC.
    */
-  async chatTracked(beforeSeq?: number): Promise<HomeChat & { firstSeq: number | null }> {
-    const chat = this.chat(beforeSeq);
+  async chatTracked(beforeSeq?: number, sinceSeq?: number): Promise<HomeChat & { firstSeq: number | null }> {
+    const chat = this.chat(beforeSeq, sinceSeq);
     const now = Date.now();
     const due = new Map<string, { message: HomeMessage; sentId: string }[]>();
     for (const message of chat.messages) {
@@ -169,6 +185,43 @@ export class HomeAgent extends Agent<Env> {
       }),
     );
     return chat;
+  }
+
+  /** The home chat's messages as the strip and search read them, oldest first; bodies cut at `cut` characters. */
+  private findable(cut?: number) {
+    type Row = { id: string; seq: number; author_kind: string; body: string; length: number; created_at: string; relay: string | null };
+    const rows = cut
+      ? this.sql<Row>`SELECT id, seq, author_kind, substr(body, 1, ${cut}) AS body, length(body) AS length, created_at, relay FROM messages ORDER BY seq`
+      : this.sql<Row>`SELECT id, seq, author_kind, body, length(body) AS length, created_at, relay FROM messages ORDER BY seq`;
+    return rows.map((r) => ({
+      id: r.id,
+      seq: r.seq,
+      authorKind: r.author_kind,
+      authorId: r.author_kind === "user" ? HOME_ME : "home",
+      body: r.body,
+      length: r.length,
+      createdAt: r.created_at,
+      relay: r.relay !== null,
+    }));
+  }
+
+  /** The strip beside the home chat: the person's messages. Callable over RPC. */
+  outline(): ConversationOutline {
+    const messages = this.findable(1200);
+    return { entries: buildOutline(messages, new Map(messages.map((m) => [m.id, m.length]))), lastSeq: messages.at(-1)?.seq ?? 0 };
+  }
+
+  /**
+   * The home chat's messages where `query` occurs. A project's answer copied here shows inside the
+   * status card of the message it answers, not on its own, so it is left out. Callable over RPC.
+   */
+  search(query: string): ConversationSearch {
+    const messages = this.findable();
+    const hits = searchMessages(
+      messages.filter((m) => !m.relay),
+      query,
+    );
+    return { hits: hits.slice(-SEARCH_MAX_HITS), truncated: hits.length > SEARCH_MAX_HITS, lastSeq: messages.at(-1)?.seq ?? 0 };
   }
 
   /**
@@ -545,6 +598,7 @@ export class HomeAgent extends Agent<Env> {
 function toMessage(r: MessageRow): HomeMessage {
   return {
     id: r.id,
+    seq: r.seq,
     authorKind: r.author_kind,
     body: r.body,
     createdAt: r.created_at,

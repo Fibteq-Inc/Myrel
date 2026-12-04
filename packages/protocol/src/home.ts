@@ -19,6 +19,8 @@ import { CoordinatorCli } from "./settings";
 export const MAX_HOME_MESSAGE = 4000;
 /** At most this long, the text of a forward card (what goes to the project's chat). */
 export const MAX_FORWARD_TEXT = 8000;
+/** The author of the person's own messages on the home chat's strip (a home chat has one person). */
+export const HOME_ME = "me";
 
 /**
  * A thread a message sent from home led to, as its status card shows it. how: tagged (the person picked
@@ -139,6 +141,8 @@ export type HomeSummary = z.infer<typeof HomeSummary>;
 
 export const HomeMessage = z.object({
   id: MessageId,
+  /** Its place in the home chat (for the strip and search, which page to it). Absent from older servers. */
+  seq: z.number().int().positive().optional(),
   authorKind: z.enum(["user", "agent", "system"]),
   body: z.string(),
   createdAt: Timestamp,
