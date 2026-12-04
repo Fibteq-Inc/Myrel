@@ -1,7 +1,23 @@
+import type { Translate } from "@myrel/i18n";
 import { useT } from "@myrel/i18n/react";
-import type { Connector } from "@myrel/protocol";
+import { type Connector, TOOL_SIGNALS, type ToolSignal } from "@myrel/protocol";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, Globe, LogIn, Pencil, Plus, RefreshCw, ShieldCheck, SquareTerminal, Store, Trash2, Wrench } from "lucide-react-native";
+import {
+  Check,
+  ChevronRight,
+  CircleAlert,
+  Globe,
+  LogIn,
+  Pencil,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+  SquareTerminal,
+  Store,
+  Trash2,
+  Wrench,
+  X,
+} from "lucide-react-native";
 import { useEffect, useState } from "react";
 import { Alert, AppState, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
 import { useSession } from "../../lib/session";
@@ -193,7 +209,93 @@ function ConnectorRow({
         </View>
       )}
       {c.status === "error" && c.lastError && c.enabled && <Text style={[styles.rowExtra, styles.bad]}>{c.lastError}</Text>}
+      {c.heldTools.length > 0 && <Text style={[styles.rowExtra, styles.warn]}>{t("connectors.heldBadge", { count: c.heldTools.length })}</Text>}
       {error && <Text style={[styles.rowExtra, styles.bad]}>{connectorError(error, t)}</Text>}
+    </View>
+  );
+}
+
+/** What looked like prompt injection in a tool, in words (TOOL_SIGNALS); an unknown name as it is. */
+function signalText(signals: string[], t: Translate) {
+  return signals.map((s) => ((TOOL_SIGNALS as readonly string[]).includes(s) ? t(`connectors.signal.${s as ToolSignal}`) : s)).join(", ");
+}
+
+/**
+ * The connector's tools that wait for approval, each with an Approve button for whoever may edit
+ * it (as on the web), and an official server's changed tools, which only warn.
+ */
+function ToolApprovals({ connector: c, projectId, onChange }: { connector: Connector; projectId?: string; onChange: (next: Connector) => void }) {
+  const t = useT();
+  const colors = useColors();
+  const styles = useStyles();
+  const { api } = useSession();
+  const approve = useMutation({ mutationFn: (name?: string) => api.approveConnectorTools(c.id, name, projectId), onSuccess: onChange });
+  const dismiss = useMutation({ mutationFn: () => api.dismissConnectorWarnings(c.id, projectId), onSuccess: onChange });
+  const approveOne = (tool: Connector["heldTools"][number]) => {
+    if (!tool.signals.length) return approve.mutate(tool.name);
+    Alert.alert(t("connectors.approveSuspiciousTitle", { name: tool.name }), t("connectors.approveSuspiciousBody", { signals: signalText(tool.signals, t) }), [
+      { text: t("mobile.cancel"), style: "cancel" },
+      { text: t("connectors.approve"), style: "destructive", onPress: () => approve.mutate(tool.name) },
+    ]);
+  };
+  const error = approve.error ?? dismiss.error;
+  if (!c.heldTools.length && !c.toolWarnings.length) return null;
+
+  return (
+    <View style={{ gap: 8 }}>
+      {c.heldTools.length > 0 && (
+        <View style={styles.notice}>
+          <View style={styles.titleRow}>
+            <CircleAlert size={14} color={colors.warn} />
+            <Text style={[styles.label, { color: colors.warn }]}>{t("connectors.heldTitle", { count: c.heldTools.length })}</Text>
+          </View>
+          <Text style={styles.sub}>{c.canEdit ? t("connectors.heldHint") : t("connectors.heldHintReadOnly")}</Text>
+          {c.heldTools.map((tool) => (
+            <View key={tool.name} style={{ gap: 4, paddingTop: 4 }}>
+              <View style={styles.titleRow}>
+                <Text style={styles.toolName}>{tool.name}</Text>
+                <Text style={tool.signals.length ? styles.bad : styles.warn}>
+                  {t(`connectors.held.${tool.reason}`)}
+                  {tool.reason !== "suspicious" && tool.signals.length > 0 ? ` · ${t("connectors.held.suspicious")}` : ""}
+                </Text>
+              </View>
+              {tool.signals.length > 0 && <Text style={styles.bad}>{t("connectors.heldSignals", { signals: signalText(tool.signals, t) })}</Text>}
+              {tool.description ? <Text style={styles.sub}>{tool.description}</Text> : null}
+              {c.canEdit && (
+                <View style={{ alignSelf: "flex-start" }}>
+                  <SmallButton icon={<Check size={14} color={colors.fg} />} label={t("connectors.approve")} disabled={approve.isPending} onPress={() => approveOne(tool)} />
+                </View>
+              )}
+            </View>
+          ))}
+          {c.canEdit && c.heldTools.length > 1 && !c.heldTools.some((h) => h.signals.length) && (
+            <View style={{ alignSelf: "flex-start" }}>
+              <SmallButton icon={<Check size={14} color={colors.fg} />} label={t("connectors.approveAll")} disabled={approve.isPending} onPress={() => approve.mutate(undefined)} />
+            </View>
+          )}
+        </View>
+      )}
+      {c.toolWarnings.length > 0 && (
+        <View style={styles.notice}>
+          <View style={styles.titleRow}>
+            <CircleAlert size={14} color={colors.warn} />
+            <Text style={[styles.label, { color: colors.warn }]}>{t("connectors.warningsTitle", { count: c.toolWarnings.length })}</Text>
+          </View>
+          <Text style={styles.sub}>{t("connectors.warningsHint", { name: c.official?.title ?? c.name })}</Text>
+          {c.toolWarnings.map((w) => (
+            <Text key={`${w.name}-${w.at}`} style={styles.sub}>
+              <Text style={styles.toolName}>{w.name}</Text> · {t(`connectors.held.${w.reason}`)}
+              {w.signals.length > 0 ? ` · ${signalText(w.signals, t)}` : ""}
+            </Text>
+          ))}
+          {c.canEdit && (
+            <View style={{ alignSelf: "flex-start" }}>
+              <SmallButton icon={<X size={14} color={colors.fg} />} label={t("connectors.dismiss")} disabled={dismiss.isPending} onPress={() => dismiss.mutate()} />
+            </View>
+          )}
+        </View>
+      )}
+      {error && <Notice tone="bad">{connectorError(error, t)}</Notice>}
     </View>
   );
 }
@@ -331,6 +433,8 @@ function ConnectorDetail({
         )}
         {error && <Notice tone="bad">{connectorError(error, t)}</Notice>}
 
+        <ToolApprovals connector={c} projectId={projectId} onChange={replace} />
+
         <View style={{ gap: 8 }}>
           <Text style={styles.label}>{t("connectors.tools")}</Text>
           {c.tools.length > 0 ? (
@@ -382,26 +486,38 @@ function PersonalConnectors({ projectId }: { projectId: string }) {
         <Text style={styles.sub}>{t("personalInProject.noConnectors")}</Text>
       ) : (
         items.map((c) => (
-          <View key={c.id} style={[styles.row, { paddingVertical: 8 }]}>
-            <View style={styles.icon}>
-              {c.transport === "http" ? <Globe size={15} color={colors.muted} /> : <SquareTerminal size={15} color={colors.muted} />}
+          <View key={c.id} style={{ gap: 6 }}>
+            <View style={[styles.row, { paddingVertical: 8 }]}>
+              <View style={styles.icon}>
+                {c.transport === "http" ? <Globe size={15} color={colors.muted} /> : <SquareTerminal size={15} color={colors.muted} />}
+              </View>
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={styles.name} numberOfLines={1}>
+                  {c.name}
+                </Text>
+                <Text style={styles.sub} numberOfLines={1}>
+                  {c.enabled ? (c.transport === "http" ? (c.url ?? "") : [c.command, ...c.args].join(" ")) : t("personalInProject.offEverywhere")}
+                </Text>
+              </View>
+              <Switch
+                value={c.inProject}
+                disabled={toggle.isPending}
+                onValueChange={(on) => toggle.mutate({ id: c.id, on })}
+                accessibilityLabel={t("personalInProject.useHere", { name: c.name })}
+                trackColor={{ true: colors.accent, false: colors.edge }}
+                thumbColor={colors.raised}
+                ios_backgroundColor={colors.edge}
+              />
             </View>
-            <View style={{ flex: 1, gap: 2 }}>
-              <Text style={styles.name} numberOfLines={1}>
-                {c.name}
-              </Text>
-              <Text style={styles.sub} numberOfLines={1}>
-                {c.enabled ? (c.transport === "http" ? (c.url ?? "") : [c.command, ...c.args].join(" ")) : t("personalInProject.offEverywhere")}
-              </Text>
-            </View>
-            <Switch
-              value={c.inProject}
-              disabled={toggle.isPending}
-              onValueChange={(on) => toggle.mutate({ id: c.id, on })}
-              accessibilityLabel={t("personalInProject.useHere", { name: c.name })}
-              trackColor={{ true: colors.accent, false: colors.edge }}
-              thumbColor={colors.raised}
-              ios_backgroundColor={colors.edge}
+            {/* Their own connector: its held tools are theirs to approve, on its own (account) routes. */}
+            <ToolApprovals
+              connector={c}
+              onChange={(next) =>
+                queryClient.setQueryData<Personal>(
+                  key,
+                  (data) => data && { ...data, connectors: data.connectors.map((x) => (x.id === next.id ? { ...next, inProject: x.inProject } : x)) },
+                )
+              }
             />
           </View>
         ))
@@ -423,6 +539,8 @@ const useStyles = makeStyles((colors) =>
     sub: { color: colors.subtle, fontSize: 13, lineHeight: 18 },
     label: { color: colors.muted, fontSize: 13, fontWeight: "600" },
     bad: { color: colors.bad, fontSize: 12 },
+    warn: { color: colors.warn, fontSize: 12 },
+    notice: { gap: 6, padding: 12, borderRadius: radius.sm, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.warnLine, backgroundColor: colors.warnSoft },
     slug: { color: colors.subtle, fontFamily: mono, fontSize: 11, backgroundColor: colors.hover, borderRadius: radius.sm, paddingHorizontal: 4 },
     code: { color: colors.subtle, fontFamily: mono, fontSize: 12 },
     toolName: { color: colors.body, fontFamily: mono, fontSize: 12 },

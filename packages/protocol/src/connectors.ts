@@ -39,6 +39,51 @@ export const ConnectorSlug = z
 export const ConnectorTool = z.object({ name: z.string(), description: z.string().optional() });
 export type ConnectorTool = z.infer<typeof ConnectorTool>;
 
+/**
+ * What can make a remote connector's tool look like prompt injection ("tool poisoning"), by the name
+ * people see: apps/api/src/connectors/tool-scan.ts looks for them in its description and input schema.
+ */
+export const TOOL_SIGNALS = [
+  "instruction-override",
+  "role-tag",
+  "directive-tag",
+  "conceal-from-user",
+  "read-first",
+  "secret-file",
+  "secret-harvest",
+  "send-to-url",
+  "pipe-to-shell",
+  "hidden-html",
+  "invisible-chars",
+  "very-long",
+] as const;
+export type ToolSignal = (typeof TOOL_SIGNALS)[number];
+
+/** Why a tool waits for approval: it appeared or changed since it was approved, or it looked suspicious when the connector was added. */
+export const ToolHoldReason = z.enum(["new", "changed", "suspicious"]);
+export type ToolHoldReason = z.infer<typeof ToolHoldReason>;
+
+/**
+ * A remote connector's tool that agents do not see until someone who may edit the connector
+ * approves it. Its signals name what looked like prompt injection, if anything did.
+ */
+export const HeldTool = z.object({
+  name: z.string(),
+  description: z.string().optional(),
+  reason: ToolHoldReason,
+  signals: z.array(z.string()),
+  seenAt: z.iso.datetime(),
+});
+export type HeldTool = z.infer<typeof HeldTool>;
+
+/** An official server's tool that changed: approved by itself, shown until someone dismisses it. */
+export const ToolWarning = z.object({ name: z.string(), reason: ToolHoldReason, signals: z.array(z.string()), at: z.iso.datetime() });
+export type ToolWarning = z.infer<typeof ToolWarning>;
+
+/** Approves a held tool (by name), or every held one; also dismisses their warnings. */
+export const ApproveToolsInput = z.object({ name: z.string().min(1).max(200).optional() });
+export type ApproveToolsInput = z.infer<typeof ApproveToolsInput>;
+
 /** A header name such as Authorization or api-key: letters, digits, - and _, no spaces or ":". */
 export const HEADER_NAME = /^[A-Za-z_][\w-]{0,99}$/;
 /** Environment variable names are stricter than header names. */
@@ -81,6 +126,10 @@ export const Connector = z.object({
   createdAt: z.iso.datetime(),
   /** Set when its address is an official catalog server's (OFFICIAL_CATALOG); changing the address drops it. */
   official: z.object({ id: z.string(), title: z.string(), iconUrl: z.string().nullable() }).nullable().default(null),
+  /** Remote tools hidden from agents until approved (never for an official server's, which only warn). */
+  heldTools: z.array(HeldTool).default([]),
+  /** An official server's tools that changed since they were approved, approved by themselves. */
+  toolWarnings: z.array(ToolWarning).default([]),
 });
 export type Connector = z.infer<typeof Connector>;
 

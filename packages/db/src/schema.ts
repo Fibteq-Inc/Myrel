@@ -741,6 +741,21 @@ export const stripeEvents = sqliteTable("stripe_events", {
   type: text("type").notNull(),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
 });
+/** Why a connector's tool waits for approval (see connectors.held_tools). */
+export type HeldToolRow = {
+  name: string;
+  /** Its description, cut to 300 characters, for people to read. */
+  description?: string;
+  fingerprint: string;
+  reason: "new" | "changed" | "suspicious";
+  /** What looked like prompt injection in it (connectors/tool-scan.ts), by name. */
+  signals: string[];
+  seenAt: number;
+};
+
+/** An official connector's tool change, approved by itself (see connectors.tool_warnings). */
+export type ToolWarningRow = { name: string; reason: "new" | "changed" | "suspicious"; signals: string[]; at: number };
+
 /**
  * Connectors: MCP servers the thread's agent may use (see @myrel/protocol connectors.ts). A row
  * belongs to a person (owner_id) or to a project (project_id), never both. `secret` is AES-GCM
@@ -768,6 +783,16 @@ export const connectors = sqliteTable(
     status: text("status", { enum: ["unknown", "ok", "error", "needs_auth"] }).notNull().default("unknown"),
     lastError: text("last_error"),
     tools: text("tools", { mode: "json" }).$type<{ name: string; description?: string }[]>().notNull().default([]),
+    /**
+     * A remote connector's approved tools: name → sha-256 fingerprint of its name, description,
+     * input schema and annotations (apps/api/src/connectors/tool-scan.ts). Null until its first
+     * complete listing, which approves every tool that does not look like prompt injection.
+     */
+    toolPins: text("tool_pins", { mode: "json" }).$type<Record<string, string>>(),
+    /** Tools new, changed or suspicious since approval: hidden from agents until someone who may edit the connector approves them. */
+    heldTools: text("held_tools", { mode: "json" }).$type<HeldToolRow[]>().notNull().default([]),
+    /** An official server's tool changes, approved by themselves but shown until dismissed. */
+    toolWarnings: text("tool_warnings", { mode: "json" }).$type<ToolWarningRow[]>().notNull().default([]),
     /** An OAuth sign-in's access token expiry (copied out of `secret`), so the hourly cron finds the ones to renew. */
     tokenExpiresAt: integer("token_expires_at", { mode: "timestamp_ms" }),
     /** Until when one caller holds the OAuth renewal: refresh tokens are honoured once, so only one may renew at a time. */

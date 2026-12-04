@@ -38,6 +38,7 @@ import { accountSkillRoutes, projectSkillRoutes } from "./routes/skills";
 import { sshRoutes } from "./routes/ssh";
 import { streamSkillBundle } from "./skills/store";
 import { gatewayError, proxyMcp, signedOutMessage } from "./connectors/gateway";
+import { toolGuard } from "./connectors/store";
 import { projectTaskModel } from "./keys";
 import { pruneErrors, reportError } from "./errors";
 import { DEFAULT_PRICES, mcpStatus, messagesBaseUrl, modelCallAllowed, parsePrices, proxyModel } from "./llm";
@@ -143,6 +144,8 @@ const app = new Hono<AppEnv>()
       (sent, again) => thread.connectorRefused(token, name, sent, again),
       // A connector's question (MCP 2026-07-28) goes to the person as a card; the call waits for the answer.
       (params) => thread.connectorInput(token, name, params),
+      // Tools new or changed since approval, or that look like prompt injection, wait for a person (connectors/pins.ts).
+      toolGuard(c.env, target),
     );
   })
   // The model of a cloud turn's harness, through Myrel: the turn's token in, the project's key added

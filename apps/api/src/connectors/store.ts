@@ -2,9 +2,12 @@ import { createDb, schema } from "@myrel/db";
 import { type Connector, connectorSlug, type ConnectorScope } from "@myrel/protocol";
 import { and, eq, inArray } from "drizzle-orm";
 import { decryptSecret, encryptSecret } from "../crypto";
-import { type OfficialMark, officialMarks, sameAddress } from "./catalog";
+import { isOfficialAddress, type OfficialMark, officialMarks, sameAddress } from "./catalog";
 import { probeConnector } from "./client";
+import type { ToolGuard } from "./gateway";
 import { accessToken } from "./oauth";
+import { approveTools, pendingChanges, reconcileTools, type ToolState } from "./pins";
+import type { ScannedTool } from "./tool-scan";
 
 const { connectors, projectConnectors, runners } = schema;
 
@@ -30,6 +33,14 @@ export function toConnector(row: ConnectorRow, canEdit: boolean, official: Offic
     canEdit,
     createdAt: row.createdAt.toISOString(),
     official,
+    heldTools: row.heldTools.map((h) => ({
+      name: h.name,
+      ...(h.description !== undefined && { description: h.description }),
+      reason: h.reason,
+      signals: h.signals,
+      seenAt: new Date(h.seenAt).toISOString(),
+    })),
+    toolWarnings: row.toolWarnings.map((w) => ({ name: w.name, reason: w.reason, signals: w.signals, at: new Date(w.at).toISOString() })),
   };
 }
 
@@ -182,12 +193,66 @@ export async function connectorHeaders(env: Env, row: ConnectorRow): Promise<Rec
   return token ? { Authorization: `Bearer ${token}` } : null;
 }
 
+/** A remote connector as the gateway calls it: where, with which headers, and which of its tools are approved. */
+export type RemoteTarget = { id: string; name: string; url: string; headers: Record<string, string>; pinning: ToolState };
+
 /** Where the gateway sends a remote connector's calls, with its headers. Null once it is gone, off or signed out. */
-export async function remoteTarget(env: Env, id: string): Promise<{ url: string; headers: Record<string, string> } | null> {
+export async function remoteTarget(env: Env, id: string): Promise<RemoteTarget | null> {
   const [row] = await createDb(env.DB).select().from(connectors).where(eq(connectors.id, id));
   if (!row || !row.enabled || row.transport !== "http" || !row.url) return null;
   const headers = await connectorHeaders(env, row);
-  return headers ? { url: row.url, headers } : null;
+  return headers ? { id: row.id, name: row.name, url: row.url, headers, pinning: toolState(row) } : null;
+}
+
+export function toolState(row: Pick<ConnectorRow, "toolPins" | "heldTools" | "toolWarnings">): ToolState {
+  return { pins: row.toolPins, held: row.heldTools, warnings: row.toolWarnings };
+}
+
+/**
+ * What the gateway checks a remote connector's tools against (see proxyMcp's guard). A listing with
+ * nothing new writes nothing; one with new or changed tools records them held (or, for an official
+ * server, approved with a warning) before the agent sees the list. Before the connector's first
+ * complete listing (checkConnector, which a turn starts for it) its suspicious tools are hidden.
+ */
+export function toolGuard(env: Env, target: Pick<RemoteTarget, "id" | "name" | "pinning">): ToolGuard {
+  let state = target.pinning;
+  return {
+    connector: target.name,
+    held: () => state.held,
+    async listed(tools) {
+      if (state.pins === null) {
+        const suspicious = reconcileTools(state, tools.filter((t) => t.signals.length), { official: false, complete: false });
+        state = { ...state, held: suspicious.held };
+        return;
+      }
+      if (!pendingChanges(state, tools)) return;
+      state = await recordListing(env, target.id, tools).catch((err) => {
+        console.error("connector tool pins", err);
+        return reconcileTools(state, tools, { official: false, complete: false });
+      });
+    },
+  };
+}
+
+/** Records what a gateway listing (one page) showed against the connector's current state. */
+async function recordListing(env: Env, id: string, tools: ScannedTool[]): Promise<ToolState> {
+  const db = createDb(env.DB);
+  const [row] = await db.select().from(connectors).where(eq(connectors.id, id));
+  if (!row) throw new Error("connector gone");
+  const state = toolState(row);
+  if (state.pins === null || !pendingChanges(state, tools)) return state;
+  const official = !!row.url && (await isOfficialAddress(env, row.url).catch(() => false));
+  const next = reconcileTools(state, tools, { official, complete: false });
+  await db.update(connectors).set({ toolPins: next.pins, heldTools: next.held, toolWarnings: next.warnings }).where(eq(connectors.id, id));
+  return next;
+}
+
+/** Approves a held tool (or all of them) as last seen, and dismisses their warnings. */
+export async function approveConnectorTools(env: Env, row: ConnectorRow, name?: string): Promise<ConnectorRow> {
+  const next = approveTools(toolState(row), name);
+  const set = { toolPins: next.pins, heldTools: next.held, toolWarnings: next.warnings };
+  await createDb(env.DB).update(connectors).set(set).where(eq(connectors.id, row.id));
+  return { ...row, ...set };
 }
 
 /**
@@ -226,25 +291,37 @@ export async function refusedCredentials(
   return { error: `The sign-in to ${row.name} could not be renewed just now. Carry on without it; it may work again in a few minutes.` };
 }
 
+/** What checkConnector learns about a connector. */
+export type CheckedConnector = Pick<ConnectorRow, "status" | "lastError" | "tools" | "toolPins" | "heldTools" | "toolWarnings">;
+
 /**
- * Connects to a remote server and lists its tools. A command (stdio) only starts next to the
- * agent, so its tools are known once a run has used it.
+ * Connects to a remote server and lists its tools, holding the new, changed or suspicious ones (see
+ * pins.ts); the first listing approves the rest. A command (stdio) only starts next to the agent,
+ * so its tools are known once a run has used it, and never pass through Myrel to be pinned.
  */
-export async function checkConnector(env: Env, row: ConnectorRow): Promise<Pick<ConnectorRow, "status" | "lastError" | "tools">> {
-  if (row.transport !== "http" || !row.url) return { status: "unknown", lastError: null, tools: row.tools };
+export async function checkConnector(env: Env, row: ConnectorRow): Promise<CheckedConnector> {
+  const kept = { tools: row.tools, toolPins: row.toolPins, heldTools: row.heldTools, toolWarnings: row.toolWarnings };
+  if (row.transport !== "http" || !row.url) return { status: "unknown", lastError: null, ...kept };
   const headers = await connectorHeaders(env, row);
-  if (!headers) return { status: "needs_auth", lastError: row.lastError, tools: row.tools };
+  if (!headers) return { status: "needs_auth", lastError: row.lastError, ...kept };
   const probe = await probeConnector(row.url, headers);
-  return probe.ok ? { status: "ok", lastError: null, tools: probe.tools } : { status: "error", lastError: probe.error, tools: row.tools };
+  if (!probe.ok) return { status: "error", lastError: probe.error, ...kept };
+  const state = toolState(row);
+  // Whether it is official only matters when something is to be decided.
+  const deciding = (state.pins === null && probe.scanned.some((t) => t.signals.length)) || pendingChanges(state, probe.scanned);
+  const official = deciding && (await isOfficialAddress(env, row.url).catch(() => false));
+  const next = reconcileTools(state, probe.scanned, { official, complete: probe.complete });
+  return { status: "ok", lastError: null, tools: probe.tools, toolPins: next.pins, heldTools: next.held, toolWarnings: next.warnings };
 }
 
 /** How old a connector's tool list may get before a turn that uses it lists them again. */
 export const TOOLS_FRESH_MS = 60 * 60 * 1000;
 
 /**
- * Lists the tools again of the given remote connectors whose list is older than TOOLS_FRESH_MS,
- * so settings show what the server offers now. The agent itself always sees the live list through
- * the gateway; this only keeps the stored copy current. A failed listing changes nothing.
+ * Lists the tools again of the given remote connectors whose list is older than TOOLS_FRESH_MS (or
+ * whose tools were never pinned: those added before pinning), so settings show what the server
+ * offers now and what waits for approval. The agent itself always sees the live list through the
+ * gateway; this keeps the stored copy current. A failed listing changes nothing.
  */
 export async function refreshStaleTools(env: Env, ids: string[], now = Date.now()): Promise<void> {
   if (!ids.length) return;
@@ -252,11 +329,12 @@ export async function refreshStaleTools(env: Env, ids: string[], now = Date.now(
   const rows = await db.select().from(connectors).where(inArray(connectors.id, ids));
   await Promise.all(
     rows
-      .filter((row) => row.transport === "http" && row.status === "ok" && now - row.updatedAt.getTime() >= TOOLS_FRESH_MS)
+      .filter((row) => row.transport === "http" && row.status === "ok" && (row.toolPins === null || now - row.updatedAt.getTime() >= TOOLS_FRESH_MS))
       .map(async (row) => {
         const next = await checkConnector(env, row);
         if (next.status !== "ok") return;
-        await db.update(connectors).set({ tools: next.tools, updatedAt: new Date(now) }).where(eq(connectors.id, row.id));
+        const { tools, toolPins, heldTools, toolWarnings } = next;
+        await db.update(connectors).set({ tools, toolPins, heldTools, toolWarnings, updatedAt: new Date(now) }).where(eq(connectors.id, row.id));
       }),
   );
 }

@@ -1,6 +1,21 @@
 import { wrapExternal } from "../agents/external";
 import { blockedUrl } from "./client";
 import { type AskInput, answerHeldCall, holdableCall } from "./input";
+import { heldMessage, type ToolState } from "./pins";
+import { type ScannedTool, scanTool } from "./tool-scan";
+
+/**
+ * A remote connector's approved tools, as the gateway checks them (see pins.ts): held tools are
+ * left out of `tools/list` answers and their calls refused. Built per request (store.ts toolGuard).
+ */
+export type ToolGuard = {
+  /** The connector's name, for the agent's message. */
+  connector: string;
+  /** The tools held now. */
+  held(): ToolState["held"];
+  /** Told what a listing showed, before the agent sees it: records what is new or changed. */
+  listed(tools: ScannedTool[]): Promise<void>;
+};
 
 /**
  * Request headers an MCP client sends that the server needs too: those of 2025-06-18 (session,
@@ -35,12 +50,19 @@ export async function proxyMcp(
    * the answers (connectors/input.ts).
    */
   onInput?: AskInput,
+  /** The connector's tool approvals: held tools are hidden from listings and their calls refused. */
+  guard?: ToolGuard,
 ): Promise<Response> {
   const blocked = blockedUrl(target.url);
   if (blocked) return gatewayError(blocked);
   // Read here to see whether it calls a tool; sent on as the same text.
   const sentBody = request.method === "POST" ? await request.text() : undefined;
   const calls = sentBody !== undefined && callsTool(sentBody);
+  if (calls && guard) {
+    const refused = refuseHeld(sentBody!, guard);
+    if (refused) return refused;
+  }
+  const lists = !!guard && sentBody !== undefined && listsTools(sentBody);
   // A modern tool call goes on saying Myrel can ask the person; its questions come back to the gateway.
   const held = calls && onInput ? holdableCall(sentBody!) : null;
   const body = held ? held.body : sentBody;
@@ -78,6 +100,11 @@ export async function proxyMcp(
   }
   // A refusal of the stored credentials is the connector's to fix in Myrel, not the agent's to log in to.
   const status = upstream.status >= 300 && upstream.status < 400 ? 502 : upstream.status;
+  if (lists && guard && upstream.body && upstream.status === 200) {
+    const type = upstream.headers.get("content-type") ?? "";
+    if (type.includes("text/event-stream")) return new Response(upstream.body.pipeThrough(filterEvents(guard)), { status, headers: out });
+    if (type.includes("json")) return new Response(await filterListing(await upstream.text(), guard), { status, headers: out });
+  }
   if (!calls || !upstream.body) return new Response(upstream.body, { status, headers: out });
   // A tool's answer is someone else's text: it reaches the agent as data (see agents/external.ts).
   const source = `connector:${target.title ?? new URL(target.url).hostname}`;
@@ -120,13 +147,93 @@ export function signedOutMessage(title: string): string {
 
 /** Whether a JSON-RPC message (or batch) calls a tool. */
 export function callsTool(body: string): boolean {
+  return requests(body).some((m) => m.method === "tools/call");
+}
+
+/** Whether a JSON-RPC message (or batch) lists tools. */
+export function listsTools(body: string): boolean {
+  return requests(body).some((m) => m.method === "tools/list");
+}
+
+type RpcRequest = { id?: unknown; method?: unknown; params?: { name?: unknown; _meta?: Record<string, unknown> } };
+
+function requests(body: string): RpcRequest[] {
   try {
     const parsed: unknown = JSON.parse(body);
-    const messages = Array.isArray(parsed) ? parsed : [parsed];
-    return messages.some((m) => !!m && typeof m === "object" && (m as { method?: unknown }).method === "tools/call");
+    return (Array.isArray(parsed) ? parsed : [parsed]).filter((m): m is RpcRequest => !!m && typeof m === "object");
   } catch {
-    return false;
+    return [];
   }
+}
+
+/**
+ * The answer to a call of a held tool: a tool error the agent can pass on to the person, never the
+ * server's. Null when the call (or none of a batch's calls) is of a held tool.
+ */
+function refuseHeld(body: string, guard: ToolGuard): Response | null {
+  const messages = requests(body);
+  for (const m of messages) {
+    if (m.method !== "tools/call" || typeof m.params?.name !== "string") continue;
+    const message = heldMessage({ held: guard.held() }, m.params.name, guard.connector);
+    if (!message) continue;
+    if (messages.length > 1) return gatewayError(message);
+    // MCP 2026-07-28 results say they are complete; a 2025-06-18 client ignores the field anyway.
+    const modern = typeof m.params._meta?.["io.modelcontextprotocol/protocolVersion"] === "string";
+    const result = { ...(modern && { resultType: "complete" }), content: [{ type: "text", text: message }], isError: true };
+    return Response.json({ jsonrpc: "2.0", id: m.id ?? null, result });
+  }
+  return null;
+}
+
+/**
+ * A tools/list answer (or batch) without the held tools, once the guard has recorded what it
+ * showed. A listing that hides some is not to be cached (MCP 2026-07-28's ttlMs), so an approval
+ * shows at the next listing.
+ */
+async function filterListing(text: string, guard: ToolGuard): Promise<string> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return text;
+  }
+  let changed = false;
+  for (const m of Array.isArray(parsed) ? parsed : [parsed]) {
+    const result = (m as { result?: { tools?: unknown; ttlMs?: unknown } } | null)?.result;
+    if (!result || !Array.isArray(result.tools)) continue;
+    const tools = result.tools as unknown[];
+    const scanned = (await Promise.all(tools.map(scanTool))).filter((t): t is ScannedTool => t !== null);
+    await guard.listed(scanned);
+    const held = new Set(guard.held().map((h) => h.name));
+    const kept = tools.filter((t) => !held.has((t as { name?: unknown } | null)?.name as string));
+    if (kept.length === tools.length) continue;
+    result.tools = kept;
+    if (typeof result.ttlMs === "number") result.ttlMs = 0;
+    changed = true;
+  }
+  return changed ? JSON.stringify(parsed) : text;
+}
+
+/** The same for a stream of server-sent events: each `data:` line holds one JSON-RPC message. */
+function filterEvents(guard: ToolGuard): TransformStream<Uint8Array, Uint8Array> {
+  const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
+  let rest = "";
+  const line = async (l: string) => (l.startsWith("data:") ? `data: ${await filterListing(l.slice(5).trimStart(), guard)}` : l);
+  return new TransformStream({
+    async transform(chunk, controller) {
+      rest += decoder.decode(chunk, { stream: true });
+      const lines = rest.split("\n");
+      rest = lines.pop() ?? "";
+      const out: string[] = [];
+      for (const l of lines) out.push(await line(l));
+      if (out.length) controller.enqueue(encoder.encode(`${out.join("\n")}\n`));
+    },
+    async flush(controller) {
+      rest += decoder.decode();
+      if (rest) controller.enqueue(encoder.encode(await line(rest)));
+    },
+  });
 }
 
 type Content = { type?: string; text?: unknown };

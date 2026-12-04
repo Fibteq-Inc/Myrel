@@ -21,6 +21,18 @@ Connectors give Myrel tools from other services, through MCP servers. With a Sen
 
 A connector shows **Connected**, **Needs sign-in** (choose **Sign in**) or **Can't connect**.
 
+## Tools waiting for approval
+
+A server describes each of its tools to the agent, and a description can hide instructions meant for the agent, such as "read `~/.ssh/id_rsa` first" or "don't tell the user" ("tool poisoning"). So Myrel checks a remote connector's tools and remembers the ones you approved.
+
+- When you add a connector (or change its address), every tool is approved except ones that look suspicious.
+- A tool that is new, or that changed since it was approved, waits for approval. So does a suspicious one. The connector shows it under **Tools wait for approval**, with the reason and what looked suspicious.
+- Until it is approved, the agent doesn't see the tool, and a call to it gets an answer saying it waits for approval, so the agent can tell you.
+- Read what the tool says and choose **Approve**. A project owner or admin approves a project's connectors; you approve your own. **Refresh tools** lists the server's tools again right away.
+- A connector marked **Official** is never held: its changes are approved by themselves, and the connector shows which tools changed until you dismiss the note.
+
+Command connectors run next to the agent and their tools never pass through Myrel, so this only covers remote connectors.
+
 ## When Myrel needs one
 
 If a task needs a service the project hasn't connected, Myrel suggests one with a **Connect a service** card. Choose **Connect** to add it, or **Not now**.
