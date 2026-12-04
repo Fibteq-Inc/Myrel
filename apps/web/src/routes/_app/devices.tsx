@@ -99,7 +99,7 @@ function DevicesPage() {
       </header>
 
       <main className="flex-1 overflow-y-auto">
-        <div className="mx-auto flex w-full max-w-[1120px] flex-col gap-5 px-4 py-6 sm:px-6">
+        <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-5 px-4 py-6 sm:px-6 lg:px-8">
           {createCode.error && <p className="text-sm text-bad">{errorMessage(createCode.error, t)}</p>}
 
           {(pairing || (!isPending && runners.length === 0)) && <p className="max-w-[72ch] text-body">{t("devices.intro")}</p>}
@@ -138,7 +138,7 @@ function DevicesPage() {
           {isPending ? null : !selected ? (
             <p className="rounded-xl border border-dashed border-edge px-4 py-6 text-center text-[13px] text-subtle">{t("devices.empty")}</p>
           ) : (
-            <div className="grid items-start gap-4 md:grid-cols-[minmax(0,17.5rem)_minmax(0,1fr)]">
+            <div className="grid items-start gap-4 md:grid-cols-[minmax(0,17.5rem)_minmax(0,1fr)] 2xl:grid-cols-[minmax(0,20rem)_minmax(0,1fr)]">
               <nav aria-label={t("devices.yours")} className={cn("flex-col gap-1", detailOpen ? "hidden md:flex" : "flex")}>
                 <h2 className="mb-1 px-1 text-xs text-subtle">{t("devices.yours")}</h2>
                 <ul className="flex flex-col gap-1">
