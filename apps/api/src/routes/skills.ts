@@ -1,10 +1,20 @@
 import { createDb, schema } from "@myrel/db";
-import { createId, CreateSkillInput, formatSkillMd, parseSkillMd, type SkillSource, UpdateSkillInput } from "@myrel/protocol";
+import {
+  createId,
+  CreateSkillInput,
+  formatSkillMd,
+  parseSkillMd,
+  type SkillRisks,
+  type SkillSource,
+  UpdateSkillFromSourceInput,
+  UpdateSkillInput,
+} from "@myrel/protocol";
 import { and, asc, eq, ne } from "drizzle-orm";
 import { type Context, Hono } from "hono";
 import { canAddSkill } from "../extensions";
 import { type AppEnv, requireUser } from "../middleware";
 import { type GithubSource, importFromGithub, parseGithubSource, pickSkill } from "../skills/github";
+import { filesDigest, scanSkill } from "../skills/scan";
 import {
   bundleKey,
   type CheckedSkill,
@@ -75,6 +85,20 @@ function checked(files: SkillFiles, source: SkillSource, fallbackName?: string):
   return { ok: true, skill: result.skill, files, source };
 }
 
+/**
+ * The SkillRisks answer for files with findings that the person has not confirmed, or null to go
+ * ahead. A confirmation holds for the exact files it was given for: if they changed since (a new
+ * commit upstream), the person sees the new findings. A skill written here is its writer's own.
+ */
+async function unconfirmedRisks(prepared: Extract<Prepared, { ok: true }>, confirm: string | undefined): Promise<SkillRisks | null> {
+  if (prepared.source.kind === "write") return null;
+  const { findings, total } = scanSkill(prepared.files);
+  if (!total) return null;
+  const digest = await filesDigest(prepared.files);
+  if (confirm === digest) return null;
+  return { error: "confirm_risky", name: prepared.skill.name, findings, total, confirm: digest };
+}
+
 async function nameTaken(env: Env, owner: SkillOwner, name: string, except?: string): Promise<boolean> {
   const rows = await createDb(env.DB)
     .select({ id: skills.id })
@@ -86,7 +110,8 @@ async function nameTaken(env: Env, owner: SkillOwner, name: string, except?: str
 /**
  * The same routes for a person's own skills (/api/account/skills) and a project's
  * (/api/projects/:id/skills): list, read one (with its SKILL.md), add, change, update from
- * GitHub, and remove.
+ * GitHub, and remove. Adding from GitHub or an upload, and updating, first scans the files
+ * (scanSkill): with findings the answer is a 409 SkillRisks until the person confirms them.
  */
 function skillRoutes(scope: (c: Context<AppEnv>) => Promise<Scope | null>) {
   return new Hono<AppEnv>()
@@ -118,6 +143,8 @@ function skillRoutes(scope: (c: Context<AppEnv>) => Promise<Scope | null>) {
       if (await nameTaken(c.env, s.owner, skill.name)) {
         return c.json({ error: "name_taken", message: `There is already a skill named ${skill.name}.` }, 409);
       }
+      const risks = await unconfirmedRisks(prepared, input.data.kind === "write" ? undefined : input.data.confirm);
+      if (risks) return c.json(risks, 409);
       const id = createId("skill");
       const now = new Date();
       const row: SkillRow = {
@@ -161,13 +188,15 @@ function skillRoutes(scope: (c: Context<AppEnv>) => Promise<Scope | null>) {
       await createDb(c.env.DB).update(skills).set(set).where(eq(skills.id, row.id));
       return c.json({ skill: toSkill(next, true) });
     })
-    /** Takes a GitHub skill again from its branch or tag as it is now. */
+    /** Takes a GitHub skill again from its branch or tag as it is now, its findings confirmed as when adding. */
     .post("/:skillId/update", async (c) => {
       const s = await scope(c);
       if (!s) return c.json({ error: "not_found" }, 404);
       const row = await findSkill(c.env, s.owner, c.req.param("skillId"));
       if (!row) return c.json({ error: "not_found" }, 404);
       if (!s.canEdit) return c.json({ error: "forbidden" }, 403);
+      const input = UpdateSkillFromSourceInput.safeParse(await c.req.json().catch(() => ({})));
+      if (!input.success) return c.json({ error: "invalid_input", issues: input.error.issues }, 400);
       if (row.source.kind !== "github") return c.json({ error: "invalid_input", message: "Only skills from GitHub can be updated." }, 400);
       const [owner, repo] = row.source.repo.split("/") as [string, string];
       const prepared = await fromGithub({ owner, repo, path: row.source.path, ...(row.source.ref && { ref: row.source.ref }), skill: row.name });
@@ -178,6 +207,8 @@ function skillRoutes(scope: (c: Context<AppEnv>) => Promise<Scope | null>) {
       if (prepared.skill.name !== row.name && (await nameTaken(c.env, s.owner, prepared.skill.name, row.id))) {
         return c.json({ error: "name_taken", message: `There is already a skill named ${prepared.skill.name}.` }, 409);
       }
+      const risks = await unconfirmedRisks(prepared, input.data.confirm);
+      if (risks) return c.json(risks, 409);
       const next: SkillRow = {
         ...row,
         name: prepared.skill.name,

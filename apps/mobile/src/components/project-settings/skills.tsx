@@ -1,10 +1,10 @@
-import { ApiError } from "@myrel/client";
+import { ApiError, skillRisks } from "@myrel/client";
 import { useT } from "@myrel/i18n/react";
-import type { CreateSkillInput, Skill, SkillChoices } from "@myrel/protocol";
+import type { CreateSkillInput, Skill, SkillChoices, SkillFileUpload, SkillRisks } from "@myrel/protocol";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as DocumentPicker from "expo-document-picker";
 import * as WebBrowser from "expo-web-browser";
-import { BookMarked, ChevronRight, ExternalLink, FileText, GitBranch, Pencil, RefreshCw, Search, Trash2, Upload } from "lucide-react-native";
+import { BookMarked, ChevronRight, ExternalLink, FileText, GitBranch, Pencil, RefreshCw, Search, Trash2, TriangleAlert, Upload } from "lucide-react-native";
 import { type ReactNode, useState } from "react";
 import { Alert, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -91,11 +91,24 @@ function ProjectSkills({ projectId, canManage }: { projectId: string; canManage:
   const skills = query.data ?? [];
   const opened = skills.find((s) => s.id === open);
 
+  // An upload with risky commands waits here, with its file, for the person to confirm.
+  const [uploadRisks, setUploadRisks] = useState<{ risks: SkillRisks; files: SkillFileUpload[] } | null>(null);
   const upload = useMutation({
-    mutationFn: async () => {
-      const result = await DocumentPicker.getDocumentAsync({ type: ["text/markdown", "text/plain", "*/*"], copyToCacheDirectory: true });
-      if (result.canceled || !result.assets[0]) return null;
-      return api.createSkill({ kind: "upload", files: [{ path: "SKILL.md", content: await readBase64(result.assets[0].uri) }] }, projectId);
+    mutationFn: async (confirmed?: { files: SkillFileUpload[]; confirm: string }) => {
+      setUploadRisks(null);
+      let files = confirmed?.files;
+      if (!files) {
+        const result = await DocumentPicker.getDocumentAsync({ type: ["text/markdown", "text/plain", "*/*"], copyToCacheDirectory: true });
+        if (result.canceled || !result.assets[0]) return null;
+        files = [{ path: "SKILL.md", content: await readBase64(result.assets[0].uri) }];
+      }
+      try {
+        return await api.createSkill({ kind: "upload", files, ...(confirmed && { confirm: confirmed.confirm }) }, projectId);
+      } catch (err) {
+        const risks = skillRisks(err);
+        if (risks) setUploadRisks({ risks, files });
+        throw err;
+      }
     },
     onSuccess: (skill) => skill && refresh(),
   });
@@ -122,12 +135,23 @@ function ProjectSkills({ projectId, canManage }: { projectId: string; canManage:
           <Button variant="ghost" onPress={() => setAdding("write")}>
             {t("skills.addWrite")}
           </Button>
-          <Button variant="ghost" pending={upload.isPending} onPress={() => upload.mutate()}>
+          <Button variant="ghost" pending={upload.isPending} onPress={() => upload.mutate(undefined)}>
             {t("mobile.skillUpload")}
           </Button>
         </View>
       )}
-      {upload.error && <Notice tone="bad">{skillError(upload.error, t)}</Notice>}
+      {uploadRisks && !upload.isPending ? (
+        <RiskReview
+          risks={uploadRisks.risks}
+          onConfirm={() => upload.mutate({ files: uploadRisks.files, confirm: uploadRisks.risks.confirm })}
+          onCancel={() => {
+            setUploadRisks(null);
+            upload.reset();
+          }}
+        />
+      ) : (
+        upload.error && <Notice tone="bad">{skillError(upload.error, t)}</Notice>
+      )}
       <Pressable accessibilityRole="link" onPress={() => void WebBrowser.openBrowserAsync(SKILLS_DIRECTORY)} style={styles.link}>
         <ExternalLink size={13} color={colors.accent} />
         <Text style={[styles.sub, { color: colors.accent }]}>{t("skills.browse")}</Text>
@@ -246,12 +270,15 @@ function SkillDetails({ skill: s, projectId, onClose }: { skill: Skill; projectI
   const detail = useQuery({ queryKey: ["skill", server, s.id, s.updatedAt], queryFn: () => api.getSkill(s.id, projectId) });
   const replace = (next: Skill) => queryClient.setQueryData<Skill[]>(key, (list) => list?.map((x) => (x.id === next.id ? next : x)));
   const update = useMutation({
-    mutationFn: () => api.updateSkillFromSource(s.id, projectId),
+    mutationFn: (confirm?: string) => api.updateSkillFromSource(s.id, projectId, confirm ? { confirm } : {}),
     onSuccess: (res) => {
       replace(res.skill);
       setNotice(res.changed ? t("skills.updated") : t("skills.upToDate"));
     },
   });
+  // The new version has risky commands: shown until the person updates anyway or cancels.
+  const updateRisks = update.isPending ? null : skillRisks(update.error);
+  const updateError = updateRisks ? null : update.error;
   const remove = useMutation({
     mutationFn: () => api.deleteSkill(s.id, projectId),
     onSuccess: async () => {
@@ -306,7 +333,7 @@ function SkillDetails({ skill: s, projectId, onClose }: { skill: Skill; projectI
               label={update.isPending ? t("skills.updating") : t("skills.updateFromGithub")}
               onPress={() => {
                 setNotice(null);
-                update.mutate();
+                update.mutate(undefined);
               }}
               disabled={update.isPending}
             />
@@ -316,7 +343,8 @@ function SkillDetails({ skill: s, projectId, onClose }: { skill: Skill; projectI
         </View>
       )}
       {notice && <Text style={[styles.sub, { color: colors.ok }]}>{notice}</Text>}
-      {(update.error || remove.error) && <Notice tone="bad">{skillError(update.error ?? remove.error, t)}</Notice>}
+      {updateRisks && <RiskReview risks={updateRisks} update onConfirm={() => update.mutate(updateRisks.confirm)} onCancel={() => update.reset()} />}
+      {(updateError || remove.error) && <Notice tone="bad">{skillError(updateError ?? remove.error, t)}</Notice>}
 
       {detail.isPending ? (
         <Spinner />
@@ -344,6 +372,48 @@ function Action({ icon, label, onPress, danger, disabled }: { icon: ReactNode; l
   );
 }
 
+/**
+ * What the scan found in a skill that was not added (or updated) yet: each risky line with its
+ * file, line number and why it is risky, and the choice to go ahead anyway or not.
+ */
+function RiskReview({ risks, update = false, onConfirm, onCancel }: { risks: SkillRisks; update?: boolean; onConfirm: () => void; onCancel: () => void }) {
+  const t = useT();
+  const colors = useColors();
+  const styles = useStyles();
+  const more = risks.total - risks.findings.length;
+  return (
+    <View style={styles.risky} accessibilityRole="alert">
+      <View style={styles.riskyHead}>
+        <TriangleAlert size={16} color={colors.warn} />
+        <Text style={[styles.name, { flex: 1, fontWeight: "600" }]}>
+          {update ? t("skills.risky.updateTitle", { name: risks.name }) : t("skills.risky.title", { name: risks.name })}
+        </Text>
+      </View>
+      <Text style={styles.sub}>{t("skills.risky.body", { count: risks.total })}</Text>
+      <View style={styles.card} accessibilityLabel={t("skills.risky.findings")}>
+        {risks.findings.map((f, i) => (
+          <View key={`${f.file}:${f.line}:${f.signal}:${i}`} style={[styles.finding, i > 0 && styles.findingSep]}>
+            <Text style={[styles.small, { fontFamily: mono }]}>
+              {f.file}:{f.line}
+            </Text>
+            <Text selectable style={styles.md}>
+              {f.text}
+            </Text>
+            <Text style={styles.sub}>{t(`skills.risk.${f.signal}`)}</Text>
+          </View>
+        ))}
+      </View>
+      {more > 0 && <Text style={styles.small}>{t("skills.risky.more", { count: more })}</Text>}
+      <Button onPress={onConfirm} style={{ backgroundColor: colors.bad }}>
+        {update ? t("skills.risky.updateAnyway") : t("skills.risky.addAnyway")}
+      </Button>
+      <Button variant="ghost" onPress={onCancel}>
+        {t("skills.cancel")}
+      </Button>
+    </View>
+  );
+}
+
 function GithubForm({ projectId, onDone, onClose }: { projectId: string; onDone: () => void; onClose: () => void }) {
   const t = useT();
   const colors = useColors();
@@ -365,7 +435,9 @@ function GithubForm({ projectId, onDone, onClose }: { projectId: string; onDone:
     setChoices(null);
     add.mutate({ kind: "github", source });
   };
-  const choosing = !!choices && !add.isPending;
+  // The skill has risky commands: its findings wait for "Add anyway", which sends the same request confirmed.
+  const risks = add.isPending ? null : skillRisks(add.error);
+  const choosing = !!choices && !add.isPending && !risks;
 
   return (
     <Page title={t("skills.addGithub")} onClose={onClose}>
@@ -409,10 +481,15 @@ function GithubForm({ projectId, onDone, onClose }: { projectId: string; onDone:
           </View>
         </View>
       )}
-      {add.error && !choices && <Notice tone="bad">{skillError(add.error, t)}</Notice>}
-      <Button onPress={submit} pending={add.isPending} disabled={!source.trim()}>
-        {t("skills.add")}
-      </Button>
+      {risks && add.variables && (
+        <RiskReview risks={risks} onConfirm={() => add.mutate({ ...add.variables!, confirm: risks.confirm })} onCancel={() => add.reset()} />
+      )}
+      {add.error && !choices && !risks && <Notice tone="bad">{skillError(add.error, t)}</Notice>}
+      {!risks && (
+        <Button onPress={submit} pending={add.isPending} disabled={!source.trim()}>
+          {t("skills.add")}
+        </Button>
+      )}
       <Pressable accessibilityRole="link" onPress={() => void WebBrowser.openBrowserAsync(SKILLS_DIRECTORY)} style={styles.link}>
         <Search size={13} color={colors.accent} />
         <Text style={[styles.sub, { color: colors.accent }]}>{t("skills.searchDirectory")}</Text>
@@ -583,6 +660,10 @@ const useStyles = makeStyles((colors) =>
     choice: { flexDirection: "row", alignItems: "center", gap: 12, borderRadius: radius.sm, paddingVertical: 10 },
     code: { borderRadius: radius.md, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.raised, padding: 12 },
     md: { color: colors.body, fontFamily: mono, fontSize: 12, lineHeight: 18 },
+    risky: { gap: 10, borderRadius: radius.md, borderWidth: 1, borderColor: colors.warnLine, backgroundColor: colors.warnSoft, padding: 12 },
+    riskyHead: { flexDirection: "row", alignItems: "flex-start", gap: 8 },
+    finding: { gap: 4, paddingVertical: 10 },
+    findingSep: { borderTopWidth: 1, borderTopColor: colors.line },
     textarea: { minHeight: 220, paddingTop: 12, paddingBottom: 12, fontFamily: mono, fontSize: 13 },
   }),
 );

@@ -69,6 +69,7 @@ import type {
   SetWorkspaceInput,
   Skill,
   SkillDetail,
+  SkillRisks,
   Task,
   Thread,
   ThreadFiles,
@@ -77,6 +78,7 @@ import type {
   UpdateAdminSettingsInput,
   UpdateConnectorInput,
   UpdateSkillInput,
+  UpdateSkillFromSourceInput,
   UpdateProjectSettingsInput,
   CreateRoutineInputRaw,
   Notification,
@@ -128,6 +130,13 @@ export class ApiError extends Error {
       typeof body === "object" && body && "message" in body ? String(body.message) : `Request failed (${status})`,
     );
   }
+}
+
+/** The findings of a skill that was not added (or updated) because of risky commands, if that is why the call failed. */
+export function skillRisks(err: unknown): SkillRisks | null {
+  if (!(err instanceof ApiError) || err.status !== 409) return null;
+  const body = err.body as Partial<SkillRisks> | null;
+  return body?.error === "confirm_risky" && Array.isArray(body.findings) && typeof body.confirm === "string" ? (body as SkillRisks) : null;
 }
 
 export class ApiClient {
@@ -521,7 +530,9 @@ export class ApiClient {
 
   /**
    * Adds a skill. A GitHub source with several skills fails with 409 and a SkillChoices body
-   * (`error: "choose_skill"`): add again with `skill` set to one of them.
+   * (`error: "choose_skill"`): add again with `skill` set to one of them. Files with risky
+   * commands fail with 409 and a SkillRisks body (`error: "confirm_risky"`, see skillRisks): show
+   * the findings, and add again with `confirm` set to its `confirm` if the person agrees.
    */
   async createSkill(input: CreateSkillInput, projectId?: string) {
     return (await this.request<{ skill: Skill }>(this.skillsPath(projectId), { method: "POST", body: input })).skill;
@@ -533,11 +544,14 @@ export class ApiClient {
     ).skill;
   }
 
-  /** Takes a GitHub skill again from its branch as it is now. `changed` is false when nothing moved. */
-  updateSkillFromSource(id: string, projectId?: string) {
+  /**
+   * Takes a GitHub skill again from its branch as it is now. `changed` is false when nothing moved.
+   * New files with risky commands fail as in createSkill, until sent again with `confirm`.
+   */
+  updateSkillFromSource(id: string, projectId?: string, input: UpdateSkillFromSourceInput = {}) {
     return this.request<{ skill: Skill; changed: boolean }>(`${this.skillsPath(projectId)}/${encodeURIComponent(id)}/update`, {
       method: "POST",
-      body: {},
+      body: input,
     });
   }
 
