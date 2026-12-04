@@ -33,7 +33,7 @@ On the right of the header are the project's folder (when [your computer](/compu
 The gear icon opens the project's settings:
 
 - **General**: the project's name, where tasks run, and deleting the project
-- **Model and key**: which model and key the project uses
+- **Models**: how the coordinator works, the default model and effort of each CLI on the computer, and the provider, key and CLI used on the server and in the cloud
 - **Folders**: the folders on your computer the project may use
 - **GitHub**, **Connectors** and **Skills**: what the project's agents can reach
 - **Members**: who is in the project

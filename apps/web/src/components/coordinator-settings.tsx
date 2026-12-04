@@ -48,12 +48,15 @@ export function CoordinatorSection({
   value,
   onChange,
   disabled,
+  serverModel,
 }: {
   projectId: string;
   saved: CoordinatorSettings;
   value: CoordinatorDraft;
   onChange: (next: CoordinatorDraft) => void;
   disabled: boolean;
+  /** The provider and model it uses on the server ("Fireworks · …"), set under Server and cloud. */
+  serverModel: string;
 }) {
   const t = useT();
   const { user } = useRouteContext({ from: "/_app" });
@@ -95,12 +98,22 @@ export function CoordinatorSection({
 
   return (
     <Section title={t("coordinator.title")} description={t("coordinator.description")}>
-      <Field label={t("coordinator.mode")}>
-        <Select value={value.mode} disabled={disabled} onChange={(e) => onMode(e.target.value)}>
-          <option value="model">{t("coordinator.modeModel")}</option>
-          <option value="cli">{t("coordinator.modeCli")}</option>
-        </Select>
-      </Field>
+      <div role="radiogroup" aria-label={t("coordinator.mode")} className="grid gap-2 sm:grid-cols-2">
+        <ModeChoice
+          checked={value.mode === "model"}
+          disabled={disabled}
+          onChange={() => onMode("model")}
+          title={t("coordinator.modeModel")}
+          detail={serverModel}
+        />
+        <ModeChoice
+          checked={value.mode === "cli"}
+          disabled={disabled}
+          onChange={() => onMode("cli")}
+          title={t("coordinator.modeCli")}
+          detail={cli && runner ? `${cliName(cli.id)} · ${runner.name}` : t("coordinator.modeCliHint")}
+        />
+      </div>
       {draft && (
         <>
           {(mine.length > 0 || elsewhere) && (
@@ -188,5 +201,34 @@ export function CoordinatorSection({
         </>
       )}
     </Section>
+  );
+}
+
+/** One of the two places the coordinator can work, with what it runs there underneath. */
+function ModeChoice({
+  checked,
+  disabled,
+  onChange,
+  title,
+  detail,
+}: {
+  checked: boolean;
+  disabled: boolean;
+  onChange: () => void;
+  title: string;
+  detail: string;
+}) {
+  return (
+    <label
+      className={`flex min-w-0 gap-2.5 rounded-xl border px-3 py-2.5 ${checked ? "border-accent bg-accent-soft" : "border-edge"} ${
+        disabled ? "opacity-70" : checked ? "cursor-pointer" : "cursor-pointer hover:bg-hover"
+      }`}
+    >
+      <input type="radio" checked={checked} disabled={disabled} onChange={onChange} className="mt-1 accent-[var(--color-accent)]" />
+      <span className="min-w-0">
+        <span className="block text-[13px] font-medium text-fg">{title}</span>
+        <span className="block truncate text-xs text-subtle">{detail}</span>
+      </span>
+    </label>
   );
 }

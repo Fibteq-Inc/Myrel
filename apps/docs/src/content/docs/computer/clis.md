@@ -59,8 +59,8 @@ npx myrel-runner claude rename default "Personal"
 Then:
 
 - **How this thread works** lists **Claude Code · Personal** and **Claude Code · Work** under **CLI**, each with how much of its 5-hour limit is used.
-- **Project settings › Models on the computer** sets which account the project's threads use by default.
-- **Project settings › Model › Coordinator** sets which account the coordinator uses, when it works with Claude Code on that computer.
+- **Project settings › Models › Threads on the computer** sets which account the project's threads use by default.
+- **Project settings › Models › Coordinator** sets which account the coordinator uses, when it works with Claude Code on that computer.
 - **Devices** shows each account's limits on its own.
 
 A thread that switches accounts starts a new Claude Code session, with the thread's history. A new account has none of your `~/.claude` settings or plugins. If an account is removed from the computer, the thread's next turn runs with Claude Code's own login and says so. Use accounts that are all yours: Claude's terms don't allow sharing a login with someone else. Needs runner 0.34.0 or newer.
@@ -74,18 +74,18 @@ A thread that switches accounts starts a new Claude Code session, with the threa
 3. Run `opencode models` and check that it lists `zai-coding-plan/…` models.
 4. Restart the runner so Myrel reads the list again (it also does so every 6 hours).
 
-Then pick **OpenCode** and a model that starts with `zai-coding-plan/` in **How this thread works**, or as the project's default in **Project settings › Models on the computer**. Models that start with `zai/` use Z.ai's pay-as-you-go API instead.
+Then pick **OpenCode** and a model that starts with `zai-coding-plan/` in **How this thread works**, or as the project's default in **Project settings › Models › Threads on the computer**. Models that start with `zai/` use Z.ai's pay-as-you-go API instead.
 
 - Sign in with that command rather than setting `ZHIPU_API_KEY` in the runner's environment: commands a thread runs can read that variable.
-- As for every OpenCode thread, shell commands need **Automatic** or **Full access**. With **Automatic**, judging a command is one more call to your plan's model, except for commands that only look at the project's folders and repeats of one it allowed in the same turn. Pick a faster model for it in **Settings** for all your projects, or per project in **Project settings › Models on the computer** (runner 0.42.0 or newer).
+- As for every OpenCode thread, shell commands need **Automatic** or **Full access**. With **Automatic**, judging a command is one more call to your plan's model, except for commands that only look at the project's folders and repeats of one it allowed in the same turn. Pick a faster model for it in **Settings** for all your projects, or per project in **Project settings › Models › Threads on the computer** under **Advanced** (runner 0.42.0 or newer).
 - Myrel shows no plan limits for it; see your usage on Z.ai.
 - Z.ai's terms allow the plan only in [the tools it supports](https://docs.z.ai/devpack/tool/others), for one person. Don't share your key with others.
 
 ## The coordinator on your CLI
 
-The coordinator, which routes every message in the project chat, normally works with the server's model. You can have it work with Claude Code on your own computer instead, in **Project settings › Model › Coordinator**:
+The coordinator, which routes every message in the project chat, normally works with the server's model. You can have it work with Claude Code on your own computer instead, in **Project settings › Models › Coordinator**:
 
-- **Works with**: **A CLI on my computer**. Then pick the **Computer** (one of yours that has the project's folder), the **CLI**, and its **Model** and **Effort** from the CLI's own list. These show only while a CLI is picked.
+- Choose **On my computer** instead of **On the server**. Then pick the **Computer** (one of yours that has the project's folder), the **CLI**, and its **Model** and **Effort** from the CLI's own list. These show only while a CLI is picked.
 - **Account**: when the computer has [more than one Claude Code account](#more-than-one-claude-code-account), which one pays for the coordinator's turns. Without a pick it uses Claude Code's own login, and an account later removed from the computer falls back to it too.
 - Each coordinator turn then runs on that computer with your subscription, and any member's message starts one. Myrel shows no cost for them.
 - The CLI gets none of its own tools: no commands, files or web, whatever the computer's access level. It works in an empty folder of its own, with only Myrel's coordinator tools, and starts a fresh session each turn.
