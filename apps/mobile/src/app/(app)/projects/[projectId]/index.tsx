@@ -161,7 +161,7 @@ function ChatTab({ owner }: { owner: boolean }) {
           <>
             {asked && <StarterList projectId={projectId} owner={owner} asked folded />}
             {asked && ready && <ComputerTip threads={Object.values(state.threads)} />}
-            {state.goal && <GoalBanner goal={state.goal} onStop={() => emit({ type: "goal.stop" })} />}
+            {state.goal && <GoalBanner goal={state.goal} onStop={() => emit({ type: "goal.stop" })} onBudget={(budget) => emit({ type: "goal.budget", budget })} />}
           </>
         ) : undefined
       }

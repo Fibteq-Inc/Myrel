@@ -39,6 +39,7 @@ import { freshGithubGrant } from "../github/grant";
 import { canUseInstallation, listProjectRepos, userCanReachRepo } from "../github/store";
 import { type AppEnv, requireUser } from "../middleware";
 import { canCreateProject } from "../extensions";
+import { parseBudget, storeBudget } from "../projects/budgets";
 import { deleteProject } from "../projects/delete";
 import { blockedIds } from "../moderation";
 import { emailEnabled } from "../notifications/channels";
@@ -150,7 +151,8 @@ export const projectRoutes = new Hono<AppEnv>()
 
     const db = createDb(c.env.DB);
     const current = await readSettings(c.env, id);
-    const { name, icon, color, model, taskTarget, cloudCli, cliModels, visualCheck, codeReview, checkModels, worktrees, folderQueue, coordinator } = input.data;
+    const { name, icon, color, model, taskTarget, cloudCli, cliModels, visualCheck, codeReview, checkModels, worktrees, folderQueue, coordinator, threadBudget, goalBudget } =
+      input.data;
     // The coordinator works with a CLI only on a computer of the person turning it on, one with this
     // project's folder and that CLI: their own subscription, and every member's message starts it there.
     let storedCoordinator: string | null | undefined;
@@ -201,6 +203,8 @@ export const projectRoutes = new Hono<AppEnv>()
         ...(worktrees !== undefined && { worktrees }),
         ...(folderQueue !== undefined && { folderQueue }),
         ...(storedCoordinator !== undefined && { coordinator: storedCoordinator }),
+        ...(threadBudget !== undefined && { threadBudget: storeBudget(threadBudget) }),
+        ...(goalBudget !== undefined && { goalBudget: storeBudget(goalBudget) }),
         llmProvider: provider,
         llmKeyId: keyId,
       })
@@ -890,6 +894,8 @@ async function readSettings(env: Env, projectId: string): Promise<ProjectSetting
       worktrees: projects.worktrees,
       folderQueue: projects.folderQueue,
       coordinator: projects.coordinator,
+      threadBudget: projects.threadBudget,
+      goalBudget: projects.goalBudget,
     })
     .from(projects)
     .where(eq(projects.id, projectId));
@@ -903,6 +909,8 @@ async function readSettings(env: Env, projectId: string): Promise<ProjectSetting
     cloudCli: CloudCli.catch("opencode").parse(row!.cloudCli ?? "opencode"),
     cliModels: parseCliModels(row!.cliModels),
     checkModels: parseCheckModels(row!.checkModels),
+    threadBudget: parseBudget(row!.threadBudget),
+    goalBudget: parseBudget(row!.goalBudget),
   };
 }
 

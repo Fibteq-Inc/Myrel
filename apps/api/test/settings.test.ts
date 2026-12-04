@@ -142,6 +142,8 @@ describe("project settings", () => {
       worktrees: true,
       folderQueue: true,
       coordinator: { mode: "model" },
+      threadBudget: null,
+      goalBudget: null,
     });
     const claude = await json<{ settings: ProjectSettings }>(patch(alice.token, { cloudCli: "claude" }));
     expect(claude.settings.cloudCli).toBe("claude");

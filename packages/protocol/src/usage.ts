@@ -44,6 +44,12 @@ export type UsageSummary = {
   sandbox: { runs: number; seconds: number };
   /** By the CLI that did the work and where; absent from older servers, like dailyByCli. */
   byCli?: (UsageTotals & { harness: string; runtime: "local" | "cloud" })[];
+  /**
+   * The cost of a merged pull request: pull requests merged in the range (in the projects and for the
+   * scope asked; not narrowed by CLI or runtime), and what the threads that opened them used in all,
+   * every turn of theirs counted. Absent from older servers.
+   */
+  merged?: { pulls: number; tokens: number; costMicros: number };
   /** Days with work only, per CLI (both runtimes together). */
   dailyByCli?: { date: string; harness: string; tokens: number; turns: number; durationMs: number }[];
 };

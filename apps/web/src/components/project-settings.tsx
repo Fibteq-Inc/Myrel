@@ -6,6 +6,8 @@ import {
   type CliModelDefault,
   type CliModelDefaults,
   type CloudCli,
+  DEFAULT_GOAL_BUDGET,
+  DEFAULT_THREAD_BUDGET,
   effortsFor,
   type InviteRole,
   type ProjectColor,
@@ -16,6 +18,7 @@ import {
   type RunnerCli,
   type TaskTarget,
   type UpdateProjectSettingsInput,
+  type UsageBudget,
 } from "@myrel/protocol";
 import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useRouteContext } from "@tanstack/react-router";
@@ -32,6 +35,7 @@ import { ProjectLookPicker } from "./project-badge";
 import { ConfirmDialog } from "./ui/confirm-dialog";
 import { Switch } from "./ui/controls";
 import { EvaluatorPicker } from "./evaluator-picker";
+import { BudgetInputs } from "./budget-inputs";
 import { type CoordinatorDraft, CoordinatorSection, coordinatorChange, coordinatorDraft } from "./coordinator-settings";
 import { Badge, Field, List, Notice, Row, Section, Select } from "./settings";
 import {
@@ -292,6 +296,8 @@ function GeneralForm({ projectId, canManage }: { projectId: string; canManage: b
   const [visualCheck, setVisualCheck] = useState(settings.visualCheck);
   const [codeReview, setCodeReview] = useState(settings.codeReview);
   const [checkModels, setCheckModels] = useState<CheckModels>(settings.checkModels);
+  const [threadBudget, setThreadBudget] = useState<UsageBudget | null>(settings.threadBudget);
+  const [goalBudget, setGoalBudget] = useState<UsageBudget | null>(settings.goalBudget);
   // The CLIs of the project's computer, which only its owner's list has.
   const { data: workspace } = useQuery(workspaceQuery(projectId));
   const { data: runners } = useQuery({ ...runnersQuery, enabled: !!workspace });
@@ -304,12 +310,14 @@ function GeneralForm({ projectId, canManage }: { projectId: string; canManage: b
     setVisualCheck(settings.visualCheck);
     setCodeReview(settings.codeReview);
     setCheckModels(settings.checkModels);
+    setThreadBudget(settings.threadBudget);
+    setGoalBudget(settings.goalBudget);
   }, [settings]);
   const save = useSaveSettings(projectId);
 
   function onSubmit(e: FormEvent) {
     e.preventDefault();
-    if (name.trim()) save.mutate({ name: name.trim(), icon, color, taskTarget, visualCheck, codeReview, checkModels });
+    if (name.trim()) save.mutate({ name: name.trim(), icon, color, taskTarget, visualCheck, codeReview, checkModels, threadBudget, goalBudget });
   }
 
   return (
@@ -365,8 +373,51 @@ function GeneralForm({ projectId, canManage }: { projectId: string; canManage: b
         )}
       </Section>
 
+      <Section title={t("budget.title")} description={t("budget.description")}>
+        <BudgetSwitch
+          label={t("budget.thread")}
+          hint={t("budget.threadHint")}
+          value={threadBudget}
+          fallback={DEFAULT_THREAD_BUDGET}
+          onChange={setThreadBudget}
+          disabled={!canManage}
+        />
+        <BudgetSwitch
+          label={t("budget.goal")}
+          hint={t("budget.goalHint")}
+          value={goalBudget}
+          fallback={DEFAULT_GOAL_BUDGET}
+          onChange={setGoalBudget}
+          disabled={!canManage}
+        />
+      </Section>
+
       {canManage && <SaveBar save={save} disabled={!name.trim()} />}
     </form>
+  );
+}
+
+/** One budget of the project: a switch (off by default), and its two limits while it is on. */
+function BudgetSwitch(props: {
+  label: string;
+  hint: string;
+  value: UsageBudget | null;
+  fallback: UsageBudget;
+  onChange: (budget: UsageBudget | null) => void;
+  disabled: boolean;
+}) {
+  const on = props.value !== null;
+  return (
+    <div className="space-y-3">
+      <label className="flex items-center gap-3">
+        <span className="min-w-0 flex-1">
+          <span className="block text-[13px] font-medium">{props.label}</span>
+          <span className="mt-0.5 block text-xs text-subtle">{props.hint}</span>
+        </span>
+        <Switch checked={on} disabled={props.disabled} onChange={(e) => props.onChange(e.target.checked ? props.fallback : null)} />
+      </label>
+      {on && <BudgetInputs value={props.value} onChange={props.onChange} disabled={props.disabled} />}
+    </div>
   );
 }
 

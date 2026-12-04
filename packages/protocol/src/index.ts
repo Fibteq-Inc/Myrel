@@ -13,6 +13,7 @@ export * from "./ssh";
 export * from "./artifacts";
 export * from "./routines";
 export * from "./goal";
+export * from "./budget";
 export * from "./notifications";
 export * from "./cron";
 export * from "./billing";

@@ -55,7 +55,7 @@ export function ProjectChat({ me, className = "" }: { me: string; className?: st
       )}
       {state.goal && (
         <div className="mx-auto w-full max-w-[760px] px-4 pt-3 sm:px-6">
-          <GoalBanner goal={state.goal} onStop={() => emit({ type: "goal.stop" })} />
+          <GoalBanner goal={state.goal} onStop={() => emit({ type: "goal.stop" })} onBudget={(budget) => emit({ type: "goal.budget", budget })} />
         </div>
       )}
       <ScrollToEnd

@@ -103,7 +103,7 @@ export const usageRoutes = new Hono<AppEnv>().use(requireUser).get("/", async (c
   const db = c.env.DB;
 
   // One pass over the turns, as fine as any breakdown needs; the breakdowns are added up from it.
-  const [slices, threads, sandbox] = await db.batch<Record<string, unknown>>([
+  const [slices, threads, sandbox, merged] = await db.batch<Record<string, unknown>>([
     db
       .prepare(
         `${TURNS}
@@ -128,6 +128,21 @@ export const usageRoutes = new Hono<AppEnv>().use(requireUser).get("/", async (c
            AND project_id IN (SELECT project_id FROM project_members WHERE user_id = ?3)`,
       )
       .bind(...args.slice(0, 4)),
+    // Pull requests merged in the range (updated_at is when its state last changed), and every turn of the
+    // threads that opened them: what a merged pull request took. "Mine": threads whose turns worked for the caller.
+    db
+      .prepare(
+        `WITH pulls AS (
+           SELECT project_id, thread_id FROM pull_requests
+           WHERE state = 'merged' AND updated_at >= ?1 AND updated_at < ?2 AND (?4 IS NULL OR project_id = ?4)
+             AND project_id IN (SELECT project_id FROM project_members WHERE user_id = ?3)
+             AND (?5 = 0 OR thread_id IN (SELECT thread_id FROM turn_stats WHERE user_id = ?3 AND thread_id IS NOT NULL))
+         )
+         SELECT (SELECT COUNT(*) FROM pulls) AS pulls,
+           COALESCE(SUM(t.input_tokens + t.output_tokens), 0) AS tokens, COALESCE(SUM(t.cost_micros), 0) AS costMicros
+         FROM turn_stats t WHERE t.thread_id IN (SELECT DISTINCT thread_id FROM pulls)`,
+      )
+      .bind(from, to, userId, projectId, c.req.query("scope") === "mine" ? 1 : 0),
   ]);
 
   const rows = slices!.results.map((r) => ({ ...(r as unknown as Slice), ...totalsOf(r) }));
@@ -170,6 +185,11 @@ export const usageRoutes = new Hono<AppEnv>().use(requireUser).get("/", async (c
     })),
     topThreads,
     sandbox: { runs: Number(sandbox!.results[0]?.runs ?? 0), seconds: Number(sandbox!.results[0]?.seconds ?? 0) },
+    merged: {
+      pulls: Number(merged!.results[0]?.pulls ?? 0),
+      tokens: Number(merged!.results[0]?.tokens ?? 0),
+      costMicros: Number(merged!.results[0]?.costMicros ?? 0),
+    },
   } satisfies UsageSummary);
 });
 
