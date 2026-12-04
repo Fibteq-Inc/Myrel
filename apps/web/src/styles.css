@@ -426,15 +426,8 @@ html {
   }
 }
 
-/* Search inside a conversation (chat/find.tsx): every match, and the one gone to. */
-::highlight(myrel-find) {
-  background-color: color-mix(in srgb, var(--color-warn) 30%, transparent);
-  color: var(--color-fg);
-}
-::highlight(myrel-find-current) {
-  background-color: var(--color-warn);
-  color: var(--color-ground);
-}
+/* Search inside a conversation marks its matches with ::highlight rules that chat/find.tsx puts on the
+   page only while it marks something: here they would slow every restyle of the page. */
 
 /* A message just sent from home lights up for a moment, then fades (home-coordinator.tsx). */
 @keyframes sent-glow {

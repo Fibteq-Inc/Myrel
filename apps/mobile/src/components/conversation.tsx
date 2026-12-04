@@ -268,7 +268,7 @@ export function Conversation({
           />
           {find && !drawing && data.length > 0 && (
             <>
-              <FindRail find={findState} scrolling={scrolling.scrolling} me={me} names={names} />
+              <FindRail find={findState} scrolling={scrolling} me={me} names={names} />
               <FindButton find={findState} />
             </>
           )}
