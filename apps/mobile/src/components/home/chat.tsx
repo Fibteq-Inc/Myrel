@@ -4,10 +4,13 @@ import {
   followingHomeTracks,
   HOME_TRACK_POLL,
   homeActivity,
+  homeAnswerFor,
   homeAnswers,
   homePlace,
   type LiveThreadRow,
   matchProjects,
+  mergeHomePage,
+  prependHomePage,
   recentThreads,
   typedTag,
   withoutTag,
@@ -47,7 +50,7 @@ import {
   Sunrise,
   X,
 } from "lucide-react-native";
-import { type ComponentRef, type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
+import { type ComponentRef, memo, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   FlatList,
@@ -123,32 +126,53 @@ export function HomeChat({ projects }: { projects: Project[] }) {
       return data && followingHomeTracks(data.messages) ? HOME_TRACK_POLL : IDLE_POLL;
     },
   });
-  const [earlier, setEarlier] = useState<HomeMessage[]>([]);
-  const [before, setBefore] = useState<number | null>(null);
-  const [hasEarlier, setHasEarlier] = useState<boolean | null>(null);
-  const setChat = (next: HomeChatData) =>
-    queryClient.setQueryData<HomeChatData & { before: number | null }>(homeChatKey(server), (old) => ({ ...next, before: old?.before ?? null }));
+  const setChat = useCallback(
+    (next: HomeChatData) =>
+      queryClient.setQueryData<HomeChatData & { before: number | null }>(homeChatKey(server), (old) => ({ ...next, before: old?.before ?? null })),
+    [queryClient, server],
+  );
+  // Polls bring only the newest page; what was loaded above it and what slid out of it stay held here.
+  const held = useRef<HomeMessage[]>([]);
+  const [older, setOlder] = useState<{ before: number | null; hasEarlier: boolean } | null>(null);
+  const [heldVersion, setHeldVersion] = useState(0);
+  const messages = useMemo(() => (held.current = mergeHomePage(held.current, chat.data?.messages ?? [])), [chat.data?.messages, heldVersion]);
   const loadEarlier = useMutation({
-    mutationFn: () => api.homeChat(before ?? chat.data?.before ?? undefined),
+    mutationFn: () => api.homeChat((older ? older.before : chat.data?.before) ?? undefined),
     onSuccess: (page) => {
-      setEarlier((e) => [...page.messages, ...e]);
-      setBefore(page.before);
-      setHasEarlier(page.hasEarlier);
+      held.current = prependHomePage(held.current, page.messages);
+      setOlder({ before: page.before, hasEarlier: page.hasEarlier });
+      setHeldVersion((v) => v + 1);
     },
   });
-  const refreshProjects = () =>
-    Promise.all([
-      queryClient.invalidateQueries({ queryKey: ["projects", server] }),
-      queryClient.invalidateQueries({ queryKey: homeCardsKey(server) }),
-    ]);
+  const hasEarlier = older ? older.hasEarlier : !!chat.data?.hasEarlier;
+  const refreshProjects = useCallback(
+    () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["projects", server] }),
+        queryClient.invalidateQueries({ queryKey: homeCardsKey(server) }),
+      ]),
+    [queryClient, server],
+  );
   const action = useMutation({ mutationFn: (run: () => Promise<HomeChatData>) => run(), onSuccess: setChat });
-  const messages = [...earlier, ...(chat.data?.messages ?? [])];
   // An answer to a tagged or sent message shows on that message's status card, not again on its own.
-  const answers = homeAnswers(messages);
-  const folded = new Set([...answers.values()].map((m) => m.id));
+  const answers = useMemo(() => homeAnswers(messages), [messages]);
   // Inverted: the newest message first, at the bottom.
-  const data = messages.filter((m) => !folded.has(m.id)).reverse();
+  const data = useMemo(() => {
+    const folded = new Set([...answers.values()].map((m) => m.id));
+    return messages.filter((m) => !folded.has(m.id)).reverse();
+  }, [messages, answers]);
   const list = useRef<FlatList<HomeMessage>>(null);
+  // Stable, so a row redraws only when its message (or what it shows) changes.
+  const mutateAction = action.mutate;
+  const onSendForward = useCallback(
+    async (id: string, input: { projectId?: string; text?: string }) => {
+      setChat(await api.sendHomeForward(id, input));
+      await refreshProjects();
+    },
+    [api, setChat, refreshProjects],
+  );
+  const onDismissForward = useCallback((id: string) => mutateAction(() => api.dismissHomeForward(id)), [api, mutateAction]);
+  const onToCards = useCallback(() => list.current?.scrollToOffset({ offset: 0, animated: true }), []);
   const turn = chat.data?.turn;
   const cards = useHomeCards(projects);
   const [mention, setMention] = useState<Mention | null>(null);
@@ -199,7 +223,7 @@ export function HomeChat({ projects }: { projects: Project[] }) {
                 <HomeCards projects={projects} cards={cards} />
               </View>
             }
-            onEndReached={() => (hasEarlier ?? chat.data?.hasEarlier) && !loadEarlier.isPending && loadEarlier.mutate()}
+            onEndReached={() => hasEarlier && !loadEarlier.isPending && loadEarlier.mutate()}
             onEndReachedThreshold={0.5}
             ListFooterComponent={chat.isPending ? <Spinner size={20} color={colors.subtle} /> : undefined}
             ListEmptyComponent={chat.data ? <HomeIntro /> : undefined}
@@ -207,13 +231,10 @@ export function HomeChat({ projects }: { projects: Project[] }) {
               <HomeMessageView
                 message={item}
                 projects={projects}
-                answers={answers}
-                onToCards={() => list.current?.scrollToOffset({ offset: 0, animated: true })}
-                onSend={async (input) => {
-                  setChat(await api.sendHomeForward(item.id, input));
-                  await refreshProjects();
-                }}
-                onDismiss={() => action.mutate(() => api.dismissHomeForward(item.id))}
+                answer={homeAnswerFor(item, answers)}
+                onToCards={onToCards}
+                onSend={onSendForward}
+                onDismiss={onDismissForward}
               />
             )}
           />
@@ -573,20 +594,21 @@ function HomeComposer({
   );
 }
 
-function HomeMessageView({
+const HomeMessageView = memo(function HomeMessageView({
   message,
   projects,
-  answers,
+  answer,
   onToCards,
   onSend,
   onDismiss,
 }: {
   message: HomeMessage;
   projects: Project[];
-  answers: Map<string, HomeMessage>;
+  /** The answer to this message from the project it was sent to (homeAnswerFor). */
+  answer: HomeMessage | undefined;
   onToCards: () => void;
-  onSend: (input: { projectId?: string; text?: string }) => Promise<void>;
-  onDismiss: () => void;
+  onSend: (id: string, input: { projectId?: string; text?: string }) => Promise<void>;
+  onDismiss: (id: string) => void;
 }) {
   const t = useT();
   const colors = useColors();
@@ -610,7 +632,7 @@ function HomeMessageView({
           <TrackCard
             place={mention}
             track={mention.track}
-            answer={mention.messageId ? answers.get(mention.messageId) : undefined}
+            answer={answer}
             projects={projects}
             onToCards={onToCards}
           />
@@ -648,11 +670,11 @@ function HomeMessageView({
         {message.forward && (
           <ForwardCard
             forward={message.forward}
-            answer={message.forward.messageId ? answers.get(message.forward.messageId) : undefined}
+            answer={answer}
             projects={projects}
             onToCards={onToCards}
-            onSend={onSend}
-            onDismiss={onDismiss}
+            onSend={(input) => onSend(message.id, input)}
+            onDismiss={() => onDismiss(message.id)}
           />
         )}
         <View style={styles.row}>
@@ -662,7 +684,7 @@ function HomeMessageView({
       </View>
     </View>
   );
-}
+});
 
 type TrackPlace = Place & { projectName: string; threadTitle: string | null };
 

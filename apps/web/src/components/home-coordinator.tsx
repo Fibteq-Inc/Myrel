@@ -1,15 +1,16 @@
 import { useT } from "@myrel/i18n/react";
 import { type HomeCard, type HomeChat, MAX_ATTACHMENTS, type ProjectFile, type HomeForward, type HomeMessage, type HomeSummary, type HomeSummaryThread, type HomeTrack, type HomeTrackThread, MAX_FORWARD_TEXT, MAX_HOME_MESSAGE, type Project } from "@myrel/protocol";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { awaitingHomeAnswer, followingHomeTracks, HOME_TRACK_POLL, homeActivity, homeAnswers, homePlace, type LiveThreadRow, matchProjects, recentThreads, typedTag, withoutTag } from "@myrel/client";
+import { awaitingHomeAnswer, followingHomeTracks, HOME_TRACK_POLL, homeActivity, homeAnswerFor, homeAnswers, homePlace, mergeHomePage, prependHomePage, type LiveThreadRow, matchProjects, recentThreads, typedTag, withoutTag } from "@myrel/client";
 import { Link, useRouter } from "@tanstack/react-router";
 import { ArrowUp, ArrowUpRight, Check, Paperclip, ChevronUp, CircleAlert, CircleCheck, CircleDashed, CirclePause, CloudCog, LoaderCircle, MonitorOff, RotateCw, Send, Sunrise, X } from "lucide-react";
-import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type FormEvent, type KeyboardEvent, memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api, homeCardsQuery, homeChatQuery, notificationsQuery, projectsQuery } from "../lib/api";
 import { Button, cn, errorMessage, GhostButton, MyrelMark, useRelativeTime } from "../lib/ui";
 import { DecisionCard } from "./chat/decision-card";
+import { EarlierMessages, useHistoryWindow } from "./chat/history";
 import { MessageStatsLine } from "./chat/message-stats";
 import { AttachmentList, PendingAttachments } from "./files";
 import { LiveThreadList, liveThreadCount } from "./live-threads";
@@ -44,28 +45,35 @@ export function HomeCoordinator({ projects, header }: { projects: Project[]; hea
       return data && followingHomeTracks(data.messages) ? HOME_TRACK_POLL : IDLE_POLL;
     },
   });
-  const [earlier, setEarlier] = useState<HomeMessage[]>([]);
-  const [before, setBefore] = useState<number | null>(null);
-  const [hasEarlier, setHasEarlier] = useState<boolean | null>(null);
-  const setChat = (next: HomeChat) => queryClient.setQueryData(homeChatQuery.queryKey, (old) => ({ ...old, ...next, before: old?.before ?? null }));
-  const loadEarlier = useMutation({
-    mutationFn: () => api.homeChat(before ?? chat?.before ?? undefined),
-    onSuccess: (page) => {
-      setEarlier((e) => [...page.messages, ...e]);
-      setBefore(page.before);
-      setHasEarlier(page.hasEarlier);
-    },
-  });
+  const setChat = useCallback(
+    (next: HomeChat) => queryClient.setQueryData(homeChatQuery.queryKey, (old) => ({ ...old, ...next, before: old?.before ?? null })),
+    [queryClient],
+  );
+  // Polls bring only the newest page; what was loaded above it and what slid out of it stay held here.
+  const held = useRef<HomeMessage[]>([]);
+  const [older, setOlder] = useState<{ before: number | null; hasEarlier: boolean } | null>(null);
+  const [heldVersion, setHeldVersion] = useState(0);
+  const messages = useMemo(() => (held.current = mergeHomePage(held.current, chat?.messages ?? [])), [chat?.messages, heldVersion]);
+  const loadEarlier = useCallback(async () => {
+    const page = await api.homeChat((older ? older.before : chat?.before) ?? undefined);
+    held.current = prependHomePage(held.current, page.messages);
+    setOlder({ before: page.before, hasEarlier: page.hasEarlier });
+    setHeldVersion((v) => v + 1);
+  }, [older, chat?.before]);
   const [mention, setMention] = useState<Mention | null>(null);
   const pickThread = (row: LiveThreadRow) => {
     setMention({ project: row.project, thread: { id: row.thread.id, title: row.thread.title } });
     document.getElementById("home-composer")?.focus();
   };
   const turn = chat?.turn ?? { state: "idle" as const };
-  const messages = [...earlier, ...(chat?.messages ?? [])];
   // Answers to messages sent to projects show in those messages' status cards, not again on their own.
-  const answers = homeAnswers(messages);
-  const folded = new Set([...answers.values()].map((m) => m.id));
+  const answers = useMemo(() => homeAnswers(messages), [messages]);
+  const shown = useMemo(() => {
+    const folded = new Set([...answers.values()].map((m) => m.id));
+    return messages.filter((m) => !folded.has(m.id));
+  }, [messages, answers]);
+  // Only the newest page is drawn; scrolling up draws (and fetches) the ones above, as in a project chat.
+  const history = useHistoryWindow(shown, { hasEarlier: older ? older.hasEarlier : !!chat?.hasEarlier, load: loadEarlier }, 40);
   const busy = turn.state === "working";
 
   // The newest message stays in view as answers come in, unless the person scrolled up to read.
@@ -79,15 +87,28 @@ export function HomeCoordinator({ projects, header }: { projects: Project[]; hea
   }, [last, turn.state, cardCount]);
 
   // A forward or tagged message that was sent changes the project's activity; the cards list may change too.
-  const refreshProjects = () =>
-    Promise.all([
-      queryClient.invalidateQueries({ queryKey: projectsQuery.queryKey }),
-      queryClient.invalidateQueries({ queryKey: homeCardsQuery.queryKey }),
-    ]);
+  const refreshProjects = useCallback(
+    () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: projectsQuery.queryKey }),
+        queryClient.invalidateQueries({ queryKey: homeCardsQuery.queryKey }),
+      ]),
+    [queryClient],
+  );
   const action = useMutation({
     mutationFn: (run: () => Promise<HomeChat>) => run(),
     onSuccess: setChat,
   });
+  // Stable, so a message's view redraws only when that message (or what it shows) changes.
+  const mutateAction = action.mutate;
+  const onSendForward = useCallback(
+    async (id: string, input: { projectId?: string; text?: string }) => {
+      setChat(await api.sendHomeForward(id, input));
+      await refreshProjects();
+    },
+    [setChat, refreshProjects],
+  );
+  const onDismissForward = useCallback((id: string) => mutateAction(() => api.dismissHomeForward(id)), [mutateAction]);
 
   return (
     <div className="flex min-h-0 flex-1">
@@ -102,27 +123,18 @@ export function HomeCoordinator({ projects, header }: { projects: Project[]; hea
           className="min-h-0 flex-1 overflow-y-auto"
         >
           <div className="mx-auto flex w-full max-w-[820px] flex-col gap-5 px-4 py-6 sm:px-6" aria-live="polite">
-            {(hasEarlier ?? chat?.hasEarlier) && (
-              <GhostButton type="button" className="self-center text-xs" disabled={loadEarlier.isPending} onClick={() => loadEarlier.mutate()}>
-                {t("home.earlier")}
-              </GhostButton>
-            )}
+            <EarlierMessages hidden={history.hidden} more={history.more} loading={history.loading} onShow={history.showEarlier} />
             {chat && messages.length === 0 && <HomeIntro />}
-            {messages
-              .filter((m) => !folded.has(m.id))
-              .map((m) => (
-                <HomeMessageView
-                  key={m.id}
-                  message={m}
-                  answers={answers}
-                  projects={projects}
-                  onSend={async (input) => {
-                    setChat(await api.sendHomeForward(m.id, input));
-                    await refreshProjects();
-                  }}
-                  onDismiss={() => action.mutate(() => api.dismissHomeForward(m.id))}
-                />
-              ))}
+            {history.visible.map((m) => (
+              <HomeMessageView
+                key={m.id}
+                message={m}
+                answer={homeAnswerFor(m, answers)}
+                projects={projects}
+                onSend={onSendForward}
+                onDismiss={onDismissForward}
+              />
+            ))}
             <TurnLine
               chat={chat}
               onRetry={() => action.mutate(() => api.retryHome())}
@@ -603,19 +615,19 @@ function HomeComposer({
   );
 }
 
-function HomeMessageView({
+const HomeMessageView = memo(function HomeMessageView({
   message,
-  answers,
+  answer,
   projects,
   onSend,
   onDismiss,
 }: {
   message: HomeMessage;
-  /** Answers to messages sent to projects, by that message's id there (homeAnswers). */
-  answers: Map<string, HomeMessage>;
+  /** The answer to this message from the project it was sent to (homeAnswerFor). */
+  answer: HomeMessage | undefined;
   projects: Project[];
-  onSend: (input: { projectId?: string; text?: string }) => Promise<void>;
-  onDismiss: () => void;
+  onSend: (id: string, input: { projectId?: string; text?: string }) => Promise<void>;
+  onDismiss: (id: string) => void;
 }) {
   const t = useT();
   const relativeTime = useRelativeTime();
@@ -633,7 +645,7 @@ function HomeMessageView({
           {message.body}
         </div>
         {mention && <AttachmentList attachments={message.attachments} project={mention.projectId} />}
-        {mention && <TrackCard place={mention} track={mention.track} answer={mention.messageId ? answers.get(mention.messageId) : undefined} projects={projects} />}
+        {mention && <TrackCard place={mention} track={mention.track} answer={answer} projects={projects} />}
       </div>
     );
   }
@@ -674,10 +686,10 @@ function HomeMessageView({
         {message.forward && (
           <ForwardCard
             forward={message.forward}
-            answer={message.forward.messageId ? answers.get(message.forward.messageId) : undefined}
+            answer={answer}
             projects={projects}
-            onSend={onSend}
-            onDismiss={onDismiss}
+            onSend={(input) => onSend(message.id, input)}
+            onDismiss={() => onDismiss(message.id)}
           />
         )}
         <span className="flex items-center gap-2">
@@ -689,7 +701,7 @@ function HomeMessageView({
       </div>
     </div>
   );
-}
+});
 
 type Place = { projectId: string; projectName: string; threadId: string | null; threadTitle: string | null };
 

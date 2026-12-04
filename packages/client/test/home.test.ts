@@ -1,6 +1,6 @@
 import type { HomeMessage, Project } from "@myrel/protocol";
 import { describe, expect, it } from "vitest";
-import { awaitingHomeAnswer, caretAfterEdit, homeActivity, homePlace, matchProjects, typedTag, withoutTag } from "../src/home";
+import { awaitingHomeAnswer, caretAfterEdit, homeActivity, homePlace, matchProjects, mergeHomePage, prependHomePage, typedTag, withoutTag } from "../src/home";
 
 const project = (name: string, extra: Partial<Project> = {}): Project => ({ id: `prj_${name}`, name, role: "owner", createdAt: "2026-12-01T10:00:00.000Z", ...extra });
 const at = (min: number) => new Date(Date.parse("2026-12-04T12:00:00.000Z") + min * 60_000).toISOString();
@@ -69,5 +69,24 @@ describe("caretAfterEdit", () => {
     expect(caretAfterEdit("bak  dedim", "bak @M dedim")).toBe(6);
     expect(caretAfterEdit("aa", "aaa")).toBe(3);
     expect(caretAfterEdit("selam", "sel")).toBe(3);
+  });
+});
+
+describe("mergeHomePage", () => {
+  const m = (id: string, body = id) => msg(id, at(0), { body });
+  it("keeps messages that slid out of the newest page, and older pages loaded above", () => {
+    const held = prependHomePage([m("c"), m("d"), m("e")], [m("a"), m("b"), m("c")]);
+    expect(held.map((x) => x.id)).toEqual(["a", "b", "c", "d", "e"]);
+    // Two new messages pushed c and d out of the newest page; they stay.
+    const next = mergeHomePage(held, [m("e"), m("f"), m("g")]);
+    expect(next.map((x) => x.id)).toEqual(["a", "b", "c", "d", "e", "f", "g"]);
+  });
+  it("replaces changed messages and keeps the objects of unchanged ones", () => {
+    const held = [m("a"), m("b")];
+    const same = mergeHomePage(held, [m("a"), m("b")]);
+    expect(same).toBe(held);
+    const changed = mergeHomePage(held, [m("a"), m("b", "edited")]);
+    expect(changed[0]).toBe(held[0]);
+    expect(changed[1]!.body).toBe("edited");
   });
 });

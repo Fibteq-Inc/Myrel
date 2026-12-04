@@ -112,7 +112,6 @@ export const en = {
   "home.intro": "Ask about any of your projects: what waits for you, what finished, how a thread is doing. It can also suggest work to send to a project; nothing goes until you tap Send.",
   "home.placeholder": "Ask about your projects, or @ a project…",
   "home.send": "Send",
-  "home.earlier": "Earlier messages",
   "home.working": "Looking at your projects…",
   "home.waiting": "Your question waits for {computer} to come online.",
   "home.waitingHint": "The home coordinator works with your CLI there. Settings › Home coordinator changes that.",
