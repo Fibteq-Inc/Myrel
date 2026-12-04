@@ -149,6 +149,16 @@ function Dashboard({ data }: { data: UsageSummary }) {
           </>
         )}
         <Stat label={t("usage.cost")} value={cost(totals.costMicros)} hint={totals.unpricedCalls > 0 ? t("usage.unpriced", { count: totals.unpricedCalls }) : t("usage.costCloudOnly")} />
+        {data.merged && data.merged.pulls > 0 && (
+          <Stat
+            label={t("usage.perMerged")}
+            value={
+              t("stats.tokens", { tokens: tokens(Math.round(data.merged.tokens / data.merged.pulls)) }) +
+              (data.merged.costMicros > 0 ? ` · ${cost(Math.round(data.merged.costMicros / data.merged.pulls))}` : "")
+            }
+            hint={t("usage.perMergedHint", { count: data.merged.pulls })}
+          />
+        )}
       </View>
 
       {data.dailyByCli && (

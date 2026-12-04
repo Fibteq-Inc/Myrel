@@ -154,6 +154,10 @@ export const projects = sqliteTable("projects", {
    * server's model, as always.
    */
   coordinator: text("coordinator"),
+  /** What each thread may use before it stops and asks, JSON UsageBudget in @myrel/protocol; null = off (the default). */
+  threadBudget: text("thread_budget"),
+  /** What a standing goal may use in all unless its setter named another, JSON UsageBudget; null = off (the default). */
+  goalBudget: text("goal_budget"),
   /** Agents working right now (coordinator + threads), kept by ProjectAgent for the project list. */
   activeCount: integer("active_count").notNull().default(0),
   /** Open threads waiting on a person (a decision, approval or blocker), kept by ProjectAgent. */

@@ -1,6 +1,6 @@
 import type { MessageKey } from "@myrel/i18n";
 import { useT } from "@myrel/i18n/react";
-import { type CheckModels, ProjectColor, ProjectIcon, TaskTarget, type UpdateProjectSettingsInput } from "@myrel/protocol";
+import { type CheckModels, DEFAULT_GOAL_BUDGET, DEFAULT_THREAD_BUDGET, ProjectColor, ProjectIcon, TaskTarget, type UpdateProjectSettingsInput } from "@myrel/protocol";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type Href, useRouter } from "expo-router";
 import { Check } from "lucide-react-native";
@@ -11,6 +11,7 @@ import { makeStyles, projectColors, radius, useColors, useTheme } from "../../th
 import { PROJECT_ICONS, ProjectBadge } from "../project-badge";
 import { Option, Sheet } from "../cli-picker";
 import { EvaluatorList } from "../evaluator-picker";
+import { BudgetSetting } from "../budget-inputs";
 import { runnersQueryKey, workspaceQueryKey } from "../../lib/queries";
 import { Notice, Section, ValueRow } from "../settings-section";
 import { Button, errorMessage, Input } from "../ui";
@@ -99,6 +100,27 @@ export function GeneralSettings({ projectId, canManage }: { projectId: string; c
         {(s.visualCheck || s.codeReview) && (
           <ProjectEvaluator projectId={projectId} value={s.checkModels} canManage={canManage} onChange={(checkModels) => save.mutate({ checkModels })} />
         )}
+      </Section>
+
+      <Section title={t("budget.title")} hint={t("budget.description")}>
+        <BudgetSetting
+          title={t("budget.thread")}
+          hint={t("budget.threadHint")}
+          value={s.threadBudget}
+          fallback={DEFAULT_THREAD_BUDGET}
+          disabled={!canManage || save.isPending}
+          pending={save.isPending && save.variables?.threadBudget !== undefined}
+          onSave={(threadBudget) => save.mutate({ threadBudget })}
+        />
+        <BudgetSetting
+          title={t("budget.goal")}
+          hint={t("budget.goalHint")}
+          value={s.goalBudget}
+          fallback={DEFAULT_GOAL_BUDGET}
+          disabled={!canManage || save.isPending}
+          pending={save.isPending && save.variables?.goalBudget !== undefined}
+          onSave={(goalBudget) => save.mutate({ goalBudget })}
+        />
       </Section>
 
       <Sheet open={open === "target"} onClose={() => setOpen(null)} title={t("projectSettings.runTasks")} hint={t("projectSettings.tasksDescription")}>

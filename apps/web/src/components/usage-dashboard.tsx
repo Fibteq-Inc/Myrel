@@ -4,7 +4,7 @@ import { useI18n, useT } from "@myrel/i18n/react";
 import { COORDINATOR_HARNESS, UNKNOWN_HARNESS, type UsageSummary, type UsageTotals, usageSpeed } from "@myrel/protocol";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Clock, Coins, Gauge, Info, MessagesSquare, Network, Repeat2 } from "lucide-react";
+import { Clock, Coins, Gauge, GitMerge, Info, MessagesSquare, Network, Repeat2 } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { api } from "../lib/api";
 import { formatCost, useFormat } from "../lib/format";
@@ -81,6 +81,20 @@ export function UsageDashboard({ data, filter, inProject = false }: { data: Usag
               : t("usage.costCloudOnly")}
         </Stat>
       </section>
+
+      {data.merged && data.merged.pulls > 0 && (
+        <section aria-label={t("usage.perMerged")} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 rounded-lg border border-line bg-panel px-3 py-2.5">
+          <span className="flex items-center gap-1.5 text-[13px] text-muted">
+            <GitMerge size={15} className="flex-none text-subtle" aria-hidden="true" />
+            {t("usage.perMerged")}
+          </span>
+          <span className="text-[15px] font-semibold tabular-nums text-fg">
+            {t("stats.tokens", { tokens: fmt.tokens(Math.round(data.merged.tokens / data.merged.pulls)) })}
+            {data.merged.costMicros > 0 && ` · ${fmt.cost(Math.round(data.merged.costMicros / data.merged.pulls))}`}
+          </span>
+          <span className="text-xs text-subtle">{t("usage.perMergedHint", { count: data.merged.pulls })}</span>
+        </section>
+      )}
 
       {totals.unpricedCalls > 0 && (
         <p className="flex items-start gap-2 rounded-lg border border-line bg-panel px-3 py-2.5 text-[13px] text-muted">

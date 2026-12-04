@@ -1,5 +1,16 @@
 import { useI18n } from "@myrel/i18n/react";
-import { type Message, threadWork, timeSplit, usageSpeed, type WorkStats } from "@myrel/protocol";
+import {
+  BUDGET_WARN,
+  budgetShare,
+  type Message,
+  type Thread,
+  threadBudget,
+  threadWork,
+  timeSplit,
+  type UsageBudget,
+  usageSpeed,
+  type WorkStats,
+} from "@myrel/protocol";
 import { ChartColumn } from "lucide-react-native";
 import { useMemo, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
@@ -9,6 +20,8 @@ import { CliMark } from "../ui";
 import { Sheet } from "../cli-picker";
 import { harnessName } from "../message-stats";
 import { useThreadStatsMessages } from "./usage";
+import { BudgetEditor } from "../budget-inputs";
+import { useProjectSettings } from "../project-settings/general";
 
 type Props = {
   projectId: string;
@@ -19,16 +32,23 @@ type Props = {
   complete: boolean;
   /** Changes when the thread's usage does. */
   version: string;
+  /** The thread itself, for its budget. */
+  thread: Thread;
+  /** Its pull requests that were merged. */
+  merged: number;
+  /** Sets the thread's own budget; null: the project's again. */
+  onBudget: (budget: UsageBudget | null) => void;
   onDetails: () => void;
 };
 
 /** Thread: a chip opening its statistics in short, as on the web. The Usage tab has the rest. */
 export function ThreadStatsPicker(props: Props) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const colors = useColors();
   const styles = useStyles();
   const [open, setOpen] = useState(false);
   const close = () => setOpen(false);
+  const budget = useThreadBudget(props.projectId, props.thread);
   return (
     <>
       <Pressable
@@ -38,7 +58,9 @@ export function ThreadStatsPicker(props: Props) {
         onPress={() => setOpen(true)}
         style={({ pressed }) => [styles.chip, pressed && { backgroundColor: colors.hover }]}
       >
-        <ChartColumn size={15} color={colors.muted} />
+        <ChartColumn size={15} color={budget.warn ? colors.warn : colors.muted} />
+        {/* Past 80% of its budget the chip says how much is used. */}
+        {budget.warn && <Text style={[styles.value, { color: colors.warn, fontSize: 12 }]}>{formatPercent(budget.share!, locale)}</Text>}
       </Pressable>
       <Sheet open={open} onClose={close} title={t("threadStats.title")}>
         {/* Added up only while it is open. */}
@@ -69,7 +91,14 @@ function ThreadStats(props: Props) {
   const styles = useStyles();
   const all = useThreadStatsMessages(props);
   const { total, last, groups } = useMemo(() => threadWork(all ?? props.messages), [all, props.messages]);
-  if (!last) return <Text style={styles.hint}>{t("threadStats.empty")}</Text>;
+  if (!last) {
+    return (
+      <View style={{ gap: 14 }}>
+        <Text style={styles.hint}>{t("threadStats.empty")}</Text>
+        <BudgetBlock {...props} />
+      </View>
+    );
+  }
   const split = timeSplit(total);
   const parts = split ? SPLIT.map((p) => ({ ...p, ms: split[p.key] })).filter((p) => p.ms > 0) : [];
   const local = groups.some((g) => g.runtime === "local" && g.harness);
@@ -133,10 +162,96 @@ function ThreadStats(props: Props) {
         })}
       </View>
       {local && <Text style={styles.hint}>{t("threadStats.localCost")}</Text>}
+      <BudgetBlock {...props} />
       <Pressable accessibilityRole="button" onPress={props.onDetails} hitSlop={8}>
         <Text style={styles.link}>{t("threadStats.details")}</Text>
       </Pressable>
     </ScrollView>
+  );
+}
+
+/** The budget the thread works within (its own, else the project's), what it used of it, and whether that is past BUDGET_WARN. */
+function useThreadBudget(projectId: string, thread: Thread) {
+  const { settings } = useProjectSettings(projectId);
+  const budget = threadBudget(settings.data?.threadBudget, thread.budget);
+  const usage = thread.summary?.usage;
+  const spend = { tokens: usage?.tokens ?? 0, costMicros: usage?.costMicros ?? 0 };
+  const share = budgetShare(budget, spend);
+  return { budget, spend, share, own: !!budget && !!thread.budget, warn: share !== null && share >= BUDGET_WARN };
+}
+
+/** The sheet's budget part: the bar, the figures, changing it, and the cost per merged pull request. */
+function BudgetBlock({ projectId, thread, merged, onBudget }: Props) {
+  const { t, locale } = useI18n();
+  const colors = useColors();
+  const styles = useStyles();
+  const { budget, spend, share, own } = useThreadBudget(projectId, thread);
+  const [editing, setEditing] = useState(false);
+  const usage = thread.summary?.usage;
+  const perMerged = merged > 0 && usage ? usage : null;
+  if (!budget && !perMerged) return null;
+  const tone = share !== null && share >= 1 ? colors.bad : share !== null && share >= BUDGET_WARN ? colors.warn : colors.accent;
+  return (
+    <>
+      {budget && (
+        <View style={styles.block}>
+          <Text style={styles.section}>
+            {t("budget.section")} · {t(own ? "budget.own" : "budget.project")}
+          </Text>
+          <View style={[styles.bar, { backgroundColor: colors.sunken }]}>
+            <View style={{ width: `${Math.min(100, (share ?? 0) * 100)}%`, backgroundColor: tone }} />
+          </View>
+          {budget.tokens !== null && (
+            <View style={styles.row}>
+              <Text style={styles.label}>{t("budget.tokensLabel")}</Text>
+              <Text style={styles.value}>{t("budget.tokensUsed", { used: formatTokens(spend.tokens, locale), limit: formatTokens(budget.tokens, locale) })}</Text>
+            </View>
+          )}
+          {budget.costMicros !== null && (
+            <View style={styles.row}>
+              <Text style={styles.label}>{t("stats.cost")}</Text>
+              <Text style={styles.value}>{t("budget.costUsed", { used: formatCost(spend.costMicros, locale), limit: formatCost(budget.costMicros, locale) })}</Text>
+            </View>
+          )}
+          {share !== null && share >= BUDGET_WARN && (
+            <Text style={[styles.hint, { color: share >= 1 ? colors.bad : colors.warn }]}>
+              {share >= 1 ? t("budget.full") : t("budget.warn", { percent: formatPercent(share, locale) })}
+            </Text>
+          )}
+          {editing ? (
+            <BudgetEditor
+              value={budget}
+              onSave={(next) => {
+                onBudget(next);
+                setEditing(false);
+              }}
+              onCancel={() => setEditing(false)}
+            />
+          ) : (
+            <View style={[styles.row, { gap: 16 }]}>
+              <Pressable accessibilityRole="button" onPress={() => setEditing(true)} hitSlop={8}>
+                <Text style={styles.link}>{t("budget.edit")}</Text>
+              </Pressable>
+              {own && (
+                <Pressable accessibilityRole="button" onPress={() => onBudget(null)} hitSlop={8}>
+                  <Text style={styles.link}>{t("budget.reset")}</Text>
+                </Pressable>
+              )}
+            </View>
+          )}
+        </View>
+      )}
+      {perMerged && (
+        <View style={styles.block}>
+          <Text style={styles.section}>{t("budget.perMerged")}</Text>
+          <Text style={styles.figureValue}>
+            {t("stats.tokens", { tokens: formatTokens(Math.round(perMerged.tokens / merged), locale) })}
+            {perMerged.costMicros ? ` · ${formatCost(Math.round(perMerged.costMicros / merged), locale)}` : ""}
+          </Text>
+          {merged > 1 && <Text style={styles.hint}>{t("budget.perMergedThread", { tokens: formatTokens(perMerged.tokens, locale), count: merged })}</Text>}
+        </View>
+      )}
+    </>
   );
 }
 
@@ -168,7 +283,7 @@ function Figures({ work }: { work: WorkStats }) {
 
 const useStyles = makeStyles((colors) =>
   StyleSheet.create({
-    chip: { alignItems: "center", justifyContent: "center", borderRadius: radius.sm, paddingHorizontal: 10, paddingVertical: 7 },
+    chip: { flexDirection: "row", gap: 4, alignItems: "center", justifyContent: "center", borderRadius: radius.sm, paddingHorizontal: 10, paddingVertical: 7 },
     block: { gap: 6 },
     section: { color: colors.subtle, fontSize: 13, fontWeight: "600" },
     figures: { flexDirection: "row", flexWrap: "wrap", rowGap: 8 },

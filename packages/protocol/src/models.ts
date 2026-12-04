@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { UsageBudget } from "./budget";
 import { DecisionPick } from "./decision";
 import { idPattern } from "./ids";
 import { FilePath } from "./paths";
@@ -315,6 +316,11 @@ export const Thread = z.object({
    * is working, waits for the agent: clients show it as queued. Null: not known (older servers).
    */
   seenSeq: z.number().int().nonnegative().nullable().default(null),
+  /**
+   * Its own budget, set from its statistics or raised from the card at a full budget; null: the project's
+   * (ProjectSettings.threadBudget, see threadBudget). Older servers never send it.
+   */
+  budget: UsageBudget.nullable().default(null),
   /** Null from older servers: clients add it up from the messages they have. */
   summary: ThreadSummary.nullable().default(null),
   createdAt: Timestamp,

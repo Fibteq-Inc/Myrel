@@ -2,6 +2,9 @@ import { reportError } from "../errors";
 import { createDb, schema } from "@myrel/db";
 import {
   CLI_NAMES,
+  budgetOrNull,
+  messageUsage,
+  type UsageBudget,
   type CliUsage,
   MAX_TASK_TEXT,
   type Attachment,
@@ -104,7 +107,8 @@ import { CODE_REVIEW_ID, type CodeReviewRole } from "../checks/review";
 import { answerLine, relayLine } from "./relay-line";
 import { workspaceClis } from "../runners";
 import { type RoutineHost, routineTools } from "./routine-tools";
-import { GOAL_CHECK_SEC, GOAL_MAX_IDLE, GOAL_MAX_THREADS, GOAL_MAX_WAKES, type Goal, type GoalHost, goalTools } from "./goal";
+import { GOAL_CHECK_SEC, GOAL_MAX_IDLE, GOAL_MAX_THREADS, GOAL_MAX_WAKES, type Goal, goalBudgetOut, type GoalHost, goalSpendText, goalTools } from "./goal";
+import { projectBudgets } from "../projects/budgets";
 
 /** Header the API Worker sets after authenticating a WebSocket upgrade. */
 export const USER_ID_HEADER = "x-myrel-user-id";
@@ -157,12 +161,30 @@ type ThreadRow = {
   seen_seq: number | null;
   /** The thread it checks (Thread.parentId), or null. */
   parent_id: string | null;
+  /** JSON UsageBudget (Thread.budget), or null. */
+  budget: string | null;
   created_at: string;
   updated_at: string;
 };
 
 type InboxRow = { id: number; kind: InboxItem["kind"]; payload: string };
-type GoalRow = { text: string; until_at: string; created_by: string; created_at: string; wakes: number; threads: number; idle: number };
+type GoalRow = {
+  text: string;
+  until_at: string;
+  created_by: string;
+  created_at: string;
+  wakes: number;
+  threads: number;
+  idle: number;
+  /** JSON UsageBudget, or null. */
+  budget: string | null;
+  spent_tokens: number;
+  spent_micros: number;
+  /** JSON string[]: the threads opened for it, whose usage counts toward its budget. */
+  thread_ids: string;
+  /** Its budget ran out and the coordinator was woken to end it. */
+  budget_out: number;
+};
 
 type RoutineRow = {
   id: string;
@@ -189,7 +211,7 @@ export type NewMessage = Pick<Message, "threadId" | "authorKind" | "authorId" | 
 };
 
 export type ThreadPatch = Partial<
-  Pick<Thread, "title" | "status" | "statusText" | "needs" | "resolved" | "closeReason" | "duplicateOf" | "label" | "cli" | "runner" | "model" | "seenSeq">
+  Pick<Thread, "title" | "status" | "statusText" | "needs" | "resolved" | "closeReason" | "duplicateOf" | "label" | "cli" | "runner" | "model" | "seenSeq" | "budget">
 >;
 
 /** What a thread agent reads at the start of each turn. */
@@ -372,6 +394,8 @@ export class ProjectAgent extends Agent<Env> {
     if (!threadColumns.some((c) => c.name === "needs")) this.sql`ALTER TABLE threads ADD COLUMN needs TEXT`;
     // Added with visual checks: an evaluator thread shows under the thread it checks.
     if (!threadColumns.some((c) => c.name === "parent_id")) this.sql`ALTER TABLE threads ADD COLUMN parent_id TEXT`;
+    // Added with thread budgets: the thread's own (Thread.budget).
+    if (!threadColumns.some((c) => c.name === "budget")) this.sql`ALTER TABLE threads ADD COLUMN budget TEXT`;
     this.sql`CREATE TABLE IF NOT EXISTS reactions (
       message_id TEXT NOT NULL,
       emoji TEXT NOT NULL,
@@ -396,6 +420,14 @@ export class ProjectAgent extends Agent<Env> {
       threads INTEGER NOT NULL DEFAULT 0,
       idle INTEGER NOT NULL DEFAULT 0
     )`;
+    // Added with goal budgets: what it may use (JSON UsageBudget), what it used, the threads it opened.
+    if (!this.sql<{ name: string }>`PRAGMA table_info(coordinator_goal)`.some((c) => c.name === "budget")) {
+      this.sql`ALTER TABLE coordinator_goal ADD COLUMN budget TEXT`;
+      this.sql`ALTER TABLE coordinator_goal ADD COLUMN spent_tokens INTEGER NOT NULL DEFAULT 0`;
+      this.sql`ALTER TABLE coordinator_goal ADD COLUMN spent_micros INTEGER NOT NULL DEFAULT 0`;
+      this.sql`ALTER TABLE coordinator_goal ADD COLUMN thread_ids TEXT NOT NULL DEFAULT '[]'`;
+      this.sql`ALTER TABLE coordinator_goal ADD COLUMN budget_out INTEGER NOT NULL DEFAULT 0`;
+    }
     // Researches by Claude its threads ran (research/thread.ts): the project's research list.
     this.sql`CREATE TABLE IF NOT EXISTS researches (
       id TEXT PRIMARY KEY,
@@ -596,6 +628,30 @@ export class ProjectAgent extends Agent<Env> {
         this.updateThread(thread.id, { model: { cli, model: event.model, effort: event.effort } });
         return;
       }
+      case "thread.budget": {
+        const thread = this.getThread(event.threadId);
+        if (!thread) return send(connection, { type: "error", code: "no_thread", message: "Thread not found" });
+        const refused = await (await getAgentByName(this.env.THREAD_AGENT, thread.id)).setOwnBudget(userId, budgetOrNull(event.budget));
+        if (refused) send(connection, { type: "error", code: "forbidden", message: refused });
+        return;
+      }
+      case "goal.budget": {
+        const goal = this.getGoal();
+        if (!goal) return;
+        if (goal.createdBy !== userId && !(await this.managesProject(userId))) {
+          return send(connection, { type: "error", code: "forbidden", message: "Only the person who set the goal, or a project owner or admin, can change its budget." });
+        }
+        const budget = budgetOrNull(event.budget);
+        // A raised budget opens the goal again for work; one still used up wakes the coordinator to end it.
+        this.sql`UPDATE coordinator_goal SET budget = ${budget ? JSON.stringify(budget) : null}, budget_out = 0 WHERE id = 1`;
+        const next = this.getGoal()!;
+        if (goalBudgetOut(next)) {
+          this.sql`UPDATE coordinator_goal SET budget_out = 1 WHERE id = 1`;
+          await this.notifyCoordinator({ kind: "goal", reason: "end" });
+        }
+        this.goalChanged();
+        return;
+      }
       case "goal.stop": {
         if (!this.getGoal()) return;
         const { names } = await this.directory();
@@ -681,6 +737,7 @@ export class ProjectAgent extends Agent<Env> {
     };
     this.emit({ type: "message.created", message });
     if (message.threadId) this.threadMessageAdded(message);
+    if (input.stats) this.countForGoal(message.threadId, input.stats);
     if (this.observable(message)) this.ctx.waitUntil(this.observeThread(message));
     // A person writing anywhere lets the coordinator look at idle threads again (see wakeForStall).
     if (message.authorKind === "user") this.ctx.storage.kv.delete(STALL_KEY);
@@ -821,8 +878,10 @@ export class ProjectAgent extends Agent<Env> {
 
   /** Replaces what an agent message's stats line says, e.g. with usage reported after it was sent. Callable over RPC. */
   setMessageStats(id: string, stats: MessageStats): Message | null {
+    const before = this.getMessage(id);
     this.sql`UPDATE messages SET stats = ${JSON.stringify(stats)} WHERE id = ${id}`;
     const message = this.getMessage(id);
+    if (message) this.countForGoal(message.threadId, stats, before?.stats);
     if (message) this.emit({ type: "message.updated", message });
     this.threadMessageChanged(message?.threadId ?? null);
     return message;
@@ -1027,7 +1086,8 @@ export class ProjectAgent extends Agent<Env> {
     this.sql`UPDATE threads SET title = ${next.title}, status = ${next.status}, status_text = ${next.statusText}, needs = ${next.needs},
       resolved = ${next.resolved ? 1 : 0}, close_reason = ${next.closeReason}, duplicate_of = ${next.duplicateOf},
       label = ${next.label}, cli = ${next.cli ? JSON.stringify(next.cli) : null}, runner = ${next.runner ? JSON.stringify(next.runner) : null},
-      model = ${next.model ? JSON.stringify(next.model) : null}, seen_seq = ${next.seenSeq}, updated_at = ${next.updatedAt} WHERE id = ${id}`;
+      model = ${next.model ? JSON.stringify(next.model) : null}, seen_seq = ${next.seenSeq},
+      budget = ${next.budget ? JSON.stringify(next.budget) : null}, updated_at = ${next.updatedAt} WHERE id = ${id}`;
     this.emit({ type: "thread.updated", thread: next });
     this.syncActivity();
     // Every way a thread finishes passes here (its agent, a person, its pull requests merging), and
@@ -1665,8 +1725,48 @@ export class ProjectAgent extends Agent<Env> {
   getGoal(): Goal | null {
     const [r] = this.sql<GoalRow>`SELECT * FROM coordinator_goal WHERE id = 1`;
     return r
-      ? { text: r.text, until: r.until_at, createdBy: r.created_by, createdAt: r.created_at, wakes: r.wakes, threads: r.threads, idle: r.idle }
+      ? {
+          text: r.text,
+          until: r.until_at,
+          createdBy: r.created_by,
+          createdAt: r.created_at,
+          wakes: r.wakes,
+          threads: r.threads,
+          idle: r.idle,
+          budget: r.budget ? (JSON.parse(r.budget) as UsageBudget) : null,
+          spent: { tokens: r.spent_tokens ?? 0, costMicros: r.spent_micros ?? 0 },
+        }
       : null;
+  }
+
+  /**
+   * Adds what a message's stats line counts (less what it counted before, for a line that changed) to an
+   * open goal with a budget: the coordinator's own lines and those of the threads it opened for the goal
+   * (and of the threads checking their work).
+   * Once the budget is used up, the coordinator is woken to end the goal, as at its end time.
+   */
+  private countForGoal(threadId: string | null, stats: MessageStats, before?: MessageStats) {
+    const [row] = this.sql<Pick<GoalRow, "budget" | "thread_ids" | "budget_out" | "until_at">>`
+      SELECT budget, thread_ids, budget_out, until_at FROM coordinator_goal WHERE id = 1`;
+    if (!row?.budget || Date.parse(row.until_at) <= Date.now()) return;
+    // A thread Myrel opened to check one of them (a visual check, a code review) counts with it.
+    const ids = JSON.parse(row.thread_ids) as string[];
+    if (threadId && !ids.includes(threadId)) {
+      const [parent] = this.sql<{ parent_id: string | null }>`SELECT parent_id FROM threads WHERE id = ${threadId}`;
+      if (!parent?.parent_id || !ids.includes(parent.parent_id)) return;
+    }
+    const now = messageUsage(stats);
+    const was = before ? messageUsage(before) : null;
+    const tokens = Math.max(0, now.inputTokens + now.outputTokens - (was ? was.inputTokens + was.outputTokens : 0));
+    const micros = Math.max(0, (now.costMicros ?? 0) - (was?.costMicros ?? 0));
+    if (!tokens && !micros) return;
+    this.sql`UPDATE coordinator_goal SET spent_tokens = spent_tokens + ${tokens}, spent_micros = spent_micros + ${micros} WHERE id = 1`;
+    const goal = this.getGoal();
+    if (goal && !row.budget_out && goalBudgetOut(goal)) {
+      this.sql`UPDATE coordinator_goal SET budget_out = 1 WHERE id = 1`;
+      this.ctx.waitUntil(this.notifyCoordinator({ kind: "goal", reason: "end" }).catch((err) => console.error("goal budget wake", err)));
+    }
+    this.goalChanged();
   }
 
   /** The standing goal while it still runs: set and not past its end. */
@@ -1688,14 +1788,16 @@ export class ProjectAgent extends Agent<Env> {
 
   private goalHost(post: (body: string) => Message): GoalHost {
     return {
-      setGoal: async ({ messageId, text, until, line }) => {
+      setGoal: async ({ messageId, text, until, line, budget }) => {
         const asked = this.getMessage(messageId);
         if (!asked || asked.threadId || asked.authorKind !== "user") {
           throw new Error(`${messageId} is not a person's project-chat message; set a goal only on a person's ask.`);
         }
         const createdAt = new Date().toISOString();
-        this.sql`INSERT OR REPLACE INTO coordinator_goal (id, text, until_at, created_by, created_at, wakes, threads, idle)
-          VALUES (1, ${text}, ${until.toISOString()}, ${asked.authorId}, ${createdAt}, 0, 0, 0)`;
+        // Without one the person named, the project's goal budget (off by default).
+        const limit = budget === undefined ? (await projectBudgets(this.env, this.name)).goal : budgetOrNull(budget);
+        this.sql`INSERT OR REPLACE INTO coordinator_goal (id, text, until_at, created_by, created_at, wakes, threads, idle, budget, spent_tokens, spent_micros, thread_ids, budget_out)
+          VALUES (1, ${text}, ${until.toISOString()}, ${asked.authorId}, ${createdAt}, 0, 0, 0, ${limit ? JSON.stringify(limit) : null}, 0, 0, '[]', 0)`;
         this.goalChanged();
         post(line);
         // A look at its end time, and every half hour in case a wake was missed; a replaced goal's checks find nothing to do.
@@ -1821,7 +1923,7 @@ export class ProjectAgent extends Agent<Env> {
     if (wakes.length === 0 || !goal) return null;
     this.sql`UPDATE coordinator_goal SET wakes = wakes + 1 WHERE id = 1`;
     this.goalChanged();
-    const over = wakes.includes("end") || Date.parse(goal.until) <= Date.now() || goal.wakes + 1 >= GOAL_MAX_WAKES;
+    const over = wakes.includes("end") || Date.parse(goal.until) <= Date.now() || goal.wakes + 1 >= GOAL_MAX_WAKES || goalBudgetOut(goal);
     return over ? "end" : "idle";
   }
 
@@ -1830,7 +1932,11 @@ export class ProjectAgent extends Agent<Env> {
     const goal = this.getGoal();
     if (!wake || !goal) return;
     if (wake === "end") {
-      this.endGoal("The standing goal ended: its time or its limit of automatic turns ran out. Write in the chat to carry on.");
+      this.endGoal(
+        goalBudgetOut(goal)
+          ? `The standing goal ended: its budget ran out (${goalSpendText(goal)}). Write in the chat to carry on.`
+          : "The standing goal ended: its time or its limit of automatic turns ran out. Write in the chat to carry on.",
+      );
       return;
     }
     if (this.coordinatorWork > 0) {
@@ -2271,16 +2377,18 @@ export class ProjectAgent extends Agent<Env> {
       },
       startThread: async ({ rootMessageId, title, brief, ack, projectAck, cli, runner }) => {
         const goal = this.openGoal();
-        if (goal && (goal.threads >= GOAL_MAX_THREADS || goal.wakes >= GOAL_MAX_WAKES)) {
+        if (goal && (goal.threads >= GOAL_MAX_THREADS || goal.wakes >= GOAL_MAX_WAKES || goalBudgetOut(goal))) {
           throw new Error("The standing goal reached its limit. Start no more threads for it; call finish_goal with a summary for the person.");
         }
+        const threadId = createId("thread");
         if (goal) {
-          this.sql`UPDATE coordinator_goal SET threads = threads + 1 WHERE id = 1`;
+          // Its usage counts toward the goal's budget from now on.
+          this.sql`UPDATE coordinator_goal SET threads = threads + 1, thread_ids = json_insert(thread_ids, '$[#]', ${threadId}) WHERE id = 1`;
           this.goalChanged();
         }
         this.coordinatorWork++;
         // The id comes first so the "on it" line can carry the brief before the thread exists.
-        const relay: MessageRelay = { kind: "brief", threadId: createId("thread"), note: brief };
+        const relay: MessageRelay = { kind: "brief", threadId, note: brief };
         // The project-chat line goes first so the card can sit under it: ask, "on it", card.
         const ackMessage = projectAck ? post(projectAck, relay) : null;
         const thread = this.createThread(rootMessageId, title, ackMessage?.id ?? null, relay.threadId, cli ?? null, runner ?? null);
@@ -2484,6 +2592,16 @@ export class ProjectAgent extends Agent<Env> {
     return this.knowledge.listMemory().some((m) => m.name !== MEMORY_INDEX);
   }
 
+  /** Whether the person is one of the project's owners or admins. */
+  private async managesProject(userId: string): Promise<boolean> {
+    const [row] = await createDb(this.env.DB)
+      .select({ role: schema.projectMembers.role })
+      .from(schema.projectMembers)
+      .where(and(eq(schema.projectMembers.projectId, this.name), eq(schema.projectMembers.userId, userId)))
+      .limit(1);
+    return row?.role === "owner" || row?.role === "admin";
+  }
+
   private async projectOwner(): Promise<string | null> {
     const [row] = await createDb(this.env.DB)
       .select({ userId: schema.projectMembers.userId })
@@ -2682,6 +2800,7 @@ export class ProjectAgent extends Agent<Env> {
       model: r.model ? (JSON.parse(r.model) as ThreadModel) : null,
       seenSeq: r.seen_seq ?? null,
       parentId: r.parent_id ?? null,
+      budget: r.budget ? (JSON.parse(r.budget) as UsageBudget) : null,
       summary: this.threadSummary(r.id),
       createdAt: r.created_at,
       updatedAt: r.updated_at,

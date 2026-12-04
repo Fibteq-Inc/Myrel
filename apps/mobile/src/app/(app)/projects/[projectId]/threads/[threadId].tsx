@@ -247,6 +247,9 @@ export default function ThreadScreen() {
                   messages={messages}
                   complete={!held.hasEarlier}
                   version={JSON.stringify(thread.summary?.usage ?? null)}
+                  thread={thread}
+                  merged={pullRequests.filter((pr) => pr.state === "merged").length}
+                  onBudget={(budget) => emit({ type: "thread.budget", threadId, budget })}
                   onDetails={() => setTab("usage")}
                 />
               </>

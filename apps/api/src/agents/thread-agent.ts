@@ -55,6 +55,7 @@ import { createDb, schema } from "@myrel/db";
 import { Agent, getAgentByName } from "agents";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
+import { BUDGET_WARN, type BudgetSpend, budgetShare, threadBudget, type UsageBudget, UsageBudget as UsageBudgetSchema } from "@myrel/protocol";
 import { type Refusal, signedOutMessage } from "../connectors/gateway";
 import { type ConnectorRow, readSecrets, refreshStaleTools, refusedCredentials, remoteTarget, type TurnConnector, turnConnectors } from "../connectors/store";
 import { findOffers, knownConnectors, searchOffers, signInOffer } from "../connectors/suggest";
@@ -183,7 +184,17 @@ import { suggestionTools } from "./connector-suggestions";
 import { composeStatus, hasChanges, mergePlanUpdates, type Plan, planChanges } from "./plan";
 import { decideResume, gaveUpMessage, interruptedReason, type ResumeState, type ResumeWhere, resumeNote, resumingMessage } from "./auto-resume";
 import { SEEN_EMOJI, THREAD_AGENT_ID, SYSTEM_ID } from "./names";
-import type { ThreadWake } from "./project-agent";
+import {
+  budgetAnswer,
+  budgetCardMessage,
+  budgetForbiddenMessage,
+  budgetRaisedMessage,
+  budgetResumeNote,
+  budgetWarnMessage,
+  raisedBudget,
+} from "./thread-budget";
+import { projectBudgets } from "../projects/budgets";
+import type { NewMessage, ThreadWake } from "./project-agent";
 import {
   approvalAnswer,
   approvalMessage,
@@ -517,6 +528,8 @@ export class ThreadAgent extends Agent<Env> {
     if (reason.kind === "message" && reason.body !== undefined && (await answerResearch(this.researchHost(), reason))) return;
     // A tap on a card for a guarded call (memory, routine, new issues) makes the change (or not) without a turn.
     if (reason.kind === "message" && reason.body !== undefined && (await this.answerExternalApproval(reason))) return;
+    // A tap on the card at a full budget raises it (and the work goes on) or leaves the thread stopped.
+    if (reason.kind === "message" && reason.body !== undefined && (await this.answerBudget(reason))) return;
     // One answer of several the person gives in turn waits for the others.
     if (reason.kind === "message" && reason.pick && !reason.edited && (await this.cardsStillOpen(reason.pick.messageId))) return;
     if ((reason.kind === "github" || reason.kind === "routine") && reason.external) await this.markExternal(reason.external);
@@ -749,6 +762,10 @@ export class ThreadAgent extends Agent<Env> {
         : // Someone who has left the project since writing here gets no more turns.
           await member(lastWriter ?? (this.getMeta("start_actor") || null));
     this.setMeta("requester", requester ?? "");
+    // A thread at its full budget starts no turn: the person it works for decides on the card.
+    const budget = await this.refreshBudget(ctx.thread.budget);
+    const lastAsk = ctx.messages.findLast((m) => m.authorKind === "user")?.seq ?? 0;
+    if (budget && (budgetShare(budget, this.threadSpend()) ?? 0) >= 1) return this.overBudget(budget, lastAsk);
     const place = await taskPlace(this.env, projectId, requester, ctx.thread.cli?.id, ctx.thread.runner);
     if (place.kind === "error") return this.cannotWork(place.message);
     if (place.kind === "wait") return this.waitForComputer(place.runnerName);
@@ -830,7 +847,11 @@ export class ThreadAgent extends Agent<Env> {
     // This turn continues one a runner restart cut off, whether its wait ran out or a message came first.
     const pending = JSON.parse(this.getMeta("resume_pending") ?? "null") as { resumes: number; lastStep: string | null; where?: ResumeWhere } | null;
     this.deleteMeta("resume_pending");
-    const note = { ...(pending ? { resumeNote: resumeNote(pending) } : {}), planFinished: this.getMeta("plan_finished") === "1" };
+    // Or one stopped at the thread's budget, which the person has raised.
+    const raised = this.getMeta("budget_resume");
+    this.deleteMeta("budget_resume");
+    const notes2 = [pending ? resumeNote(pending) : "", raised ? budgetResumeNote(JSON.parse(raised) as UsageBudget) : ""].filter(Boolean);
+    const note = { ...(notes2.length ? { resumeNote: notes2.join("\n\n") } : {}), planFinished: this.getMeta("plan_finished") === "1" };
     // What a resumed CLI session got on its last turn: it holds those sections already.
     const seen = JSON.parse(this.getMeta("agent_prompt_seen") ?? "null") as { task: string; hashes: string[] } | null;
     const unchanged = unchangedSections(seen && seen.task === this.getMeta("agent_last_task") ? seen.hashes : []);
@@ -1241,6 +1262,16 @@ export class ThreadAgent extends Agent<Env> {
     this.deleteMeta("interrupted_by");
     const stopped = this.getMeta("stopped_task") === taskId;
     this.deleteMeta("stopped_task");
+    const budgetStopped = this.getMeta("budget_stop_task") === taskId;
+    this.deleteMeta("budget_stop_task");
+    if (budgetStopped && !stopped) {
+      // Stopped at the thread's budget: the card asks the person it works for whether to go on.
+      const budget = this.budget();
+      if (budget) await this.postBudgetCard(budget, { artifacts: pending, stats: this.runStats(row, turn?.mark).stats });
+      await project.setActivity(threadId, false);
+      await project.threadTurnEnded();
+      return;
+    }
     if (stopped) {
       // Stopped from the chat: one line, and the thread waits for whoever writes next.
       const tr = (this.getMeta("language") ?? row.language).startsWith("tr");
@@ -3357,6 +3388,7 @@ export class ThreadAgent extends Agent<Env> {
       const step = events.findLast((e) => e.type === "tool");
       if (step?.type === "tool") await project.setActivity(threadId, true, step.title.slice(0, 200));
     }
+    if (!finished && spec.agent && events.some((e) => e.type === "usage")) await this.checkBudget(taskId);
     if (finished) {
       let cost = { costMicros: 0, unpricedCalls: 0 };
       if (spec.model) {
@@ -3771,6 +3803,179 @@ export class ThreadAgent extends Agent<Env> {
     if (!row || !projectId) return;
     const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
     await project.broadcastTask({ type: "task.updated", task: this.toTask(row) });
+  }
+
+  // ---- Budget ---------------------------------------------------------------
+
+  /** The budget the thread works within, as of its last turn or change; null: none. */
+  private budget(): UsageBudget | null {
+    const raw = this.getMeta("budget");
+    const parsed = raw ? UsageBudgetSchema.safeParse(JSON.parse(raw)) : null;
+    return parsed?.success ? parsed.data : null;
+  }
+
+  /** Reads the project's thread budget again and keeps the one this thread works within (its own wins). */
+  private async refreshBudget(own: UsageBudget | null): Promise<UsageBudget | null> {
+    const budget = threadBudget((await projectBudgets(this.env, this.ids().projectId)).thread, own);
+    if (budget) this.setMeta("budget", JSON.stringify(budget));
+    else this.deleteMeta("budget");
+    return budget;
+  }
+
+  /** The finished turns' part of threadSpend, kept while their number stays the same. In memory only. */
+  private spendBase: { tasks: number; spend: BudgetSpend } | null = null;
+
+  /**
+   * What the thread's turns used so far, the running one included: every turn's tokens, and the cost of
+   * the turns Myrel prices (a person's own CLI is never priced, as on the stats line).
+   */
+  private threadSpend(): BudgetSpend {
+    const rows = this.sql<Pick<TaskRow, "backend" | "spec" | "progress" | "status">>`SELECT backend, spec, progress, status FROM tasks`;
+    const done = rows.filter((r) => r.status !== "running");
+    if (this.spendBase?.tasks !== done.length) this.spendBase = { tasks: done.length, spend: this.spendOf(done) };
+    const live = this.spendOf(rows.filter((r) => r.status === "running"));
+    return { tokens: this.spendBase.spend.tokens + live.tokens, costMicros: this.spendBase.spend.costMicros + live.costMicros };
+  }
+
+  private spendOf(rows: Pick<TaskRow, "backend" | "spec" | "progress">[]): BudgetSpend {
+    const spend = { tokens: 0, costMicros: 0 };
+    for (const r of rows) {
+      const progress = JSON.parse(r.progress) as TaskProgress;
+      spend.tokens += progress.usage.inputTokens + progress.usage.outputTokens;
+      if (r.backend === "local") continue;
+      const model = (JSON.parse(r.spec) as StoredSpec).model?.id ?? progress.model ?? null;
+      spend.costMicros += taskCostMicros(this.env, model || null, progress.usage) ?? 0;
+    }
+    return spend;
+  }
+
+  /**
+   * As a turn reports usage: past BUDGET_WARN of the budget one line says so (once per budget); at the
+   * full budget the turn stops the way Stop does, and its end puts the card to the person.
+   */
+  private async checkBudget(taskId: string): Promise<void> {
+    const budget = this.budget();
+    if (!budget || this.getMeta("budget_stop_task") === taskId || this.getMeta("stopped_task") === taskId) return;
+    const spend = this.threadSpend();
+    const share = budgetShare(budget, spend) ?? 0;
+    if (share >= 1) {
+      this.setMeta("budget_stop_task", taskId);
+      // Nothing continues it on its own: the card decides.
+      this.deleteMeta("resume_pending");
+      this.deleteMeta("auto_resume");
+      const cancelled = await this.cancelTask(taskId);
+      if (!cancelled.ok) this.deleteMeta("budget_stop_task");
+      return;
+    }
+    const key = JSON.stringify(budget);
+    if (share >= BUDGET_WARN && this.getMeta("budget_warned") !== key) {
+      this.setMeta("budget_warned", key);
+      await this.systemLine(budgetWarnMessage(budget, spend, share, this.language()));
+    }
+  }
+
+  /** A line from Myrel in the thread that is no news for the agent. */
+  private async systemLine(body: string): Promise<Message> {
+    const { projectId, threadId } = this.ids();
+    const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+    const m = await project.sendMessage({ threadId, authorKind: "system", authorId: SYSTEM_ID, body });
+    if (m.seq === Number(this.getMeta("last_seen_seq") ?? 0) + 1) this.setMeta("last_seen_seq", String(m.seq));
+    return m;
+  }
+
+  /** The card at a full budget, to the person the thread works for; the thread waits on it. */
+  private async postBudgetCard(budget: UsageBudget, extra: Pick<NewMessage, "artifacts" | "stats"> = {}): Promise<void> {
+    const { projectId, threadId } = this.ids();
+    const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+    const language = this.language();
+    const body = budgetCardMessage(budget, this.threadSpend(), language);
+    const m = await project.sendMessage({ threadId, authorKind: "agent", authorId: THREAD_AGENT_ID, body, ...extra });
+    if (m.seq === Number(this.getMeta("last_seen_seq") ?? 0) + 1) this.setMeta("last_seen_seq", String(m.seq));
+    this.setMeta("budget_card", m.id);
+    await project.updateThread(threadId, { status: "review_ready", needs: "decision" });
+    await project.notifyThread(threadId, "decision", body.split("\n")[0]!);
+  }
+
+  /**
+   * A turn was due while the thread is at its full budget: the card again, unless one is open, or the
+   * person chose to leave it stopped and nobody wrote since (a CI event or a note asks nobody).
+   */
+  private async overBudget(budget: UsageBudget, lastAsk: number): Promise<void> {
+    if (this.getMeta("budget_card")) return;
+    if (this.getMeta("budget_declined") && lastAsk <= Number(this.getMeta("budget_asked_seq") ?? 0)) return;
+    this.deleteMeta("budget_declined");
+    this.setMeta("budget_asked_seq", String(lastAsk));
+    await this.postBudgetCard(budget);
+  }
+
+  /**
+   * A tap on the budget card: +50% or +100% raises the thread's own budget and the work goes on where it
+   * stopped; Stop leaves it stopped. Only the person it works for, or a project owner or admin, answers
+   * it. A message in their own words closes the card (as clients show it) and goes on to the next turn,
+   * which puts a new card while the budget is still full.
+   */
+  private async answerBudget(reason: Extract<ThreadWake, { kind: "message" }>): Promise<boolean> {
+    const cardId = this.getMeta("budget_card");
+    if (!cardId || reason.edited) return false;
+    if (reason.pick && reason.pick.messageId !== cardId) return false;
+    const answer = reason.pick?.own ? null : budgetAnswer(reason.body ?? "");
+    this.deleteMeta("budget_card");
+    if (!answer) return false;
+    const { projectId, threadId } = this.ids();
+    const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+    const language = this.language();
+    const thread = await project.getThread(threadId);
+    const budget = await this.refreshBudget(thread?.budget ?? null);
+    if (!(await this.mayAnswerFor(reason.authorId, this.getMeta("requester") || null))) {
+      await this.systemLine(budgetForbiddenMessage(language));
+      // The tap shows the card answered: a fresh one for someone who may answer it.
+      if (budget) await this.postBudgetCard(budget);
+      return true;
+    }
+    // Neither the tap nor Myrel's line after it is news for the next turn, unless someone wrote in between.
+    const seen = async (upTo: number) => {
+      if (reason.seq === undefined || reason.seq !== Number(this.getMeta("last_seen_seq") ?? 0) + 1) return;
+      this.setMeta("last_seen_seq", String(upTo));
+      await project.updateThread(threadId, { seenSeq: upTo });
+    };
+    if (answer === "stop" || !budget) {
+      if (answer === "stop") {
+        this.setMeta("budget_declined", "1");
+        this.setMeta("budget_asked_seq", String(reason.seq ?? 0));
+        await project.updateThread(threadId, { needs: null });
+        await seen(reason.seq ?? 0);
+        return true;
+      }
+      // Budgets were turned off meanwhile: nothing holds the work back.
+      this.setMeta("wake_other", "1");
+      await this.markDirty();
+      return true;
+    }
+    const raised = raisedBudget(budget, this.threadSpend(), answer);
+    this.setMeta("budget", JSON.stringify(raised));
+    this.deleteMeta("budget_declined");
+    this.setMeta("budget_resume", JSON.stringify(raised));
+    await project.updateThread(threadId, { budget: raised, status: "working", needs: null });
+    const line = await project.sendMessage({ threadId, authorKind: "system", authorId: SYSTEM_ID, body: budgetRaisedMessage(raised, language) });
+    if (line.seq === (reason.seq ?? 0) + 1) await seen(line.seq);
+    this.setMeta("wake_other", "1");
+    await this.markDirty();
+    return true;
+  }
+
+  /**
+   * Sets the thread's own budget from its statistics (null: the project's again), for the person it
+   * works for or a project owner or admin. Returns why it could not, or null. Callable over RPC.
+   */
+  async setOwnBudget(userId: string, budget: UsageBudget | null): Promise<string | null> {
+    const { projectId, threadId } = this.ids();
+    if (!(await projectBudgets(this.env, projectId)).thread) return "This project has thread budgets off.";
+    const requester = this.getMeta("requester") || this.getMeta("start_actor") || null;
+    if (!(await this.mayAnswerFor(userId, requester))) return "Only the person the thread works for, or a project owner or admin, can change its budget.";
+    const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+    await project.updateThread(threadId, { budget });
+    await this.refreshBudget(budget);
+    return null;
   }
 
   /** Why a running cloud turn must stop now (its plan's limits, counting the turn so far), or null. */

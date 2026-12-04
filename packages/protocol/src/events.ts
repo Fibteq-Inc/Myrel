@@ -4,6 +4,7 @@ import { FilePath } from "./paths";
 import { Artifact } from "./artifacts";
 import { DecisionPick } from "./decision";
 import { Routine, RoutineId } from "./routines";
+import { UsageBudget } from "./budget";
 import { Goal } from "./goal";
 import { CliAccountId, CliId, RunnerId } from "./runner";
 import { CLOUD_RUNNER, MAX_MESSAGE_LENGTH, MAX_THREAD_CLIS, Message, PullRequest, Reaction, Task, TaskId, TerminalLine, Thread, ThreadCloseReason, ThreadId } from "./models";
@@ -100,8 +101,15 @@ export const ClientEvent = z.discriminatedUnion("type", [
     model: z.string().trim().min(1).max(200).nullable(),
     effort: z.string().trim().min(1).max(20).nullable(),
   }),
+  /**
+   * The thread's own budget, from its statistics: a project owner or admin, or the person it works for,
+   * sets it; null: the project's again. Only while the project has thread budgets on.
+   */
+  z.object({ type: z.literal("thread.budget"), threadId: ThreadId, budget: UsageBudget.nullable() }),
   /** Any member ends the project's standing goal; the coordinator stops waking by itself for it. */
   z.object({ type: z.literal("goal.stop") }),
+  /** The person who set the standing goal, or a project owner or admin, changes its budget; null: none. */
+  z.object({ type: z.literal("goal.budget"), budget: UsageBudget.nullable() }),
   z.object({
     type: z.literal("sync"),
     /** Return messages with seq strictly greater than this. 0 = from the start. */

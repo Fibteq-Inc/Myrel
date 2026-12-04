@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { UsageBudget } from "./budget";
 import { ProjectColor, ProjectIcon, ProjectRole } from "./models";
 import { CliAccountId, CliId, type CliModel, type RunnerCli, RunnerId } from "./runner";
 
@@ -195,6 +196,16 @@ export const ProjectSettings = z.object({
   folderQueue: z.boolean().default(true),
   /** How the coordinator works; older servers never send it. One the app cannot read counts as the server's model. */
   coordinator: CoordinatorSettings.catch({ mode: "model" }).default({ mode: "model" }),
+  /**
+   * What each thread may use before its turn stops and the person it works for is asked whether to go on
+   * (UsageBudget; a thread's own Thread.budget wins). Null: off, the default. Older servers never send it.
+   */
+  threadBudget: UsageBudget.nullable().catch(null).default(null),
+  /**
+   * What a standing goal may use in all (the coordinator and the threads it opens for the goal) unless the
+   * person who set it named another; the goal ends once it is used up. Null: off, the default.
+   */
+  goalBudget: UsageBudget.nullable().catch(null).default(null),
 });
 export type ProjectSettings = z.infer<typeof ProjectSettings>;
 
@@ -216,6 +227,9 @@ export const UpdateProjectSettingsInput = z.object({
   worktrees: z.boolean().optional(),
   folderQueue: z.boolean().optional(),
   coordinator: CoordinatorInput.optional(),
+  /** Null turns it off; a budget with neither part set counts as off too. */
+  threadBudget: UsageBudget.nullable().optional(),
+  goalBudget: UsageBudget.nullable().optional(),
 });
 export type UpdateProjectSettingsInput = z.infer<typeof UpdateProjectSettingsInput>;
 

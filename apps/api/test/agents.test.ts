@@ -1110,6 +1110,36 @@ describe("coordinator and thread agent", () => {
     ws.close();
   });
 
+  it("ends a standing goal once its budget is used up by the threads it opened", async () => {
+    setFakeModel((req) => {
+      if (req.turns > 1 || !isCoordinator(req)) return { text: "", toolCalls: [] };
+      const id = newMessageId(req.prompt);
+      return id
+        ? {
+            text: "",
+            toolCalls: [
+              call("set_goal", { message_id: id, goal: "Keep going.", line: "Devam ediyorum.", budget_tokens: 10_000 }),
+              call("start_thread", { message_id: id, title: "Solo", instructions: "Solo", project_ack: "On it." }),
+            ],
+          }
+        : { text: "", toolCalls: [] };
+    });
+    const { ws, agent } = await setup(async () => {});
+    ws.send(JSON.stringify({ type: "message.send", body: "Keep going until morning" }));
+    const solo = await until(async () => (await agent.listThreads())[0] ?? null, "thread");
+    expect((await agent.getGoal())!.budget).toEqual({ tokens: 10_000, costMicros: null });
+    const before = (await agent.getGoal())!.spent.tokens;
+    // The coordinator's own turns count too (the fake model's calls use 1,100 tokens each).
+    const stats = { model: "", durationMs: 1, calls: 0, inputTokens: 9000, cachedInputTokens: 0, outputTokens: 1000, costMicros: null, runtime: "local" as const, harness: "claude" };
+    await agent.sendMessage({ threadId: solo.id, authorKind: "agent", authorId: "thread-agent", body: "Halfway.", stats });
+    await until(async () => (await agent.getGoal()) === null || null, "the goal to end");
+    const chat = (await agent.getMessagesAfter(0)).messages.filter((m: Message) => m.threadId === null);
+    expect(chat.some((m: Message) => m.body.includes("its budget ran out"))).toBe(true);
+    expect(before).toBeGreaterThan(0);
+    expect(before).toBeLessThan(10_000);
+    ws.close();
+  }, 20_000);
+
   it("ends a standing goal after wakes that start no work", async () => {
     setFakeModel((req) => {
       if (req.turns > 1 || !isCoordinator(req)) return { text: "", toolCalls: [] };
