@@ -211,12 +211,15 @@ export function ModeChoice({
   onChange,
   title,
   detail,
+  wrap = false,
 }: {
   checked: boolean;
   disabled: boolean;
   onChange: () => void;
   title: string;
   detail: string;
+  /** Lets the detail run onto more lines instead of cutting it off. */
+  wrap?: boolean;
 }) {
   return (
     <label
@@ -227,7 +230,7 @@ export function ModeChoice({
       <input type="radio" checked={checked} disabled={disabled} onChange={onChange} className="mt-1 accent-[var(--color-accent)]" />
       <span className="min-w-0">
         <span className="block text-[13px] font-medium text-fg">{title}</span>
-        <span className="block truncate text-xs text-subtle">{detail}</span>
+        <span className={`block text-xs text-subtle ${wrap ? "" : "truncate"}`}>{detail}</span>
       </span>
     </label>
   );
