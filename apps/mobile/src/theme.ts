@@ -26,6 +26,8 @@ export const darkColors = {
   /** Added and removed lines in a diff. */
   okSoft: "#0f1713",
   badSoft: "#1f1212",
+  /** The frame of a card whose step cannot be undone. */
+  badLine: "#4a2422",
   // Surfaces and lines between the base steps above.
   sunken: "#0b0b0d",
   console: "#08080a",
@@ -80,6 +82,7 @@ export const lightColors: Colors = {
   bad: "#bf2e29",
   okSoft: "#edf8f2",
   badSoft: "#fff1f0",
+  badLine: "#f1c2be",
   sunken: "#f6f6f8",
   console: "#f3f3f6",
   merged: "#7a3fd1",

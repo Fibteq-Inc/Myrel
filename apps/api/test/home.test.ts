@@ -270,7 +270,7 @@ describe("home coordinator", () => {
     const decision = { question: "Hangi renk?", options: [{ label: "Yeşil" }, { label: "Mavi" }], fromAgent: true };
     const asked = await agent.sendMessage({ threadId: null, authorKind: "agent", authorId: "coordinator", body: `Bir sorum var.\n\n${formatDecision(decision)}` });
     const cards = await agent.homeCards();
-    expect(cards).toEqual([expect.objectContaining({ threadId: null, messageId: asked.id, card: 0, decision: expect.objectContaining({ question: "Hangi renk?" }) })]);
+    expect(cards).toEqual([expect.objectContaining({ threadId: null, messageId: asked.id, card: 0, total: 1, context: "Bir sorum var.", decision: expect.objectContaining({ question: "Hangi renk?" }) })]);
 
     const pick = (body: unknown, as = token) => api("/api/home/cards/pick", { method: "POST", token: as, body: JSON.stringify(body) });
     // Only one of its options, and only by a member.
@@ -280,6 +280,19 @@ describe("home coordinator", () => {
     const answer = (await projectChat(project.id)).at(-1)!;
     expect(answer).toMatchObject({ authorKind: "user", body: "Mavi", pick: { messageId: asked.id, card: 0, question: "Hangi renk?" } });
     expect(await agent.homeCards()).toEqual([]);
+
+    // Questions asked together come with how many there are and the text above them, commands included.
+    const second = { question: "Hangi boyut?", options: [{ label: "Küçük" }, { label: "Büyük" }] };
+    const both = await agent.sendMessage({
+      threadId: null,
+      authorKind: "agent",
+      authorId: "coordinator",
+      body: `Şunu çalıştıracağım:\n\n\`\`\`\nrm -rf dist\n\`\`\`\n\n${formatDecision(decision)}\n\n${formatDecision(second)}`,
+    });
+    expect(await agent.homeCards()).toEqual([
+      expect.objectContaining({ messageId: both.id, card: 0, total: 2, context: "Şunu çalıştıracağım:\n\n```\nrm -rf dist\n```" }),
+      expect.objectContaining({ messageId: both.id, card: 1, total: 2 }),
+    ]);
   });
 
   it("keeps the person's choice of CLI on a computer of theirs", async () => {
