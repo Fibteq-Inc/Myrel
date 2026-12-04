@@ -1,9 +1,11 @@
 import { useT } from "@myrel/i18n/react";
 import { ApiError, codeLanguage } from "@myrel/client";
 import type { Attachment, ProjectFile } from "@myrel/protocol";
+import { useParams } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { Check, Copy, Download, File, FileCode, FileImage, FileText, LoaderCircle, Maximize2, Paperclip, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api } from "../lib/api";
@@ -53,23 +55,48 @@ function kindOf(path: string, contentType: string): Kind {
   return "other";
 }
 
+/** Whether a file shows as a picture: by its type, or by its name when the type says otherwise. */
+export function isImageFile(path: string, contentType = "") {
+  return kindOf(path, contentType) === "image";
+}
+
 export function FileIcon({ path, contentType, size = 15 }: { path: string; contentType: string; size?: number }) {
   const kind = kindOf(path, contentType);
   const Icon = kind === "image" ? FileImage : kind === "markdown" || kind === "pdf" ? FileText : kind === "text" ? FileCode : File;
   return <Icon size={size} className="flex-none text-muted" aria-hidden="true" />;
 }
 
-/** Files on a message, as chips that open the file in the project's files tab. */
+/**
+ * Files on a message, as chips. A picture opens straight in the full-screen viewer (which leads
+ * on to the files tab); other files open in the project's files tab.
+ */
 export function AttachmentList({ attachments }: { attachments?: Attachment[] }) {
   const { go } = useProjectView();
+  const { projectId } = useParams({ strict: false });
+  const [viewing, setViewing] = useState<Attachment | null>(null);
   if (!attachments?.length) return null;
   return (
     <div className="flex flex-wrap gap-1.5">
+      {viewing &&
+        projectId &&
+        createPortal(
+          <ImageFileViewer
+            projectId={projectId}
+            path={viewing.path}
+            contentType={viewing.contentType}
+            onClose={() => setViewing(null)}
+            onOpenInFiles={() => {
+              setViewing(null);
+              go("files", { item: viewing.path });
+            }}
+          />,
+          document.body,
+        )}
       {attachments.map((a) => (
         <button
           type="button"
           key={a.path}
-          onClick={() => go("files", { item: a.path })}
+          onClick={() => (projectId && isImageFile(a.path, a.contentType) ? setViewing(a) : go("files", { item: a.path }))}
           className="flex max-w-[260px] items-center gap-2 rounded-lg border border-edge bg-raised px-2.5 py-1.5 text-left text-[13px] text-fg hover:bg-hover"
         >
           <FileIcon path={a.path} contentType={a.contentType} />
@@ -140,24 +167,13 @@ export function PendingAttachments<T extends PendingItem>({
   );
 }
 
+type FileSource = { projectId: string; path: string; contentType?: string; local?: { threadId?: string } };
+
 /**
  * A file's content, fetched with the API client so bearer-token apps can preview too: a project
  * file, or with `local`, one in the project's folders on a computer (see api.getLocalFile).
  */
-export function FilePreview({
-  projectId,
-  path,
-  contentType,
-  local,
-  onClose,
-}: {
-  projectId: string;
-  path: string;
-  contentType?: string;
-  local?: { threadId?: string };
-  onClose?: () => void;
-}) {
-  const t = useT();
+function useFileContent({ projectId, path, contentType, local }: FileSource) {
   const blob = useQuery({
     queryKey: local ? ["projects", projectId, "local-file", local.threadId ?? null, path] : ["projects", projectId, "file", path],
     queryFn: () => (local ? api.getLocalFile(projectId, path, local.threadId) : api.getFile(projectId, path)),
@@ -172,6 +188,38 @@ export function FilePreview({
     return type ? new Blob([blob.data!], { type }) : blob.data;
   }, [blob.data, kind, path]);
   const url = useObjectUrl(data);
+  return { blob, type, kind, url };
+}
+
+function loadError(t: ReturnType<typeof useT>, error: unknown) {
+  return error instanceof ApiError && error.status !== 404 && error.status < 500 ? error.message : t("files.loadFailed");
+}
+
+/** A picture over the whole screen, loading it first (see ImageViewer). */
+export function ImageFileViewer({ onClose, onOpenInFiles, ...source }: FileSource & { onClose: () => void; onOpenInFiles?: () => void }) {
+  const t = useT();
+  const { blob, url } = useFileContent(source);
+  return (
+    <ImageViewer
+      url={url}
+      name={displayName(source.path)}
+      error={blob.isError ? loadError(t, blob.error) : undefined}
+      onClose={onClose}
+      onOpenInFiles={onOpenInFiles}
+    />
+  );
+}
+
+/** A file's preview, with its own header (copy, full screen, download, close). */
+export function FilePreview({
+  projectId,
+  path,
+  contentType,
+  local,
+  onClose,
+}: FileSource & { onClose?: () => void }) {
+  const t = useT();
+  const { blob, type, kind, url } = useFileContent({ projectId, path, contentType, local });
   // The text stays on screen while a refetch (on window focus too) reads the file again: clearing it
   // first emptied the preview for a moment and its scroll went back to the top.
   const [loaded, setLoaded] = useState<PreviewText | null>(null);
@@ -220,7 +268,7 @@ export function FilePreview({
         {blob.isPending && <p className="p-5 text-[13px] text-subtle">{t("files.loading")}</p>}
         {blob.isError && (
           <p className="p-5 text-[13px] text-bad">
-            {blob.error instanceof ApiError && blob.error.status !== 404 && blob.error.status < 500 ? blob.error.message : t("files.loadFailed")}
+            {loadError(t, blob.error)}
           </p>
         )}
         {url && kind === "image" && (

@@ -1,5 +1,5 @@
 import { useT } from "@myrel/i18n/react";
-import { Download, Minus, Plus, Scan, X } from "lucide-react";
+import { Download, FolderOpen, LoaderCircle, Minus, Plus, Scan, X } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { IconButton } from "../lib/ui";
 
@@ -13,8 +13,24 @@ type View = { scale: number; x: number; y: number };
  * An image over the whole screen: it opens fit to the window (never past its own size), zooms with
  * the wheel, a pinch, double-click or the buttons (+, - and 0 on the keyboard too) around the
  * pointer, and pans by dragging. Escape or a click on the backdrop closes it.
+ *
+ * A null `url` is a picture still loading (a message's attachment opens the viewer before its
+ * file arrives); `error` replaces it when it could not be loaded. With `onOpenInFiles` the toolbar
+ * also leads to the file in the project's files tab.
  */
-export function ImageViewer({ url, name, onClose }: { url: string; name: string; onClose: () => void }) {
+export function ImageViewer({
+  url,
+  name,
+  error,
+  onClose,
+  onOpenInFiles,
+}: {
+  url: string | null;
+  name: string;
+  error?: string;
+  onClose: () => void;
+  onOpenInFiles?: () => void;
+}) {
   const t = useT();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -131,7 +147,8 @@ export function ImageViewer({ url, name, onClose }: { url: string; name: string;
     if (!d || d.id !== e.pointerId) return;
     drag.current = null;
     // A plain click beside the picture closes the viewer, as one on the backdrop would.
-    if (d.moved || !natural) return;
+    if (d.moved) return;
+    if (!natural) return void (!url && onClose());
     const p = fromCenter(e.clientX, e.clientY);
     const halfW = (natural.w * current.scale) / 2;
     const halfH = (natural.h * current.scale) / 2;
@@ -170,15 +187,22 @@ export function ImageViewer({ url, name, onClose }: { url: string; name: string;
         <IconButton type="button" onClick={() => setView(null)} aria-label={t("files.fitToScreen")} title={t("files.fitToScreen")} className={toolbarButton}>
           <Scan size={16} />
         </IconButton>
-        <a
-          href={url}
-          download={name}
-          aria-label={t("files.download")}
-          title={t("files.download")}
-          className={`inline-flex size-9 items-center justify-center rounded-lg ${toolbarButton}`}
-        >
-          <Download size={16} />
-        </a>
+        {onOpenInFiles && (
+          <IconButton type="button" onClick={onOpenInFiles} aria-label={t("files.openInFiles")} title={t("files.openInFiles")} className={toolbarButton}>
+            <FolderOpen size={16} />
+          </IconButton>
+        )}
+        {url && (
+          <a
+            href={url}
+            download={name}
+            aria-label={t("files.download")}
+            title={t("files.download")}
+            className={`inline-flex size-9 items-center justify-center rounded-lg ${toolbarButton}`}
+          >
+            <Download size={16} />
+          </a>
+        )}
         <IconButton type="button" onClick={onClose} aria-label={t("files.closeFullscreen")} title={t("files.closeFullscreen")} className={toolbarButton}>
           <X size={17} />
         </IconButton>
@@ -196,19 +220,31 @@ export function ImageViewer({ url, name, onClose }: { url: string; name: string;
           else zoomTo(Math.max(fit * 2.5, 1), p.x, p.y);
         }}
       >
-        <img
-          src={url}
-          alt={name}
-          draggable={false}
-          onLoad={(e) => setNatural({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
-          className="pointer-events-none absolute left-1/2 top-1/2 max-w-none"
-          style={{
-            width: natural?.w,
-            height: natural?.h,
-            visibility: natural && stage ? "visible" : "hidden",
-            transform: `translate(-50%, -50%) translate(${current.x}px, ${current.y}px) scale(${current.scale})`,
-          }}
-        />
+        {!url && (
+          <div role="status" className="absolute inset-0 flex items-center justify-center gap-2 px-6 text-center text-[13px] text-white/70">
+            {error ?? (
+              <>
+                <LoaderCircle size={16} className="animate-spin" aria-hidden="true" />
+                {t("files.loading")}
+              </>
+            )}
+          </div>
+        )}
+        {url && (
+          <img
+            src={url}
+            alt={name}
+            draggable={false}
+            onLoad={(e) => setNatural({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
+            className="pointer-events-none absolute left-1/2 top-1/2 max-w-none"
+            style={{
+              width: natural?.w,
+              height: natural?.h,
+              visibility: natural && stage ? "visible" : "hidden",
+              transform: `translate(-50%, -50%) translate(${current.x}px, ${current.y}px) scale(${current.scale})`,
+            }}
+          />
+        )}
       </div>
     </dialog>
   );
