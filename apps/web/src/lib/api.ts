@@ -76,6 +76,9 @@ export const billingQuery = queryOptions({ queryKey: ["billing"], queryFn: () =>
 export const meQuery = queryOptions({ queryKey: ["me"], queryFn: () => api.getMe() });
 export const providersQuery = queryOptions({ queryKey: ["providers"], queryFn: () => api.listProviders() });
 export const keysQuery = queryOptions({ queryKey: ["keys"], queryFn: () => api.listKeys() });
+export const homeChatQuery = queryOptions({ queryKey: ["home"], queryFn: () => api.homeChat() });
+export const homeCardsQuery = queryOptions({ queryKey: ["home", "cards"], queryFn: () => api.homeCards() });
+export const homeSettingsQuery = queryOptions({ queryKey: ["home", "settings"], queryFn: () => api.homeSettings() });
 export const myInvitesQuery = queryOptions({ queryKey: ["invites"], queryFn: () => api.listMyInvites() });
 export const adminSettingsQuery = queryOptions({ queryKey: ["admin-settings"], queryFn: () => api.getAdminSettings() });
 export const projectSettingsQuery = (id: string) =>

@@ -105,7 +105,10 @@ What each command does:
 - `pnpm run deploy:preview` uploads a preview version with `wrangler versions upload`
   for every other branch. Previews share the production D1 database, so they
   never run migrations. A pull request that adds a migration only works in
-  preview after it reaches `main`.
+  preview after it reaches `main`. One that adds a Durable Object class (a new
+  tag under `migrations` in `wrangler.jsonc`) fails its preview build outright:
+  `wrangler versions upload` cannot apply a Durable Object migration, so only
+  the deploy from `main` can. Previews pass again after that deploy.
 
 Trigger the first build by pushing to `main` (or with **Retry build**). When it
 finishes, the Worker is live at `https://myrel.<your-subdomain>.workers.dev`.
@@ -231,6 +234,7 @@ supply the D1 id.
 | `PROJECT_AGENT` | Durable Object (`ProjectAgent`) | One per project: coordinator, project chat, live WebSocket |
 | `THREAD_AGENT` | Durable Object (`ThreadAgent`) | One per thread: the thread agent and its state |
 | `RUNNER_AGENT` | Durable Object (`RunnerAgent`) | One per paired computer: the myrel-runner connection and its tasks |
+| `HOME_AGENT` | Durable Object (`HomeAgent`) | One per person: the home coordinator over all of their projects |
 | `ASSETS` | Static assets | The built web app (`apps/web/dist`) |
 | `ARTIFACTS` | R2 bucket `myrel-artifacts` | Artifact versions. Create the bucket before the first deploy that includes it. |
 | `SANDBOX` | Durable Object (`Sandbox`) + Container | One Linux container per thread for its cloud agent (see [Code sandbox](#code-sandbox)) |

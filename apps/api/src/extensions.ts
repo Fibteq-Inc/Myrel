@@ -27,6 +27,8 @@ export type Extensions = {
   canUseSandbox?: (env: Env, projectId: string, running?: RunningTurn) => Promise<LimitCheck>;
   /** Before a coordinator turn. A project with its own model key is the extension's to exempt. */
   canUseCoordinator?: (env: Env, projectId: string) => Promise<LimitCheck>;
+  /** Before a home coordinator turn on the server's model, which counts against the person's own plan. */
+  canUseHome?: (env: Env, userId: string) => Promise<LimitCheck>;
   /**
    * The terms and privacy policy people accept when they sign up: URLs, or paths on this server, and
    * a version (such as their effective date) recorded with each acceptance.
@@ -64,6 +66,10 @@ export async function canUseSandbox(env: Env, projectId: string, running?: Runni
 
 export async function canUseCoordinator(env: Env, projectId: string): Promise<LimitCheck> {
   return current.canUseCoordinator ? current.canUseCoordinator(env, projectId) : ALLOWED;
+}
+
+export async function canUseHome(env: Env, userId: string): Promise<LimitCheck> {
+  return current.canUseHome ? current.canUseHome(env, userId) : ALLOWED;
 }
 
 export function sellsPlans(): boolean {

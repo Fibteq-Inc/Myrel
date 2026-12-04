@@ -11,7 +11,7 @@ import { trustedOrigins } from "../../../apps/api/src/origins";
 import { billingExtensions } from "./limits";
 import { billingRoutes } from "./routes";
 
-export { ProjectAgent, RunnerAgent, Sandbox, ThreadAgent } from "../../../apps/api/src/index";
+export { HomeAgent, ProjectAgent, RunnerAgent, Sandbox, ThreadAgent } from "../../../apps/api/src/index";
 
 setExtensions(billingExtensions);
 

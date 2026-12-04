@@ -89,6 +89,13 @@ import type {
   SshLocalKey,
   SshSettings,
   SshRule,
+  HomeAgentInput,
+  HomeCard,
+  HomeCardPick,
+  HomeChat,
+  HomeForwardSend,
+  HomeSettings,
+  HomeSummarySettings,
 } from "@myrel/protocol";
 import type { TokenStore } from "./token-store";
 
@@ -1063,6 +1070,59 @@ export class ApiClient {
 
   async deleteRoutine(projectId: string, routineId: string) {
     await this.request(this.routinesPath(projectId, routineId), { method: "DELETE" });
+  }
+
+  // --- home coordinator ---
+
+  /** The person's home chat; before: a page of older messages ending before that point. */
+  homeChat(before?: number) {
+    return this.request<HomeChat & { before: number | null }>(`/api/home${before ? `?before=${before}` : ""}`);
+  }
+
+  postHome(body: string) {
+    return this.request<HomeChat>("/api/home/messages", { method: "POST", body: { body } });
+  }
+
+  retryHome() {
+    return this.request<HomeChat>("/api/home/retry", { method: "POST", body: {} });
+  }
+
+  /** While the question waits for the computer: answers it once with the server's model. */
+  askHomeServer() {
+    return this.request<HomeChat>("/api/home/ask-server", { method: "POST", body: {} });
+  }
+
+  sendHomeForward(messageId: string, input: HomeForwardSend = {}) {
+    return this.request<HomeChat>(`/api/home/forwards/${encodeURIComponent(messageId)}/send`, { method: "POST", body: input });
+  }
+
+  dismissHomeForward(messageId: string) {
+    return this.request<HomeChat>(`/api/home/forwards/${encodeURIComponent(messageId)}/dismiss`, { method: "POST", body: {} });
+  }
+
+  writeHomeSummary() {
+    return this.request<HomeChat>("/api/home/summary", { method: "POST", body: {} });
+  }
+
+  /** Cards waiting for people across the person's projects, oldest first. */
+  async homeCards() {
+    return (await this.request<{ cards: HomeCard[] }>("/api/home/cards")).cards;
+  }
+
+  async pickHomeCard(input: HomeCardPick) {
+    await this.request("/api/home/cards/pick", { method: "POST", body: input });
+  }
+
+  homeSettings() {
+    return this.request<HomeSettings>("/api/home/settings");
+  }
+
+  setHomeAgent(input: HomeAgentInput) {
+    return this.request<HomeSettings>("/api/home/settings/agent", { method: "PUT", body: input });
+  }
+
+  setHomeSummary(input: HomeSummarySettings) {
+    return this.request<HomeSettings>("/api/home/settings/summary", { method: "PUT", body: input });
   }
 
   // --- notifications ---

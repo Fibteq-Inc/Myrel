@@ -4,6 +4,7 @@ import {
   type TaskGithub,
   type TaskModel,
   type CliId,
+  type CliUsage,
   RUNNER_PROTOCOL_VERSION,
   type RunnerDirListing,
   type RunnerFeature,
@@ -599,8 +600,18 @@ export class RunnerAgent extends Agent<Env> {
       .where(eq(schema.runners.id, this.name));
   }
 
-  /** The project a coordinator turn works for. */
-  private project(task: TaskRow) {
+  /**
+   * Where a coordinator turn reports: the project it works for, or the person's home coordinator
+   * (project id homeUsageId(userId), which no project has).
+   */
+  private async project(task: TaskRow): Promise<{
+    coordinatorCliUsage(taskId: string, usage: CliUsage): void | Promise<void>;
+    coordinatorTaskDone(taskId: string, end: { ok: boolean; result: string }): void | Promise<void>;
+  }> {
+    if (task.project_id.startsWith("home:")) {
+      const home = await getAgentByName(this.env.HOME_AGENT, task.project_id.slice("home:".length));
+      return { coordinatorCliUsage: (id, usage) => home.cliUsage(id, usage), coordinatorTaskDone: (id, end) => home.cliDone(id, end) };
+    }
     return getAgentByName(this.env.PROJECT_AGENT, task.project_id);
   }
 

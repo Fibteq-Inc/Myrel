@@ -1,0 +1,117 @@
+import { HomeAgentInput, type HomeCard, HomeCardPick, HomeForwardSend, HomeSummarySettings, MAX_HOME_MESSAGE, MessageId } from "@myrel/protocol";
+import { getAgentByName } from "agents";
+import { Hono } from "hono";
+import { z } from "zod";
+import { homeSettings, saveHomeAgent, saveHomeSummary } from "../home/settings";
+import { type AppEnv, requireUser } from "../middleware";
+import { findMembership, memberProjects } from "./projects";
+
+const PostInput = z.object({ body: z.string().trim().min(1).max(MAX_HOME_MESSAGE) });
+
+/** An IANA time zone this runtime knows, so the hourly check can tell the person's local hour. */
+function knownZone(timeZone: string): boolean {
+  try {
+    new Intl.DateTimeFormat("en", { timeZone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Projects whose open cards the home page asks for at once; each wakes that project's object. */
+const CARD_PROJECTS = 20;
+
+/**
+ * Mounted at /api/home: the signed-in person's home coordinator (its chat, forward cards and settings)
+ * and the cards waiting for them across their projects.
+ */
+export const homeRoutes = new Hono<AppEnv>()
+  .use(requireUser)
+  .get("/", async (c) => {
+    const home = await getAgentByName(c.env.HOME_AGENT, c.get("user").id);
+    const before = Number(c.req.query("before"));
+    const { firstSeq, ...chat } = await home.chat(Number.isInteger(before) && before > 0 ? before : undefined);
+    return c.json({ ...chat, before: firstSeq });
+  })
+  .post("/messages", async (c) => {
+    const input = PostInput.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return c.json({ error: "invalid_input", issues: input.error.issues }, 400);
+    const home = await getAgentByName(c.env.HOME_AGENT, c.get("user").id);
+    return c.json(await home.post(input.data.body));
+  })
+  .post("/retry", async (c) => {
+    const home = await getAgentByName(c.env.HOME_AGENT, c.get("user").id);
+    return c.json(await home.retryTurn());
+  })
+  .post("/ask-server", async (c) => {
+    const home = await getAgentByName(c.env.HOME_AGENT, c.get("user").id);
+    return c.json(await home.askServer());
+  })
+  .post("/forwards/:messageId/send", async (c) => {
+    const id = MessageId.safeParse(c.req.param("messageId"));
+    const input = HomeForwardSend.safeParse(await c.req.json().catch(() => ({})));
+    if (!id.success || !input.success) return c.json({ error: "invalid_input" }, 400);
+    const home = await getAgentByName(c.env.HOME_AGENT, c.get("user").id);
+    const sent = await home.sendForward(id.data, input.data);
+    if (!sent.ok) return c.json({ error: "cannot_send", message: sent.error }, 409);
+    return c.json(sent.chat);
+  })
+  .post("/forwards/:messageId/dismiss", async (c) => {
+    const id = MessageId.safeParse(c.req.param("messageId"));
+    if (!id.success) return c.json({ error: "invalid_input" }, 400);
+    const home = await getAgentByName(c.env.HOME_AGENT, c.get("user").id);
+    return c.json(await home.dismissForward(id.data));
+  })
+  .post("/summary", async (c) => {
+    const home = await getAgentByName(c.env.HOME_AGENT, c.get("user").id);
+    return c.json(await home.writeSummary());
+  })
+  // Cards waiting for people in the person's projects, oldest first. Only projects that say something
+  // waits on people are asked, so the others stay asleep.
+  .get("/cards", async (c) => {
+    const userId = c.get("user").id;
+    const projects = (await memberProjects(c.env, userId)).filter((p) => (p.activity?.waiting ?? 0) > 0).slice(0, CARD_PROJECTS);
+    const lists = await Promise.all(
+      projects.map(async (p) => {
+        try {
+          const cards = await (await getAgentByName(c.env.PROJECT_AGENT, p.id)).homeCards();
+          return cards.map((card): HomeCard => ({ ...card, projectId: p.id, projectName: p.name }));
+        } catch (err) {
+          console.error("home cards", p.id, err);
+          return [];
+        }
+      }),
+    );
+    const cards = lists.flat().sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    return c.json({ cards });
+  })
+  .post("/cards/pick", async (c) => {
+    const input = HomeCardPick.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return c.json({ error: "invalid_input", issues: input.error.issues }, 400);
+    const userId = c.get("user").id;
+    if (!(await findMembership(c.env, input.data.projectId, userId))) return c.json({ error: "not_found" }, 404);
+    const { projectId, ...pick } = input.data;
+    const done = await (await getAgentByName(c.env.PROJECT_AGENT, projectId)).pickFromHome(userId, pick);
+    if (!done.ok) return c.json({ error: "cannot_pick", message: done.error }, 409);
+    return c.json({ ok: true });
+  })
+  .get("/settings", async (c) => c.json(await homeSettings(c.env, c.get("user").id)))
+  .put("/settings/agent", async (c) => {
+    const input = HomeAgentInput.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return c.json({ error: "invalid_input", issues: input.error.issues }, 400);
+    const userId = c.get("user").id;
+    const saved = await saveHomeAgent(c.env, userId, input.data);
+    if (!saved.ok) return c.json({ error: "invalid_input", message: saved.error }, 400);
+    // A question waiting for the old computer gets another look with the new setting.
+    await (await getAgentByName(c.env.HOME_AGENT, userId)).retryTurn();
+    return c.json(await homeSettings(c.env, userId));
+  })
+  .put("/settings/summary", async (c) => {
+    const input = HomeSummarySettings.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return c.json({ error: "invalid_input", issues: input.error.issues }, 400);
+    if (!knownZone(input.data.timezone)) return c.json({ error: "invalid_input", message: "Unknown time zone." }, 400);
+    const userId = c.get("user").id;
+    await saveHomeSummary(c.env, userId, input.data);
+    await (await getAgentByName(c.env.HOME_AGENT, userId)).summaryChanged();
+    return c.json(await homeSettings(c.env, userId));
+  });

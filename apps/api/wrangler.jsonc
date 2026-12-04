@@ -40,6 +40,8 @@
     "bindings": [
       { "name": "PROJECT_AGENT", "class_name": "ProjectAgent" },
       { "name": "THREAD_AGENT", "class_name": "ThreadAgent" },
+      // One per person: their home coordinator, over all of their projects.
+      { "name": "HOME_AGENT", "class_name": "HomeAgent" },
       // One per paired computer running myrel-runner.
       { "name": "RUNNER_AGENT", "class_name": "RunnerAgent" },
       // One Linux container per thread for run_task (src/sandbox). Needs Cloudflare Containers
@@ -51,7 +53,8 @@
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["ProjectAgent", "ThreadAgent"] },
     { "tag": "v2", "new_sqlite_classes": ["RunnerAgent"] },
-    { "tag": "v3", "new_sqlite_classes": ["Sandbox"] }
+    { "tag": "v3", "new_sqlite_classes": ["Sandbox"] },
+    { "tag": "v4", "new_sqlite_classes": ["HomeAgent"] }
   ],
 
   // Sandbox containers. The image is built from sandbox/Dockerfile once and pinned here by digest, so

@@ -24,6 +24,7 @@ import { startTurnHistory } from "./projects/turn-history";
 import { runnerDeviceRoutes, runnerRoutes } from "./routes/runners";
 import { notificationRoutes } from "./routes/notifications";
 import { routineRoutes } from "./routes/routines";
+import { homeRoutes } from "./routes/home";
 import { blockRoutes, reportRoutes } from "./routes/moderation";
 import { accountConnectorRoutes, connectorCatalogRoutes, connectorOAuthRoutes, projectConnectorRoutes } from "./routes/connectors";
 import { syncCatalog } from "./connectors/catalog";
@@ -40,6 +41,7 @@ import { projectTaskModel } from "./keys";
 import { pruneErrors, reportError } from "./errors";
 import { DEFAULT_PRICES, messagesBaseUrl, modelCallAllowed, parsePrices, proxyModel } from "./llm";
 
+export { HomeAgent } from "./agents/home-agent";
 export { ProjectAgent } from "./agents/project-agent";
 export { RunnerAgent } from "./agents/runner-agent";
 export { ThreadAgent } from "./agents/thread-agent";
@@ -101,6 +103,20 @@ const app = new Hono<AppEnv>()
     if (body === undefined) return c.json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }, 400);
     const project = await getAgentByName(c.env.PROJECT_AGENT, projectId.data);
     const result = await project.coordinatorMcp(token, body);
+    if (!result.ok) return c.json({ error: "unauthorized" }, 401);
+    return result.answer === null ? c.body(null, 202) : c.json(result.answer);
+  })
+  // MCP endpoint of a person's home coordinator while it works with their CLI: the bearer token is the
+  // one its turn got, which opens only that turn's tools.
+  .on(["GET", "DELETE"], "/home-mcp/:userId", (c) => c.body(null, 405))
+  .post("/home-mcp/:userId", async (c) => {
+    const token = /^Bearer (\S+)$/.exec(c.req.header("authorization") ?? "")?.[1];
+    const userId = c.req.param("userId");
+    if (!token || !/^[\w-]{1,100}$/.test(userId)) return c.json({ error: "unauthorized" }, 401);
+    const body: unknown = await c.req.json().catch(() => undefined);
+    if (body === undefined) return c.json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }, 400);
+    const home = await getAgentByName(c.env.HOME_AGENT, userId);
+    const result = await home.homeMcp(token, body);
     if (!result.ok) return c.json({ error: "unauthorized" }, 401);
     return result.answer === null ? c.body(null, 202) : c.json(result.answer);
   })
@@ -201,6 +217,7 @@ const app = new Hono<AppEnv>()
   .route("/runner", runnerDeviceRoutes)
   .route("/runners", runnerRoutes)
   .route("/notifications", notificationRoutes)
+  .route("/home", homeRoutes)
   .notFound((c) => c.json({ error: "not_found" }, 404))
   // An uncaught failure answers 500 as before, and is counted for admins under its route.
   .onError((err, c) => {

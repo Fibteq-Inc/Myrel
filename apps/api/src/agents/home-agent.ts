@@ -1,0 +1,468 @@
+import { createDb, schema } from "@myrel/db";
+import {
+  CLI_NAMES,
+  type CliUsage,
+  createId,
+  type HomeChat,
+  type HomeForward,
+  type HomeForwardSend,
+  type HomeMessage,
+  type HomeSummary,
+  type HomeTurnState,
+  MAX_TASK_TEXT,
+  type MessageStats,
+  type Project,
+} from "@myrel/protocol";
+import { Agent, getAgentByName } from "agents";
+import { and, desc, eq, gte, inArray } from "drizzle-orm";
+import { reportError } from "../errors";
+import { canUseHome } from "../extensions";
+import { instanceKey } from "../keys";
+import { createProvider, handleMcp, runLoop, serverProviderId, type Tool } from "../llm";
+import { CliMeter } from "../coordinator-cli";
+import { homeSummarySettings, homeTarget, type HomeCliTarget } from "../home/settings";
+import { HOME_CLI_NOTE, HOME_HISTORY, HOME_NOTIFICATIONS, HOME_SYSTEM, type HomeNotification, homePrompt } from "../home/prompt";
+import { HOME_ANSWER_TOOLS, type HomeHost, homeTools } from "../home/tools";
+import { morningSummary } from "../home/summary";
+import { memberProjects, findMembership } from "../routes/projects";
+import { homeUsageId, meteredForTurn, TurnMeter } from "../usage";
+import { hashAgentToken, newAgentToken, sameHash } from "./harness-agent";
+
+/** How long a CLI turn of the home coordinator may take before it counts as failed (as the project coordinator's). */
+const HOME_CLI_TURN_MS = 150_000;
+/** How often a question waiting for the person's computer looks whether it is back. */
+const COMPUTER_CHECK_SEC = 60;
+/** A question waits this long for an offline computer, then the turn shows as failed (with Retry). */
+const COMPUTER_WAIT_MS = 24 * 60 * 60 * 1000;
+/** Home chat messages the apps get at once. */
+const HOME_PAGE = 40;
+
+type MessageRow = {
+  seq: number;
+  id: string;
+  author_kind: HomeMessage["authorKind"];
+  body: string;
+  forward: string | null;
+  stats: string | null;
+  /** JSON HomeSummary, or null. */
+  summary: string | null;
+  created_at: string;
+};
+
+type CliEnd = { ok: boolean; result: string; timedOut?: boolean };
+type CliTurn = { hash: string; tools: Tool[]; meter: CliMeter; finish: (end: CliEnd) => void };
+
+/** Keys in the object's own storage. */
+const TURN_KEY = "turn";
+/** The newest person's message a turn answered. */
+const ANSWERED_KEY = "answered";
+/** The next turn uses the server's model once, because the person asked for it while their computer was away. */
+const SERVER_ONCE_KEY = "server_once";
+/** The local date the last morning summary was written for. */
+const SUMMARY_DAY_KEY = "summary_day";
+
+/**
+ * One instance per person (named by user id): their home coordinator. It keeps the home chat in its
+ * own SQLite and runs one turn at a time, through the agents SDK's queue. A turn reads the person's
+ * projects from D1 and, on the model's request, from each project's own object; it writes only to the
+ * home chat. What reaches a project is what the person tapped: a forward card or a card's option, both
+ * checked here against their membership.
+ */
+export class HomeAgent extends Agent<Env> {
+  static override options = { sendIdentityOnConnect: false };
+
+  private readonly cliTurns = new Map<string, CliTurn>();
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.sql`CREATE TABLE IF NOT EXISTS messages (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      id TEXT NOT NULL UNIQUE,
+      author_kind TEXT NOT NULL,
+      body TEXT NOT NULL,
+      forward TEXT,
+      stats TEXT,
+      summary TEXT,
+      created_at TEXT NOT NULL
+    )`;
+  }
+
+  /** Nobody connects over WebSocket: the apps use the HTTP routes (routes/home.ts). */
+  override shouldSendProtocolMessages(): boolean {
+    return false;
+  }
+
+  private get userId(): string {
+    return this.name;
+  }
+
+  // ---- The chat --------------------------------------------------------------
+
+  /** The newest messages (before `beforeSeq` when paging back), oldest first, and where the turn is. Callable over RPC. */
+  chat(beforeSeq?: number): HomeChat & { firstSeq: number | null } {
+    const rows =
+      beforeSeq === undefined
+        ? this.sql<MessageRow>`SELECT * FROM messages ORDER BY seq DESC LIMIT ${HOME_PAGE + 1}`
+        : this.sql<MessageRow>`SELECT * FROM messages WHERE seq < ${beforeSeq} ORDER BY seq DESC LIMIT ${HOME_PAGE + 1}`;
+    const hasEarlier = rows.length > HOME_PAGE;
+    const page = rows.slice(0, HOME_PAGE).reverse();
+    return { messages: page.map(toMessage), hasEarlier, turn: this.turnState(), firstSeq: page[0]?.seq ?? null };
+  }
+
+  /** A person's message to their home coordinator; a turn answers it. Callable over RPC. */
+  async post(body: string): Promise<HomeChat> {
+    const state = this.turnState();
+    this.insert({ authorKind: "user", body });
+    // A failed turn is not repeated by itself; a new message is a new try. A waiting one keeps waiting.
+    if (state.state === "failed" || state.state === "idle") this.setTurn({ state: "working" });
+    await this.queue("homeTurn", null);
+    return this.chat();
+  }
+
+  /** Tries the failed or waiting turn again. Callable over RPC. */
+  async retryTurn(): Promise<HomeChat> {
+    if (this.pending().length > 0) {
+      this.setTurn({ state: "working" });
+      await this.queue("homeTurn", null);
+    }
+    return this.chat();
+  }
+
+  /** The person asked, while their computer is away, that the server's model answer this once. Callable over RPC. */
+  async askServer(): Promise<HomeChat> {
+    if (this.pending().length > 0) {
+      this.ctx.storage.kv.put(SERVER_ONCE_KEY, true);
+      this.setTurn({ state: "working" });
+      await this.queue("homeTurn", null);
+    }
+    return this.chat();
+  }
+
+  /**
+   * Sends a forward card's text to the project, as the person's message there, maybe to another of
+   * their projects and with the text changed. Callable over RPC.
+   */
+  async sendForward(messageId: string, input: HomeForwardSend): Promise<{ ok: true; chat: HomeChat } | { ok: false; error: string }> {
+    const [row] = this.sql<MessageRow>`SELECT * FROM messages WHERE id = ${messageId}`;
+    const forward = row?.forward ? (JSON.parse(row.forward) as HomeForward) : null;
+    if (!forward) return { ok: false, error: "That card is gone." };
+    if (forward.status !== "proposed") return { ok: false, error: forward.status === "sent" ? "It was sent already." : "It was dismissed." };
+    const projectId = input.projectId ?? forward.projectId;
+    const project = await findMembership(this.env, projectId, this.userId);
+    if (!project) return { ok: false, error: "You are not a member of that project." };
+    const text = input.text ?? forward.text;
+    // Marked first, so a second tap while the project writes cannot send it twice.
+    this.setForward(messageId, { ...forward, projectId, projectName: project.name, text, status: "sent" });
+    try {
+      const agent = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+      const sent = await agent.forwardFromHome(this.userId, text);
+      this.setForward(messageId, { ...forward, projectId, projectName: project.name, text, status: "sent", messageId: sent.id });
+    } catch (err) {
+      this.setForward(messageId, forward);
+      throw err;
+    }
+    return { ok: true, chat: this.chat() };
+  }
+
+  /** The person let a forward card go. Callable over RPC. */
+  dismissForward(messageId: string): HomeChat {
+    const [row] = this.sql<MessageRow>`SELECT * FROM messages WHERE id = ${messageId}`;
+    const forward = row?.forward ? (JSON.parse(row.forward) as HomeForward) : null;
+    if (forward?.status === "proposed") this.setForward(messageId, { ...forward, status: "dismissed" });
+    return this.chat();
+  }
+
+  private setForward(messageId: string, forward: HomeForward) {
+    this.sql`UPDATE messages SET forward = ${JSON.stringify(forward)} WHERE id = ${messageId}`;
+  }
+
+  private insert(input: { authorKind: HomeMessage["authorKind"]; body: string; forward?: HomeForward; stats?: MessageStats; summary?: HomeSummary }): HomeMessage {
+    const id = createId("message");
+    const createdAt = new Date().toISOString();
+    this.sql`INSERT INTO messages (id, author_kind, body, forward, stats, summary, created_at)
+      VALUES (${id}, ${input.authorKind}, ${input.body}, ${input.forward ? JSON.stringify(input.forward) : null},
+        ${input.stats ? JSON.stringify(input.stats) : null}, ${input.summary ? JSON.stringify(input.summary) : null}, ${createdAt})`;
+    return { id, authorKind: input.authorKind, body: input.body, createdAt, ...(input.forward && { forward: input.forward }), ...(input.stats && { stats: input.stats }) };
+  }
+
+  private turnState(): HomeTurnState {
+    return (this.ctx.storage.kv.get<HomeTurnState>(TURN_KEY) as HomeTurnState | undefined) ?? { state: "idle" };
+  }
+
+  private setTurn(state: HomeTurnState) {
+    this.ctx.storage.kv.put(TURN_KEY, state);
+  }
+
+  /** The person's messages no turn has answered yet. */
+  private pending(): MessageRow[] {
+    const answered = (this.ctx.storage.kv.get<number>(ANSWERED_KEY) as number | undefined) ?? 0;
+    return this.sql<MessageRow>`SELECT * FROM messages WHERE author_kind = 'user' AND seq > ${answered} ORDER BY seq`;
+  }
+
+  // ---- Turns -----------------------------------------------------------------
+
+  /** Queue callback: one turn over the person's unanswered messages. */
+  async homeTurn(): Promise<void> {
+    const pending = this.pending();
+    if (pending.length === 0) {
+      if (this.turnState().state === "working") this.setTurn({ state: "idle" });
+      return;
+    }
+    const last = pending.at(-1)!.seq;
+    const serverOnce = this.ctx.storage.kv.get<boolean>(SERVER_ONCE_KEY) === true;
+    this.ctx.storage.kv.delete(SERVER_ONCE_KEY);
+    const target = serverOnce ? ({ kind: "model" } as const) : await homeTarget(this.env, this.userId);
+    if (target.kind === "offline") return this.waitForComputer(target.computer);
+    if (target.kind === "unavailable") return this.setTurn({ state: "failed", reason: target.reason });
+
+    this.setTurn({ state: "working" });
+    try {
+      const fresh = new Set(pending.map((m) => m.id));
+      const done = target.kind === "cli" ? await this.cliTurn(target.target, fresh) : await this.serverTurn(fresh);
+      if (done !== true) return this.setTurn({ state: "failed", reason: done });
+      this.ctx.storage.kv.put(ANSWERED_KEY, last);
+      this.setTurn({ state: "idle" });
+    } catch (err) {
+      this.ctx.waitUntil(reportError(this.env, "agent", "home coordinator turn", err));
+      this.setTurn({ state: "failed", reason: err instanceof Error ? err.message : String(err) });
+      return;
+    }
+    // Messages written while it worked get their own turn.
+    if (this.pending().length > 0) {
+      this.setTurn({ state: "working" });
+      await this.queue("homeTurn", null);
+    }
+  }
+
+  /**
+   * The person's computer is offline: their question waits for it rather than going to the server's
+   * model (İsmail's choice). A check every minute looks whether it is back; after a day it gives up.
+   */
+  private async waitForComputer(computer: string) {
+    const now = this.turnState();
+    const since = now.state === "waiting" ? now.since : new Date().toISOString();
+    if (Date.now() - Date.parse(since) > COMPUTER_WAIT_MS) {
+      this.setTurn({ state: "failed", reason: `${computer} stayed offline for a day. Start myrel-runner on it, then try again.` });
+      return;
+    }
+    this.setTurn({ state: "waiting", computer, since });
+    await this.schedule(COMPUTER_CHECK_SEC, "computerCheck", null, { idempotent: true });
+  }
+
+  /** Scheduled while a question waits for the person's computer. */
+  async computerCheck(): Promise<void> {
+    if (this.turnState().state !== "waiting") return;
+    await this.queue("homeTurn", null);
+  }
+
+  /** The turn's prompt input: the person's projects, latest notifications and the home chat. */
+  private async turnContext(fresh: Set<string>) {
+    const db = createDb(this.env.DB);
+    const [person] = await db.select({ name: schema.user.name }).from(schema.user).where(eq(schema.user.id, this.userId));
+    const projects = await memberProjects(this.env, this.userId);
+    const notifications = await this.notifications(projects, null);
+    const chat = this.sql<MessageRow>`SELECT * FROM (SELECT * FROM messages ORDER BY seq DESC LIMIT ${HOME_HISTORY}) ORDER BY seq`.map(toMessage);
+    const prompt = homePrompt({ personName: person?.name ?? "The person", now: new Date(), projects, notifications, chat, fresh });
+    return { projects, prompt: prompt.length > MAX_TASK_TEXT ? prompt.slice(prompt.length - MAX_TASK_TEXT) : prompt };
+  }
+
+  private async notifications(projects: Project[], since: string | null): Promise<HomeNotification[]> {
+    const ids = projects.map((p) => p.id);
+    if (ids.length === 0) return [];
+    const { notifications: n } = schema;
+    const rows = await createDb(this.env.DB)
+      .select()
+      .from(n)
+      .where(and(eq(n.userId, this.userId), inArray(n.projectId, ids.slice(0, 90)), ...(since ? [gte(n.createdAt, new Date(since))] : [])))
+      .orderBy(desc(n.createdAt))
+      .limit(HOME_NOTIFICATIONS);
+    const names = new Map(projects.map((p) => [p.id, p.name]));
+    return rows.map((r) => ({
+      projectId: r.projectId,
+      projectName: names.get(r.projectId) ?? "",
+      threadId: r.threadId,
+      kind: r.kind,
+      title: r.title,
+      body: r.body,
+      createdAt: r.createdAt.toISOString(),
+      read: r.readAt !== null,
+    }));
+  }
+
+  /** The tools for one turn; `meter` hands each answer its usage so far. */
+  private host(projects: Project[], meter: { take(): MessageStats | null }, answered: { n: number }): HomeHost {
+    const member = new Set(projects.map((p) => p.id));
+    return {
+      projects: () => projects,
+      view: async (projectId) => {
+        if (!member.has(projectId)) return null;
+        return (await getAgentByName(this.env.PROJECT_AGENT, projectId)).homeView();
+      },
+      thread: async (projectId, threadId) => {
+        if (!member.has(projectId)) return null;
+        return (await getAgentByName(this.env.PROJECT_AGENT, projectId)).homeThread(threadId);
+      },
+      notifications: (since) => this.notifications(projects, since),
+      reply: (text) => {
+        answered.n++;
+        this.insert({ authorKind: "agent", body: text, stats: meter.take() ?? undefined });
+      },
+      forward: (project, text) => {
+        answered.n++;
+        this.insert({
+          authorKind: "agent",
+          body: "",
+          forward: { projectId: project.id, projectName: project.name, text, status: "proposed" },
+          stats: meter.take() ?? undefined,
+        });
+      },
+    };
+  }
+
+  /** A turn with the server's open model. True when it answered; otherwise why not. */
+  private async serverTurn(fresh: Set<string>): Promise<true | string> {
+    const allowed = await canUseHome(this.env, this.userId);
+    if (!allowed.ok) return allowed.reason;
+    const provider = createProvider(this.env, undefined, { apiKey: (await instanceKey(this.env, serverProviderId(this.env))) ?? undefined });
+    if (!provider.ok) return provider.reason;
+    const { projects, prompt } = await this.turnContext(fresh);
+    const meter = new TurnMeter(provider.provider.model);
+    const answered = { n: 0 };
+    const result = await runLoop({
+      provider: meteredForTurn(provider.provider, this.env, { projectId: homeUsageId(this.userId), threadId: null, userId: this.userId, agent: "home" }, meter),
+      system: HOME_SYSTEM,
+      prompt,
+      tools: homeTools(this.host(projects, meter, answered)),
+      maxSteps: 8,
+      cacheKey: homeUsageId(this.userId),
+    });
+    // A model that wrote its answer as plain text instead of calling reply still answered.
+    if (answered.n === 0 && result.finalText.trim()) {
+      this.insert({ authorKind: "agent", body: result.finalText.trim(), stats: meter.take() ?? undefined });
+      answered.n++;
+    }
+    return answered.n > 0 ? true : "The model ended its turn without answering. Try again.";
+  }
+
+  /**
+   * A turn with the person's CLI on their computer, without its own tools: the runner starts it and this
+   * waits for it to end, as the project coordinator's CLI turn does. No switch to the server's model when
+   * it fails: the turn shows as failed, with Retry.
+   */
+  private async cliTurn(target: HomeCliTarget, fresh: Set<string>): Promise<true | string> {
+    const { projects, prompt } = await this.turnContext(fresh);
+    const meter = new CliMeter(target.cli, target.computer);
+    const answered = { n: 0 };
+    const tools = homeTools(this.host(projects, meter, answered));
+    const { token, hash } = await newAgentToken();
+    const taskId = createId("task");
+    let finish: (end: CliEnd) => void = () => {};
+    const ended = new Promise<CliEnd>((resolve) => (finish = resolve));
+    this.cliTurns.set(taskId, { hash, tools, meter, finish });
+    const runner = await getAgentByName(this.env.RUNNER_AGENT, target.runnerId);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const name = CLI_NAMES[target.cli];
+    try {
+      const started = await runner.startTask({
+        taskId,
+        projectId: homeUsageId(this.userId),
+        // Required by the protocol; the runner keeps no worktree or session for a coordinator turn.
+        threadId: createId("thread"),
+        folder: target.folder,
+        cli: target.cli,
+        prompt,
+        agent: { mcpPath: `/api/home-mcp/${this.userId}`, token },
+        coordinator: { system: `${HOME_SYSTEM}\n\n${HOME_CLI_NOTE}` },
+        ...(target.model && { model: target.model }),
+        ...(target.account && { account: target.account }),
+      });
+      if (!started.ok) return `${name} on ${target.computer} could not start: ${started.reason}`;
+      const timeout = new Promise<CliEnd>((resolve) => {
+        timer = setTimeout(() => resolve({ ok: false, result: "It took too long.", timedOut: true }), HOME_CLI_TURN_MS);
+      });
+      const end = await Promise.race([ended, timeout]);
+      if (end.timedOut) await runner.cancelTask(taskId).catch(() => {});
+      if (answered.n > 0) return true;
+      const said = end.result.trim().split("\n")[0]?.slice(0, 300);
+      if (end.timedOut) return `${name} on ${target.computer} took too long to answer.`;
+      return `${name} on ${target.computer} ended without answering${said ? `: ${said}` : "."}`;
+    } finally {
+      clearTimeout(timer);
+      this.cliTurns.delete(taskId);
+    }
+  }
+
+  /** One MCP message from the home coordinator's CLI (POST /api/home-mcp/:userId), for a running turn's token only. Callable over RPC. */
+  async homeMcp(token: string, body: unknown): Promise<{ ok: false } | { ok: true; answer: object | null }> {
+    const hash = await hashAgentToken(token);
+    for (const turn of this.cliTurns.values()) {
+      if (sameHash(turn.hash, hash)) return { ok: true, answer: await handleMcp(turn.tools, { name: "myrel", version: "1" }, body) };
+    }
+    return { ok: false };
+  }
+
+  /** The usage a CLI turn reported so far, from its runner. Callable over RPC. */
+  cliUsage(taskId: string, usage: CliUsage): void {
+    this.cliTurns.get(taskId)?.meter.update(usage);
+  }
+
+  /** A CLI turn ended on the computer (or its runner restarted). Callable over RPC. */
+  cliDone(taskId: string, end: { ok: boolean; result: string }): void {
+    this.cliTurns.get(taskId)?.finish(end);
+  }
+
+  // ---- Morning summary -------------------------------------------------------
+
+  /** Turns the hourly look for the morning summary on or off, as the person's setting says. Callable over RPC. */
+  async summaryChanged(): Promise<void> {
+    const settings = await homeSummarySettings(this.env, this.userId);
+    for (const s of this.getSchedules()) {
+      if (s.callback === "summaryCheck") await this.cancelSchedule(s.id);
+    }
+    if (settings.enabled) await this.schedule("0 * * * *", "summaryCheck", null);
+  }
+
+  /** Every hour while the summary is on: writes it once a day, at the person's hour in their time zone. */
+  async summaryCheck(): Promise<void> {
+    const settings = await homeSummarySettings(this.env, this.userId);
+    if (!settings.enabled) return;
+    const local = localTime(new Date(), settings.timezone);
+    if (local.hour !== settings.hour || this.ctx.storage.kv.get<string>(SUMMARY_DAY_KEY) === local.day) return;
+    this.ctx.storage.kv.put(SUMMARY_DAY_KEY, local.day);
+    await this.writeSummary();
+  }
+
+  /** Writes the morning summary now (also when the person asks for it from Settings). Callable over RPC. */
+  async writeSummary(): Promise<HomeChat> {
+    const projects = await memberProjects(this.env, this.userId);
+    const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    const summary = morningSummary(projects, await this.notifications(projects, since));
+    this.insert({ authorKind: "agent", body: "", summary });
+    return this.chat();
+  }
+}
+
+function toMessage(r: MessageRow): HomeMessage {
+  return {
+    id: r.id,
+    authorKind: r.author_kind,
+    body: r.body,
+    createdAt: r.created_at,
+    ...(r.forward && { forward: JSON.parse(r.forward) as HomeForward }),
+    ...(r.stats && { stats: JSON.parse(r.stats) as MessageStats }),
+    ...(r.summary && { summary: JSON.parse(r.summary) as HomeSummary }),
+  };
+}
+
+/** The hour and the date in a time zone; an unknown zone counts as UTC. */
+export function localTime(at: Date, timezone: string): { hour: number; day: string } {
+  let zone = timezone;
+  try {
+    new Intl.DateTimeFormat("en-CA", { timeZone: zone });
+  } catch {
+    zone = "UTC";
+  }
+  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hourCycle: "h23" }).formatToParts(at);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+  return { hour: Number(get("hour")), day: `${get("year")}-${get("month")}-${get("day")}` };
+}

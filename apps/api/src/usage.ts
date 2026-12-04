@@ -6,11 +6,17 @@ import { type CallRecord, costMicros, DEFAULT_PRICES, type LlmEnv, metered, type
 
 /** Who a turn's model calls are billed to. */
 export type UsageContext = {
+  /** A project's id; the home coordinator's calls use homeUsageId(userId), which no project has. */
   projectId: string;
   threadId: string | null;
   userId: string | null;
-  agent: "coordinator" | "thread";
+  agent: "coordinator" | "thread" | "home";
 };
+
+/** The project id the home coordinator's usage rows carry: no project's, so they show in no project's usage. */
+export function homeUsageId(userId: string): string {
+  return `home:${userId}`;
+}
 
 /**
  * Sums a turn's model calls between the agent's messages, so each message can
@@ -91,6 +97,8 @@ export function callCostMicros(call: CallRecord, prices: Record<string, Price>):
  * A project that is gone counts as on the service's key, billed to nobody in particular.
  */
 async function billing(d1: D1Database, projectId: string): Promise<{ billedTo: string | null; serviceKey: boolean }> {
+  // The home coordinator works on the server's key for its person, so it counts against their own plan.
+  if (projectId.startsWith("home:")) return { billedTo: projectId.slice("home:".length), serviceKey: true };
   const row = await d1
     .prepare(
       `SELECT p.created_by AS owner, (p.llm_key_id IS NULL OR p.llm_key_id IN (SELECT id FROM api_keys WHERE owner_id IS NULL)) AS service

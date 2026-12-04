@@ -23,6 +23,8 @@ import {
   type DecisionPick,
   decisionsIn,
   decisionState,
+  openCards as openCardsOf,
+  withoutDecisions,
   MAX_OWN_ANSWER,
   type MarkMemoryInput,
   MEMORY_INDEX,
@@ -106,6 +108,7 @@ import type { VisualCheckRole } from "../checks/loop";
 import { CODE_REVIEW_ID, type CodeReviewRole } from "../checks/review";
 import { answerLine, relayLine } from "./relay-line";
 import { workspaceClis } from "../runners";
+import { clip, type HomeChatLine, type HomeProjectView, type HomeThreadLine, type HomeThreadView, type ProjectOpenCard } from "../home/view";
 import { type RoutineHost, routineTools } from "./routine-tools";
 import { GOAL_CHECK_SEC, GOAL_MAX_IDLE, GOAL_MAX_THREADS, GOAL_MAX_WAKES, type Goal, goalBudgetOut, type GoalHost, goalSpendText, goalTools } from "./goal";
 import { projectBudgets } from "../projects/budgets";
@@ -135,6 +138,8 @@ type MessageRow = {
   clis: string | null;
   /** JSON DecisionPick, or null. */
   pick: string | null;
+  /** Message.via ("home"), or null. */
+  via: string | null;
   /** When its author last changed the text, or null. */
   edited_at: string | null;
   created_at: string;
@@ -208,6 +213,7 @@ export type NewMessage = Pick<Message, "threadId" | "authorKind" | "authorId" | 
   relay?: MessageRelay;
   clis?: string[];
   pick?: DecisionPick;
+  via?: Message["via"];
 };
 
 export type ThreadPatch = Partial<
@@ -361,6 +367,8 @@ export class ProjectAgent extends Agent<Env> {
     if (!columns.some((c) => c.name === "edited_at")) this.sql`ALTER TABLE messages ADD COLUMN edited_at TEXT`;
     // Added with picks that name the decision card they answer.
     if (!columns.some((c) => c.name === "pick")) this.sql`ALTER TABLE messages ADD COLUMN pick TEXT`;
+    // Added with the home coordinator: a person's message sent from a forward card on the home page.
+    if (!columns.some((c) => c.name === "via")) this.sql`ALTER TABLE messages ADD COLUMN via TEXT`;
     // A thread's messages, for its summary and (later) for paging a thread from its newest message.
     this.sql`CREATE INDEX IF NOT EXISTS messages_thread ON messages (thread_id, seq)`;
     this.sql`CREATE TABLE IF NOT EXISTS threads (
@@ -719,11 +727,11 @@ export class ProjectAgent extends Agent<Env> {
     const stored = attachments.length ? JSON.stringify(attachments) : null;
     const artifacts = input.artifacts?.length ? input.artifacts : undefined;
     const [row] = this.sql<{ seq: number }>`
-      INSERT INTO messages (id, thread_id, author_kind, author_id, body, attachments, artifacts, stats, relay, clis, pick, created_at)
+      INSERT INTO messages (id, thread_id, author_kind, author_id, body, attachments, artifacts, stats, relay, clis, pick, via, created_at)
       VALUES (${id}, ${input.threadId}, ${input.authorKind}, ${input.authorId}, ${input.body}, ${stored},
         ${artifacts ? JSON.stringify(artifacts) : null}, ${input.stats ? JSON.stringify(input.stats) : null},
         ${input.relay ? JSON.stringify(input.relay) : null}, ${input.clis?.length ? JSON.stringify(input.clis) : null},
-        ${input.pick ? JSON.stringify(input.pick) : null}, ${createdAt})
+        ${input.pick ? JSON.stringify(input.pick) : null}, ${input.via ?? null}, ${createdAt})
       RETURNING seq`;
     const { artifacts: _, ...rest } = input;
     const message: Message = {
@@ -754,6 +762,129 @@ export class ProjectAgent extends Agent<Env> {
     const message = this.sendMessage({ threadId, authorKind: "user", authorId: userId, body });
     await this.threadMessageArrived(message, userId);
     return message;
+  }
+
+  // ---- Home coordinator ------------------------------------------------------
+  // The person's home coordinator reads the project through these; it writes only what the person
+  // themselves tapped on the home page (a forward card, a card's option). Callers check membership.
+
+  /** How the project is doing, for a member's home coordinator (get_project). Callable over RPC. */
+  async homeView(): Promise<HomeProjectView> {
+    const { names } = await this.directory();
+    const pulls = await listPullRequests(this.env.DB, this.name).catch(() => [] as PullRequest[]);
+    const threads: HomeThreadLine[] = [];
+    for (const t of this.listThreads()) {
+      if (t.resolved || t.parentId) continue;
+      const [last] = this.sql<Pick<MessageRow, "body">>`
+        SELECT body FROM messages WHERE thread_id = ${t.id} AND author_kind = 'agent' ORDER BY seq DESC LIMIT 1`;
+      const reply = last && !isPlanMessage(last.body) ? clip(withoutDecisions(last.body), 400) : null;
+      const plan = t.statusText ? checklistStep(t.statusText) : null;
+      threads.push({
+        id: t.id,
+        title: clip(t.title, 120),
+        status: t.status,
+        needs: t.needs,
+        cards: t.summary?.waiting ?? 0,
+        step: plan?.step ? clip([plan.progress, plan.step].filter(Boolean).join(" "), 120) : null,
+        lastReply: reply || null,
+        pullRequests: pulls
+          .filter((p) => p.threadId === t.id && p.state === "open")
+          .map(({ number, title, state, checks, url }) => ({ number, title: clip(title, 120), state, checks, url })),
+        updatedAt: t.updatedAt,
+      });
+    }
+    const weekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+    const finished = this.sql<Pick<ThreadRow, "id" | "title" | "updated_at">>`
+      SELECT id, title, updated_at FROM threads WHERE resolved = 1 AND parent_id IS NULL AND updated_at >= ${weekAgo}
+      ORDER BY updated_at DESC LIMIT 8`.map((r) => ({ id: r.id, title: clip(r.title, 120), updatedAt: r.updated_at }));
+    const chat = this.sql<MessageRow>`
+      SELECT * FROM (SELECT * FROM messages WHERE thread_id IS NULL ORDER BY seq DESC LIMIT 6) ORDER BY seq`.map((r) =>
+      this.homeLine(this.toMessage(r), names, 300),
+    );
+    const goal = this.getGoal();
+    return { goal: goal ? clip(goal.text, 300) : null, threads, finished, chat };
+  }
+
+  /** One thread in more detail, for a member's home coordinator (get_thread). Callable over RPC. */
+  async homeThread(threadId: string): Promise<HomeThreadView | null> {
+    const thread = this.getThread(threadId);
+    if (!thread) return null;
+    const { names } = await this.directory();
+    const all = this.sql<MessageRow>`SELECT * FROM messages WHERE thread_id = ${threadId} ORDER BY seq`.map((r) => this.toMessage(r));
+    const { answers } = decisionState(all);
+    const openCards = openCardsOf(answers).flatMap(({ messageId, card }) => {
+      const decision = decisionsIn(all.find((m) => m.id === messageId)?.body ?? "")[card];
+      return decision ? [{ question: decision.question, options: decision.options.map((o) => o.label) }] : [];
+    });
+    const messages = all
+      .filter((m) => !isPlanMessage(m.body))
+      .slice(-12)
+      .map((m) => this.homeLine(m, names, 1500));
+    return { title: thread.title, status: thread.status, needs: thread.needs, resolved: thread.resolved, messages, openCards };
+  }
+
+  /** Cards still waiting for people in open threads and the project chat, oldest first. Callable over RPC. */
+  homeCards(): ProjectOpenCard[] {
+    const found: ProjectOpenCard[] = [];
+    const scan = (threadId: string | null, threadTitle: string | null) => {
+      const all = (
+        threadId === null
+          ? this.sql<MessageRow>`SELECT * FROM messages WHERE thread_id IS NULL ORDER BY seq`
+          : this.sql<MessageRow>`SELECT * FROM messages WHERE thread_id = ${threadId} ORDER BY seq`
+      ).map((r) => this.toMessage(r));
+      for (const { messageId, card } of openCardsOf(decisionState(all).answers)) {
+        const message = all.find((m) => m.id === messageId);
+        const decision = message && decisionsIn(message.body)[card];
+        if (decision) found.push({ threadId, threadTitle, messageId, card, decision, createdAt: message.createdAt });
+      }
+    };
+    scan(null, null);
+    for (const t of this.listThreads()) {
+      if (!t.resolved && (t.summary?.waiting ?? 0) > 0) scan(t.id, t.title);
+    }
+    return found;
+  }
+
+  /**
+   * A member tapped one of a card's options on the home page: their pick, as if tapped in the project.
+   * Only an option's label, never their own words (those are written in the thread). Callable over RPC.
+   */
+  async pickFromHome(userId: string, input: { messageId: string; card: number; label: string }): Promise<{ ok: true } | { ok: false; error: string }> {
+    const target = this.getMessage(input.messageId);
+    if (!target || target.authorKind !== "agent") return { ok: false, error: "That card is gone." };
+    if (target.threadId && !this.getThread(target.threadId)) return { ok: false, error: "That card is gone." };
+    const decision = decisionsIn(target.body)[input.card];
+    const option = decision?.options.find((o) => o.label.trim().toLocaleLowerCase() === input.label.trim().toLocaleLowerCase());
+    if (!decision || !option) return { ok: false, error: "That is not one of the card's options." };
+    const after = this.sql<MessageRow>`SELECT * FROM messages WHERE thread_id IS ${target.threadId} AND seq > ${target.seq} ORDER BY seq`.map((r) =>
+      this.toMessage(r),
+    );
+    // A card Myrel acts on itself cannot be answered twice; an agent's own question can change its answer.
+    const answered = decisionState([target, ...after]).answers.get(target.id)?.[input.card] !== undefined;
+    if (answered && !decision.fromAgent) return { ok: false, error: "That card was answered already." };
+    const pick = this.checkedPick({ messageId: target.id, card: input.card }, target.threadId, option.label);
+    if (!pick) return { ok: false, error: "That card cannot be answered from here." };
+    const message = this.sendMessage({ threadId: target.threadId, authorKind: "user", authorId: userId, body: option.label, pick });
+    if (message.threadId) await this.threadMessageArrived(message, userId);
+    else await this.notifyCoordinator({ kind: "message", messageId: message.id });
+    return { ok: true };
+  }
+
+  /**
+   * A member sent their home coordinator's forward card to this project: their own message in the
+   * project chat, marked as sent from home, which the coordinator takes like any other. Callable over RPC.
+   */
+  async forwardFromHome(userId: string, body: string): Promise<Message> {
+    const message = this.sendMessage({ threadId: null, authorKind: "user", authorId: userId, body, via: "home" });
+    await this.notifyCoordinator({ kind: "message", messageId: message.id });
+    return message;
+  }
+
+  private homeLine(m: Message, names: Record<string, string>, max: number): HomeChatLine {
+    const author =
+      m.authorKind === "user" ? (names[m.authorId] ?? "A member") : m.authorKind === "system" ? "Myrel" : m.threadId ? "Thread agent" : "Coordinator";
+    const text = clip(withoutDecisions(m.body), max) || (decisionsIn(m.body).length ? "(asked people on a card)" : "");
+    return { author, kind: m.authorKind, text, createdAt: m.createdAt };
   }
 
   /** A person's message in a thread: a finished thread picks up again, and its agent wakes. */
@@ -2775,6 +2906,7 @@ export class ProjectAgent extends Agent<Env> {
       ...(r.relay && { relay: JSON.parse(r.relay) as MessageRelay }),
       ...(r.clis && { clis: JSON.parse(r.clis) as string[] }),
       ...(r.pick && { pick: JSON.parse(r.pick) as DecisionPick }),
+      ...(r.via === "home" && { via: "home" as const }),
       seq: r.seq,
       createdAt: r.created_at,
       ...(r.edited_at && { editedAt: r.edited_at }),
