@@ -1,3 +1,4 @@
+import { useT } from "@myrel/i18n/react";
 import type { ReactNode, SelectHTMLAttributes } from "react";
 
 /** A titled block on a settings page. */
@@ -55,4 +56,15 @@ export function Badge({ children }: { children: ReactNode }) {
 
 export function Notice({ tone = "bad", children }: { tone?: "bad" | "ok"; children: ReactNode }) {
   return <p className={`text-[13px] ${tone === "ok" ? "text-ok" : "text-bad"}`}>{children}</p>;
+}
+
+/** "How does it work?": the longer explanation, folded away until asked for. */
+export function HowItWorks({ children }: { children: ReactNode }) {
+  const t = useT();
+  return (
+    <details className="text-[13px]">
+      <summary className="cursor-pointer text-accent">{t("projectSettings.howItWorks")}</summary>
+      <div className="mt-2 space-y-2 text-xs text-subtle">{children}</div>
+    </details>
+  );
 }

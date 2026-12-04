@@ -24,17 +24,26 @@ export function FolderPicker({
   runner,
   onShared,
   onCancel,
+  initialPath,
+  action,
   className,
 }: {
   runner: Runner;
   onShared?: (path: string) => void;
   onCancel: () => void;
+  /** The folder it opens in; the computer's home folder when left out. */
+  initialPath?: string;
+  /**
+   * What picking does for a project: the button says "Use myrel" or "Add myrel", sharing the folder
+   * first when needed. Without it the picker only shares folders (Devices).
+   */
+  action?: "use" | "add";
   className?: string;
 }) {
   const t = useT();
   const queryClient = useQueryClient();
   // undefined: the computer's home folder.
-  const [path, setPath] = useState<string | undefined>();
+  const [path, setPath] = useState<string | undefined>(initialPath);
   const [typed, setTyped] = useState<string | null>(null);
   // The new folder's name while one is being made here, null otherwise.
   const [naming, setNaming] = useState<string | null>(null);
@@ -209,7 +218,19 @@ export function FolderPicker({
         <GhostButton type="button" onClick={onCancel}>
           {t("folderPicker.cancel")}
         </GhostButton>
-        {current && shared.has(current.path) ? (
+        {action ? (
+          <Button
+            type="button"
+            disabled={tooBroad || share.isPending}
+            onClick={() => current && (shared.has(current.path) ? onShared?.(current.path) : share.mutate(current.path))}
+          >
+            {share.isPending
+              ? t("folderPicker.sharing")
+              : current && !tooBroad
+                ? t(action === "use" ? "folderPicker.useNamed" : "folderPicker.addNamed", { name: folderLabel(current.path) })
+                : t(action === "use" ? "folderPicker.use" : "folderPicker.add")}
+          </Button>
+        ) : current && shared.has(current.path) ? (
           <Button type="button" onClick={() => onShared?.(current.path)} disabled={!onShared}>
             {t("folderPicker.alreadyShared")}
           </Button>

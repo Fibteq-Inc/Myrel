@@ -162,7 +162,7 @@ export function ChecksSettings({ projectId, canManage }: { projectId: string; ca
 }
 
 /** "How does it work?": the longer explanation, shown when tapped. */
-function HowItWorks({ texts }: { texts: string[] }) {
+export function HowItWorks({ texts }: { texts: string[] }) {
   const t = useT();
   const styles = useStyles();
   const [open, setOpen] = useState(false);

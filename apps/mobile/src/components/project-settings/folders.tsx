@@ -3,7 +3,7 @@ import { useI18n, useT } from "@myrel/i18n/react";
 import { CLI_NAMES, type CliId, type Project, type ProjectWorkspace, type Runner } from "@myrel/protocol";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as WebBrowser from "expo-web-browser";
-import { ArrowUp, Check, ChevronRight, Folder, FolderPlus, House, X } from "lucide-react-native";
+import { ArrowUp, Check, ChevronRight, Ellipsis, Folder, FolderPlus, House, Laptop, Monitor, Star, Trash2, X } from "lucide-react-native";
 import { type ReactNode, useState } from "react";
 import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -12,8 +12,10 @@ import { memoryLow, usageSummary } from "../../lib/format";
 import { runnersQueryKey, workspaceQueryKey } from "../../lib/queries";
 import { useSession } from "../../lib/session";
 import { makeStyles, mono, radius, useColors } from "../../theme";
+import { Option, Sheet } from "../cli-picker";
 import { Notice, Section } from "../settings-section";
 import { Button, errorMessage, Input, Spinner } from "../ui";
+import { HowItWorks } from "./general";
 
 /** Whether this computer can browse and share folders from the app right now, and why not (as on the web). */
 function folderPickerBlocker(runner: Runner, t: Translate): string | null {
@@ -38,14 +40,13 @@ function useRefreshFolders(projectId: string) {
 }
 
 /**
- * The folders on the person's computers the project's agent may work in: on each computer in the
- * project, its main folder and any others, as in the web's Work tab. Anything outside them, Claude
- * Code asks about in the thread first. Members who cannot change them still see every computer.
+ * The project's computers, each in its own card with the folders the agent may work in there, as on
+ * the web's Work tab: its main folder and any others. Anything outside them, Claude Code asks about
+ * in the thread first. Members who cannot change them still see every computer; the main folder, the
+ * CLI and new folders are changed only by the computer's owner, since they are browsed through its runner.
  */
 export function FolderSettings({ project, canManage }: { project: Project; canManage: boolean }) {
   const t = useT();
-  const { locale } = useI18n();
-  const colors = useColors();
   const styles = useStyles();
   const { api, server } = useSession();
   const refresh = useRefreshFolders(project.id);
@@ -53,22 +54,32 @@ export function FolderSettings({ project, canManage }: { project: Project; canMa
     queryKey: [...workspaceQueryKey(server, project.id), "all"],
     queryFn: () => api.getWorkspaces(project.id),
   });
-  const { data: runners = [] } = useQuery({ queryKey: runnersQueryKey(server), queryFn: () => api.listRunners(), enabled: canManage });
-  // connect: the folder form, on the computer it was opened from; pick: browsing for another folder on one computer.
-  const [mode, setMode] = useState<
-    { kind: "idle" } | { kind: "connect"; workspace: ProjectWorkspace | null } | { kind: "pick"; runnerId: string }
-  >({ kind: "idle" });
-  const add = useMutation({
-    mutationFn: ({ path, runnerId }: { path: string; runnerId: string }) => api.addWorkspaceFolder(project.id, path, runnerId),
-    onSuccess: async () => {
-      setMode({ kind: "idle" });
-      await refresh();
-    },
+  // Only the person's own computers: the ones whose folders and CLIs they can change.
+  const { data: runners = [], isPending: runnersPending } = useQuery({
+    queryKey: runnersQueryKey(server),
+    queryFn: () => api.listRunners(),
+    enabled: canManage,
   });
-  const remove = useMutation({
+  const [joining, setJoining] = useState(false);
+  const addFolder = useMutation({
+    mutationFn: ({ path, runnerId }: { path: string; runnerId: string }) => api.addWorkspaceFolder(project.id, path, runnerId),
+    onSuccess: refresh,
+  });
+  const removeFolder = useMutation({
     mutationFn: ({ path, runnerId }: { path: string; runnerId: string }) => api.removeWorkspaceFolder(project.id, path, runnerId),
     onSuccess: refresh,
   });
+  // A computer's main folder and CLI go together: changing one sends both, and a new computer joins this way.
+  const setMain = useMutation({
+    mutationFn: (input: { runnerId: string; path: string; cli: CliId }) => api.setWorkspace(project.id, { ...input, add: true }),
+    onSuccess: async () => {
+      setJoining(false);
+      await refresh();
+    },
+  });
+  const makeDefault = useMutation({ mutationFn: (runnerId: string) => api.setDefaultWorkspace(project.id, runnerId), onSuccess: refresh });
+  const removeComputer = useMutation({ mutationFn: (runnerId: string) => api.clearWorkspace(project.id, runnerId), onSuccess: refresh });
+  const error = addFolder.error ?? removeFolder.error ?? setMain.error ?? makeDefault.error ?? removeComputer.error;
 
   if (isPending) {
     return (
@@ -78,226 +89,398 @@ export function FolderSettings({ project, canManage }: { project: Project; canMa
     );
   }
   const hint = canManage ? t("projectFolders.description") : `${t("projectFolders.description")} ${t("projectFolders.readOnly")}`;
-
-  if (workspaces.length === 0 || mode.kind === "connect") {
-    return (
-      <Section title={t("projectFolders.title")} hint={hint}>
-        {mode.kind === "connect" ? (
-          <WorkspaceForm project={project} workspace={mode.workspace} onDone={() => setMode({ kind: "idle" })} />
-        ) : (
-          <View style={{ gap: 10 }}>
-            <Text style={styles.sub}>{t("projectFolders.cloud")}</Text>
-            {canManage && <Button onPress={() => setMode({ kind: "connect", workspace: null })}>{t("projectFolders.connect")}</Button>}
-          </View>
-        )}
-      </Section>
-    );
-  }
-
   const several = workspaces.length > 1;
-  const main = workspaces.find((w) => w.isDefault) ?? workspaces[0]!;
-  const mainCli = CLI_NAMES[main.cli] ?? main.cli;
-  const confirmRemove = (path: string, runnerId: string) =>
-    Alert.alert(t("projectFolders.remove", { path }), undefined, [
-      { text: t("mobile.cancel"), style: "cancel" },
-      { text: t("members.remove"), style: "destructive", onPress: () => remove.mutate({ path, runnerId }) },
-    ]);
-  const picking = mode.kind === "pick" ? runners.find((r) => r.id === mode.runnerId) : undefined;
+  const outside = runners.filter((r) => !workspaces.some((w) => w.runnerId === r.id));
 
   return (
     <Section title={t("projectFolders.title")} hint={hint}>
-      {several && <Text style={[styles.sub, { marginBottom: 4 }]}>{t("localFolder.severalHint")}</Text>}
-      {workspaces.map((workspace, i) => {
-        // Folders are browsed through the computer's runner, so only its owner adds them.
-        const runner = runners.find((r) => r.id === workspace.runnerId);
-        const blocker = runner ? folderPickerBlocker(runner, t) : null;
-        const cli = CLI_NAMES[workspace.cli] ?? workspace.cli;
-        return (
-          <View key={workspace.runnerId} style={i > 0 && styles.computer}>
-            <View style={styles.row}>
-              <Folder size={16} color={colors.muted} />
-              <View style={{ flex: 1, gap: 2 }}>
-                <View style={styles.titleLine}>
-                  <OnlineDot online={workspace.online} />
-                  <Text style={[styles.name, { flexShrink: 1 }]} numberOfLines={1}>
-                    {folderName(workspace.path)}
-                  </Text>
-                  {several && workspace.isDefault && <Text style={styles.badge}>{t("localFolder.default")}</Text>}
-                </View>
-                <Text style={styles.sub}>
-                  {t("projectFolders.main")} · {t("projectFolders.mainHint", { computer: workspace.runnerName, cli })}
-                  {!workspace.online && ` · ${t("localFolder.offline")}`}
-                </Text>
-                {workspace.online && workspace.stats && (
-                  <Text style={[styles.sub, memoryLow(workspace.stats) && { color: colors.bad }]}>{usageSummary(workspace.stats, t, locale)}</Text>
-                )}
-                <FolderPath path={workspace.path} />
+      <View style={{ gap: 12 }}>
+        {workspaces.length === 0 && !joining && <Text style={styles.sub}>{t("projectFolders.cloud")}</Text>}
+
+        {workspaces.map((workspace) => {
+          const runner = canManage ? runners.find((r) => r.id === workspace.runnerId) : undefined;
+          return (
+            <ComputerCard
+              key={workspace.runnerId}
+              workspace={workspace}
+              runner={runner}
+              several={several}
+              canManage={canManage}
+              notOwn={canManage && !runnersPending && !runner}
+              busy={setMain.isPending || addFolder.isPending}
+              onMain={(path, cli) => setMain.mutate({ runnerId: workspace.runnerId, path, cli })}
+              onAdd={(path) => addFolder.mutate({ path, runnerId: workspace.runnerId })}
+              onRemoveFolder={(path) =>
+                Alert.alert(t("projectFolders.remove", { path }), undefined, [
+                  { text: t("mobile.cancel"), style: "cancel" },
+                  { text: t("members.remove"), style: "destructive", onPress: () => removeFolder.mutate({ path, runnerId: workspace.runnerId }) },
+                ])
+              }
+              onMakeDefault={() => makeDefault.mutate(workspace.runnerId)}
+              onRemove={() =>
+                Alert.alert(t("projectFolders.removeComputerTitle", { computer: workspace.runnerName }), t("projectFolders.removeComputerBody"), [
+                  { text: t("mobile.cancel"), style: "cancel" },
+                  { text: t("projectFolders.removeComputerAction"), style: "destructive", onPress: () => removeComputer.mutate(workspace.runnerId) },
+                ])
+              }
+            />
+          );
+        })}
+
+        {canManage &&
+          !runnersPending &&
+          (runners.length === 0 ? (
+            workspaces.length === 0 && (
+              <View style={{ gap: 10 }}>
+                <Text style={styles.body}>{t("localFolder.connectFirst")}</Text>
+                {/* Connecting a computer happens on Devices, which the phone app does not have yet. */}
+                <Button onPress={() => void WebBrowser.openBrowserAsync(appPage(`${server}/devices`))}>{t("localFolder.connectComputer")}</Button>
               </View>
-              {canManage && (
-                <Pressable accessibilityRole="button" hitSlop={8} onPress={() => setMode({ kind: "connect", workspace })}>
-                  <Text style={styles.action}>{t("projectFolders.change")}</Text>
-                </Pressable>
-              )}
-            </View>
-            {workspace.folders.map((path) => (
-              <View key={path} style={styles.row}>
-                <Folder size={16} color={colors.subtle} />
-                <View style={{ flex: 1, gap: 2 }}>
-                  <Text style={styles.name} numberOfLines={1}>
-                    {folderName(path)} <Text style={styles.sub}>{t("projectFolders.other")}</Text>
-                  </Text>
-                  <FolderPath path={path} />
-                </View>
-                {canManage && (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={t("projectFolders.remove", { path })}
-                    hitSlop={8}
-                    disabled={remove.isPending}
-                    onPress={() => confirmRemove(path, workspace.runnerId)}
-                  >
-                    <X size={16} color={colors.subtle} />
-                  </Pressable>
-                )}
-              </View>
-            ))}
-            {canManage &&
-              runner &&
-              (blocker ? (
-                <Text style={[styles.sub, { marginTop: 4 }]}>{blocker}</Text>
-              ) : (
-                <Button variant="ghost" onPress={() => setMode({ kind: "pick", runnerId: workspace.runnerId })} style={{ marginTop: 4 }}>
-                  {several ? t("projectFolders.addOn", { computer: workspace.runnerName }) : t("projectFolders.add")}
+            )
+          ) : joining && outside.length > 0 ? (
+            <JoinComputer
+              computers={outside}
+              busy={setMain.isPending}
+              onSave={(runnerId, path, cli) => setMain.mutate({ runnerId, path, cli })}
+              onCancel={() => setJoining(false)}
+            />
+          ) : (
+            outside.length > 0 && (
+              <View style={{ gap: 4 }}>
+                <Button variant="ghost" onPress={() => setJoining(true)}>
+                  {t("projectFolders.addComputer")}
                 </Button>
-              ))}
-          </View>
-        );
-      })}
-      <Text style={[styles.sub, { marginTop: 8 }]}>
-        {main.cli === "claude" ? t("projectFolders.asksClaude") : t("projectFolders.asksOther", { cli: mainCli })}
-      </Text>
-      {(add.error || remove.error) && <Notice tone="bad">{errorMessage(add.error ?? remove.error, t("common.error"))}</Notice>}
-      {picking && (
-        <FolderPicker
-          runner={picking}
-          onShared={(path) => add.mutate({ path, runnerId: picking.id })}
-          onCancel={() => setMode({ kind: "idle" })}
-        />
-      )}
+                <Text style={[styles.sub, { textAlign: "center" }]} numberOfLines={2}>
+                  {t("projectFolders.canJoin", { names: outside.map((r) => r.name).join(", ") })}
+                </Text>
+              </View>
+            )
+          ))}
+
+        {workspaces.length > 0 && (
+          <HowItWorks texts={[t("projectFolders.howDefault"), t("projectFolders.howFolders"), t("projectFolders.howAsk")]} />
+        )}
+        {error && <Notice tone="bad">{errorMessage(error, t("common.error"))}</Notice>}
+      </View>
     </Section>
   );
 }
 
-/** Connects or changes the project's folder on one of the person's computers, as the web's WorkspaceForm. */
-function WorkspaceForm({ project, workspace, onDone }: { project: Project; workspace: ProjectWorkspace | null; onDone: () => void }) {
+/** One computer of the project: its name, CLI and usage on top, its folders below. */
+function ComputerCard({
+  workspace,
+  runner,
+  several,
+  canManage,
+  notOwn,
+  busy,
+  onMain,
+  onAdd,
+  onRemoveFolder,
+  onMakeDefault,
+  onRemove,
+}: {
+  workspace: ProjectWorkspace;
+  /** The computer, when it is the person's own and they may change the project's folders. */
+  runner?: Runner;
+  several: boolean;
+  canManage: boolean;
+  notOwn: boolean;
+  busy: boolean;
+  onMain: (path: string, cli: CliId) => void;
+  onAdd: (path: string) => void;
+  onRemoveFolder: (path: string) => void;
+  onMakeDefault: () => void;
+  onRemove: () => void;
+}) {
   const t = useT();
   const { locale } = useI18n();
   const colors = useColors();
   const styles = useStyles();
-  const { api, server } = useSession();
-  const refresh = useRefreshFolders(project.id);
-  const { data: runners = [], isPending } = useQuery({ queryKey: runnersQueryKey(server), queryFn: () => api.listRunners() });
-  const { data: workspaces = [] } = useQuery({
-    queryKey: [...workspaceQueryKey(server, project.id), "all"],
-    queryFn: () => api.getWorkspaces(project.id),
-  });
-  const [runnerId, setRunnerId] = useState(workspace?.runnerId ?? "");
-  const [pickedPath, setPath] = useState(workspace?.path ?? "");
-  const [pickedCli, setCli] = useState<CliId | "">(workspace?.cli ?? "");
-  const [browsing, setBrowsing] = useState(false);
-
-  // Fall back to the first computer, its first folder and its first CLI.
-  const runner = runners.find((r) => r.id === runnerId) ?? runners[0];
-  const path = runner?.folders.some((f) => f.path === pickedPath) ? pickedPath : (runner?.folders[0]?.path ?? "");
-  const cli = runner?.clis.some((c) => c.id === pickedCli) ? pickedCli : (runner?.clis[0]?.id ?? "");
-  // This computer's local folder in the project, when it has one: the form changes that one.
-  const inProject = workspaces.find((w) => w.runnerId === runner?.id);
-  const pickRunner = (id: string) => {
-    const w = workspaces.find((x) => x.runnerId === id);
-    setRunnerId(id);
-    setPath(w?.path ?? "");
-    setCli(w?.cli ?? "");
+  // main/add: picking the main folder or one more; menu: the ⋯ actions; cli: the CLI list.
+  const [open, setOpen] = useState<"main" | "add" | "menu" | "cli" | null>(null);
+  const blocker = runner ? folderPickerBlocker(runner, t) : null;
+  // An offline or older runner cannot browse, but its already shared folders can still be chosen.
+  const canChange = !!runner && (!blocker || runner.folders.length > 0);
+  const cliName = CLI_NAMES[workspace.cli] ?? workspace.cli;
+  const computer = workspace.runnerName;
+  const Icon = runner?.platform === "darwin" ? Laptop : Monitor;
+  const picking = open === "main" || open === "add" ? open : null;
+  const pick = (path: string) => {
+    setOpen(null);
+    if (picking === "main") onMain(path, workspace.cli);
+    else onAdd(path);
   };
-  const done = async () => {
-    await refresh();
-    onDone();
-  };
-  // A computer's folder goes next to the project's others; the first one is the default.
-  const save = useMutation({
-    mutationFn: () => api.setWorkspace(project.id, { runnerId: runner!.id, path, cli: cli as CliId, add: true }),
-    onSuccess: done,
-  });
-  const clear = useMutation({ mutationFn: () => api.clearWorkspace(project.id, runner!.id), onSuccess: done });
-  const makeDefault = useMutation({ mutationFn: () => api.setDefaultWorkspace(project.id, runner!.id), onSuccess: done });
-
-  if (isPending) {
-    return (
-      <View style={styles.center}>
-        <Spinner />
-      </View>
-    );
-  }
-  if (!runner) {
-    return (
-      <View style={{ gap: 10 }}>
-        <Text style={styles.body}>{t("localFolder.connectFirst")}</Text>
-        {/* Connecting a computer happens on Devices, which the phone app does not have yet. */}
-        <Button onPress={() => void WebBrowser.openBrowserAsync(appPage(`${server}/devices`))}>{t("localFolder.connectComputer")}</Button>
-        <Button variant="ghost" onPress={onDone}>
-          {t("folderPicker.cancel")}
-        </Button>
-      </View>
-    );
-  }
-  const blocker = folderPickerBlocker(runner, t);
-  const error = save.error ?? clear.error ?? makeDefault.error;
 
   return (
-    <View style={{ gap: 16 }}>
-      <View style={{ gap: 4 }}>
-        <Text style={styles.heading}>{t("localFolder.title")}</Text>
-        <Text style={styles.sub}>{workspace ? t("localFolder.intro") : t("localFolder.introCloud")}</Text>
-        {workspaces.length > 1 && <Text style={styles.sub}>{t("localFolder.severalHint")}</Text>}
+    <View style={styles.card}>
+      <View style={styles.cardHead}>
+        <Icon size={16} color={colors.muted} />
+        <Text style={[styles.computerName, { flexShrink: 1 }]} numberOfLines={1}>
+          {computer}
+        </Text>
+        <OnlineDot online={workspace.online} />
+        {several && workspace.isDefault && <Text style={styles.accentBadge}>{t("localFolder.default")}</Text>}
+        <View style={{ flex: 1 }} />
+        {canManage && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("projectFolders.more", { computer })}
+            hitSlop={10}
+            onPress={() => setOpen("menu")}
+            style={styles.more}
+          >
+            <Ellipsis size={18} color={colors.subtle} />
+          </Pressable>
+        )}
       </View>
 
-      {runners.length > 1 && (
-        <Field label={t("localFolder.computer")}>
-          {runners.map((r) => {
-            const w = workspaces.find((x) => x.runnerId === r.id);
-            return (
-              <Choice key={r.id} checked={r.id === runner.id} onPress={() => pickRunner(r.id)}>
-                {/* Name over usage, both giving way, so a long host name never pushes the row wider than the sheet. */}
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <Text style={styles.name} numberOfLines={1}>
-                    {r.name}
-                  </Text>
-                  {r.online && r.stats && (
-                    <Text style={[styles.usage, memoryLow(r.stats) && { color: colors.bad }]} numberOfLines={1}>
-                      {usageSummary(r.stats, t, locale)}
-                    </Text>
-                  )}
-                </View>
-                {w && (
-                  <Text style={styles.badge}>{workspaces.length > 1 && w.isDefault ? t("localFolder.default") : t("localFolder.inProject")}</Text>
-                )}
-                <OnlineDot online={r.online} />
-              </Choice>
-            );
-          })}
-        </Field>
+      <View style={styles.cardSub}>
+        <Text style={styles.sub}>{t("projectFolders.worksWith")}</Text>
+        {runner && runner.clis.length > 0 ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`${t("projectFolders.worksWith")}: ${cliName}`}
+            disabled={busy}
+            onPress={() => setOpen("cli")}
+            style={styles.chip}
+          >
+            <Text style={styles.chipText}>{cliName}</Text>
+          </Pressable>
+        ) : (
+          <Text style={[styles.sub, { color: colors.fg }]}>{cliName}</Text>
+        )}
+      </View>
+      {(!workspace.online || workspace.stats) && (
+        <Text style={[styles.usage, styles.cardUsage, workspace.stats && memoryLow(workspace.stats) && { color: colors.bad }]}>
+          {!workspace.online ? t("localFolder.offline") : workspace.stats ? usageSummary(workspace.stats, t, locale) : ""}
+        </Text>
       )}
 
-      <Field label={runners.length > 1 ? t("localFolder.folder") : t("localFolder.folderOn", { computer: runner.name })}>
-        {runner.folders.map((f) => (
-          <Choice key={f.path} checked={f.path === path} onPress={() => setPath(f.path)}>
-            <Folder size={14} color={colors.subtle} />
-            <Text style={styles.path} numberOfLines={1} ellipsizeMode="head">
-              {f.path}
+      <FolderRow
+        path={workspace.path}
+        label={<Text style={styles.accentBadge}>{t("projectFolders.main")}</Text>}
+        action={
+          canChange && (
+            <Pressable accessibilityRole="button" hitSlop={8} onPress={() => setOpen("main")}>
+              <Text style={styles.action}>{t("projectFolders.change")}</Text>
+            </Pressable>
+          )
+        }
+      />
+      {workspace.folders.map((path) => (
+        <FolderRow
+          key={path}
+          path={path}
+          label={<Text style={styles.sub}>{t("projectFolders.other")}</Text>}
+          action={
+            canManage && (
+              <Pressable accessibilityRole="button" accessibilityLabel={t("projectFolders.remove", { path })} hitSlop={8} onPress={() => onRemoveFolder(path)}>
+                <X size={16} color={colors.subtle} />
+              </Pressable>
+            )
+          }
+        />
+      ))}
+
+      {runner ? (
+        blocker ? (
+          <Text style={[styles.sub, styles.cardFoot]}>{blocker}</Text>
+        ) : (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => setOpen("add")}
+            style={({ pressed }) => [styles.cardFoot, styles.addRow, pressed && { backgroundColor: colors.hover }]}
+          >
+            <FolderPlus size={15} color={colors.muted} />
+            <Text style={[styles.muted, { flexShrink: 1 }]} numberOfLines={1}>
+              {several ? t("projectFolders.addOn", { computer }) : t("projectFolders.add")}
             </Text>
+          </Pressable>
+        )
+      ) : (
+        notOwn && <Text style={[styles.sub, styles.cardFoot]}>{t("projectFolders.notOwn")}</Text>
+      )}
+
+      {open === "menu" && (
+        <Sheet open onClose={() => setOpen(null)} title={computer}>
+          {several && !workspace.isDefault && (
+            <Action
+              icon={Star}
+              title={t("localFolder.makeDefault")}
+              onPress={() => {
+                setOpen(null);
+                onMakeDefault();
+              }}
+            />
+          )}
+          {canChange && <Action icon={Folder} title={t("projectFolders.changeMain")} onPress={() => setOpen("main")} />}
+          <Action
+            icon={Trash2}
+            title={t("projectFolders.removeComputer")}
+            danger
+            onPress={() => {
+              setOpen(null);
+              onRemove();
+            }}
+          />
+        </Sheet>
+      )}
+      {open === "cli" && runner && (
+        <Sheet open onClose={() => setOpen(null)} title={t("projectFolders.worksWith")}>
+          {runner.clis.map((c) => (
+            <Option
+              key={c.id}
+              kind="radio"
+              cli={c.id}
+              checked={c.id === workspace.cli}
+              title={CLI_NAMES[c.id] ?? c.id}
+              onPress={() => {
+                setOpen(null);
+                if (c.id !== workspace.cli) onMain(workspace.path, c.id);
+              }}
+            />
+          ))}
+        </Sheet>
+      )}
+      {picking && runner && (
+        <FolderChooser
+          runner={runner}
+          action={picking === "main" ? "use" : "add"}
+          // Folders of one project usually sit side by side, so the picker opens next to the main one.
+          initialPath={parentPath(workspace.path)}
+          onPick={pick}
+          onCancel={() => setOpen(null)}
+        />
+      )}
+    </View>
+  );
+}
+
+function FolderRow({ path, label, action }: { path: string; label: ReactNode; action?: ReactNode }) {
+  const colors = useColors();
+  const styles = useStyles();
+  return (
+    <View style={styles.folderRow}>
+      <Folder size={16} color={colors.muted} />
+      <View style={{ flex: 1, gap: 2 }}>
+        <View style={styles.titleLine}>
+          <Text style={[styles.name, { flexShrink: 1 }]} numberOfLines={1}>
+            {folderName(path)}
+          </Text>
+          {label}
+        </View>
+        <FolderPath path={path} />
+      </View>
+      {action}
+    </View>
+  );
+}
+
+function Action({ icon: Icon, title, danger, onPress }: { icon: typeof Folder; title: string; danger?: boolean; onPress: () => void }) {
+  const colors = useColors();
+  const styles = useStyles();
+  return (
+    <Pressable accessibilityRole="button" onPress={onPress} style={({ pressed }) => [styles.sheetAction, pressed && { backgroundColor: colors.hover }]}>
+      <Icon size={18} color={danger ? colors.bad : colors.muted} />
+      <Text style={[styles.body, { flex: 1, color: danger ? colors.bad : colors.body }]}>{title}</Text>
+    </Pressable>
+  );
+}
+
+/**
+ * Picks a folder on the computer for the project: the folder browser, or, when the computer cannot
+ * browse right now (offline, an older runner), one of the folders already shared on it.
+ */
+function FolderChooser({
+  runner,
+  action,
+  initialPath,
+  onPick,
+  onCancel,
+}: {
+  runner: Runner;
+  action: "use" | "add";
+  initialPath?: string;
+  onPick: (path: string) => void;
+  onCancel: () => void;
+}) {
+  const t = useT();
+  const blocker = folderPickerBlocker(runner, t);
+  if (!blocker) return <FolderPicker runner={runner} action={action} initialPath={initialPath} onShared={onPick} onCancel={onCancel} />;
+  return (
+    <Sheet open onClose={onCancel} title={runner.name} hint={`${blocker} ${t("projectFolders.pickShared")}`}>
+      <ScrollView style={{ maxHeight: 320 }}>
+        {runner.folders.map((f) => (
+          <Option key={f.path} kind="radio" checked={false} title={f.path} onPress={() => onPick(f.path)} />
+        ))}
+      </ScrollView>
+    </Sheet>
+  );
+}
+
+/** Adds one of the person's computers that is not in the project yet: the computer, its main folder, its CLI. */
+function JoinComputer({
+  computers,
+  busy,
+  onSave,
+  onCancel,
+}: {
+  computers: Runner[];
+  busy: boolean;
+  onSave: (runnerId: string, path: string, cli: CliId) => void;
+  onCancel: () => void;
+}) {
+  const t = useT();
+  const colors = useColors();
+  const styles = useStyles();
+  const [runnerId, setRunnerId] = useState(computers[0]!.id);
+  const [path, setPath] = useState<string | null>(null);
+  const [pickedCli, setCli] = useState<CliId | "">("");
+  const [browsing, setBrowsing] = useState(false);
+  const runner = computers.find((r) => r.id === runnerId) ?? computers[0]!;
+  const cli = runner.clis.some((c) => c.id === pickedCli) ? pickedCli : (runner.clis[0]?.id ?? "");
+  const blocker = folderPickerBlocker(runner, t);
+
+  return (
+    <View style={[styles.card, styles.joinCard]}>
+      <View style={{ gap: 2 }}>
+        <Text style={styles.heading}>{t("projectFolders.addComputer")}</Text>
+        <Text style={styles.sub}>{t("projectFolders.addComputerHint")}</Text>
+      </View>
+
+      <Field label={t("localFolder.computer")}>
+        {computers.map((r) => (
+          <Choice
+            key={r.id}
+            checked={r.id === runner.id}
+            onPress={() => {
+              setRunnerId(r.id);
+              setPath(null);
+            }}
+          >
+            {r.platform === "darwin" ? <Laptop size={15} color={colors.muted} /> : <Monitor size={15} color={colors.muted} />}
+            <Text style={[styles.name, { flex: 1 }]} numberOfLines={1}>
+              {r.name}
+            </Text>
+            <OnlineDot online={r.online} />
           </Choice>
         ))}
-        {blocker ? (
-          runner.folders.length === 0 && <Text style={styles.sub}>{t("localFolder.noFolders", { reason: blocker })}</Text>
+      </Field>
+
+      <Field label={t("projectFolders.mainFolder")}>
+        {path ? (
+          <FolderRow
+            path={path}
+            label={null}
+            action={
+              <Pressable accessibilityRole="button" hitSlop={8} onPress={() => setBrowsing(true)}>
+                <Text style={styles.action}>{t("projectFolders.change")}</Text>
+              </Pressable>
+            }
+          />
+        ) : blocker && runner.folders.length === 0 ? (
+          <Text style={styles.sub}>{blocker}</Text>
         ) : (
           <Pressable
             accessibilityRole="button"
@@ -305,68 +488,53 @@ function WorkspaceForm({ project, workspace, onDone }: { project: Project; works
             style={({ pressed }) => [styles.browse, pressed && { backgroundColor: colors.hover }]}
           >
             <FolderPlus size={14} color={colors.muted} />
-            <Text style={styles.muted}>{runner.folders.length === 0 ? t("localFolder.chooseFolder") : t("localFolder.addFolder")}</Text>
+            <Text style={styles.muted}>{t("projectFolders.mainFolder")}</Text>
           </Pressable>
         )}
       </Field>
 
-      <Field label={t("localFolder.cli")}>
-        {runner.clis.length === 0 ? (
-          <Text style={styles.sub}>{runner.online ? t("localFolder.noClis") : t("localFolder.startRunner")}</Text>
-        ) : (
-          <View style={styles.chips}>
-            {runner.clis.map((c) => {
-              const on = c.id === cli;
-              return (
-                <Pressable
-                  key={c.id}
-                  accessibilityRole="radio"
-                  accessibilityState={{ checked: on }}
-                  onPress={() => setCli(c.id)}
-                  style={[styles.chip, on && styles.chipOn]}
-                >
-                  <Text style={[styles.muted, on && { color: colors.fg }]}>{CLI_NAMES[c.id] ?? c.id}</Text>
-                </Pressable>
-              );
-            })}
-          </View>
-        )}
-      </Field>
-
-      {!runner.online && (
-        <View style={styles.titleLine}>
-          <OnlineDot online={false} />
-          <Text style={[styles.sub, { flex: 1 }]}>
-            {t("localFolder.runnerOffline", { computer: runner.name, command: "npx myrel-runner service install" })}
-          </Text>
-        </View>
+      {path && (
+        <Field label={t("projectFolders.worksWith")}>
+          {runner.clis.length === 0 ? (
+            <Text style={styles.sub}>{runner.online ? t("localFolder.noClis") : t("localFolder.startRunner")}</Text>
+          ) : (
+            <View style={styles.chips}>
+              {runner.clis.map((c) => {
+                const on = c.id === cli;
+                return (
+                  <Pressable
+                    key={c.id}
+                    accessibilityRole="radio"
+                    accessibilityState={{ checked: on }}
+                    onPress={() => setCli(c.id)}
+                    style={[styles.chip, on && styles.chipOn]}
+                  >
+                    <Text style={[styles.chipText, !on && { color: colors.muted }]}>{CLI_NAMES[c.id] ?? c.id}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          )}
+        </Field>
       )}
-      {error && <Notice tone="bad">{errorMessage(error, t("common.error"))}</Notice>}
 
       <View style={{ gap: 8 }}>
-        <Button onPress={() => save.mutate()} pending={save.isPending} disabled={!path || !cli}>
-          {inProject ? t("localFolder.save") : workspace ? t("localFolder.addComputer") : t("localFolder.useFolder")}
-        </Button>
-        {inProject && !inProject.isDefault && (
-          <Button variant="ghost" onPress={() => makeDefault.mutate()} pending={makeDefault.isPending}>
-            {t("localFolder.makeDefault")}
+        {path && (
+          <Button onPress={() => cli && onSave(runner.id, path, cli)} pending={busy} disabled={!cli}>
+            {t("projectFolders.addThis", { computer: runner.name })}
           </Button>
         )}
-        {inProject && (
-          <Button variant="ghost" onPress={() => clear.mutate()} pending={clear.isPending}>
-            {t("localFolder.disconnect")}
-          </Button>
-        )}
-        <Button variant="ghost" onPress={onDone}>
+        <Button variant="ghost" onPress={onCancel}>
           {t("folderPicker.cancel")}
         </Button>
       </View>
 
       {browsing && (
-        <FolderPicker
+        <FolderChooser
           runner={runner}
-          onShared={(shared) => {
-            setPath(shared);
+          action="use"
+          onPick={(picked) => {
+            setPath(picked);
             setBrowsing(false);
           }}
           onCancel={() => setBrowsing(false)}
@@ -376,11 +544,30 @@ function WorkspaceForm({ project, workspace, onDone }: { project: Project; works
   );
 }
 
+function parentPath(path: string) {
+  const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  return cut > 0 ? path.slice(0, cut) : undefined;
+}
+
 /**
  * A full-screen browser of a computer's folders through its runner, sharing the one picked.
  * Only folder names are fetched, never files.
  */
-function FolderPicker({ runner, onShared, onCancel }: { runner: Runner; onShared: (path: string) => void; onCancel: () => void }) {
+function FolderPicker({
+  runner,
+  onShared,
+  onCancel,
+  initialPath,
+  action,
+}: {
+  runner: Runner;
+  onShared: (path: string) => void;
+  onCancel: () => void;
+  /** The folder it opens in; the computer's home folder when left out. */
+  initialPath?: string;
+  /** What picking does for the project: the button says "Use myrel" or "Add myrel", sharing the folder first when needed. */
+  action: "use" | "add";
+}) {
   const t = useT();
   const colors = useColors();
   const styles = useStyles();
@@ -388,7 +575,7 @@ function FolderPicker({ runner, onShared, onCancel }: { runner: Runner; onShared
   const { api, server } = useSession();
   const queryClient = useQueryClient();
   // undefined: the computer's home folder.
-  const [path, setPath] = useState<string | undefined>();
+  const [path, setPath] = useState<string | undefined>(initialPath);
   const [typed, setTyped] = useState<string | null>(null);
   // The new folder's name while one is being made here, null otherwise.
   const [naming, setNaming] = useState<string | null>(null);
@@ -542,13 +729,15 @@ function FolderPicker({ runner, onShared, onCancel }: { runner: Runner; onShared
 
         {share.error && <Notice tone="bad">{errorMessage(share.error, t("common.error"))}</Notice>}
         {current && tooBroad && <Text style={styles.sub}>{t("folderPicker.tooBroad")}</Text>}
-        {current && shared.has(current.path) ? (
-          <Button onPress={() => onShared(current.path)}>{t("folderPicker.alreadyShared")}</Button>
-        ) : (
-          <Button disabled={tooBroad} pending={share.isPending} onPress={() => current && share.mutate(current.path)}>
-            {current && !tooBroad ? t("folderPicker.shareNamed", { name: label.length > 18 ? `${label.slice(0, 17)}…` : label }) : t("folderPicker.share")}
-          </Button>
-        )}
+        <Button
+          disabled={tooBroad}
+          pending={share.isPending}
+          onPress={() => current && (shared.has(current.path) ? onShared(current.path) : share.mutate(current.path))}
+        >
+          {current && !tooBroad
+            ? t(action === "use" ? "folderPicker.useNamed" : "folderPicker.addNamed", { name: label.length > 18 ? `${label.slice(0, 17)}…` : label })
+            : t(action === "use" ? "folderPicker.use" : "folderPicker.add")}
+        </Button>
       </View>
     </Modal>
   );
@@ -591,8 +780,36 @@ function Choice({ checked, onPress, children }: { checked: boolean; onPress: () 
 const useStyles = makeStyles((colors) =>
   StyleSheet.create({
     center: { alignItems: "center", paddingVertical: 16 },
-    computer: { marginTop: 8, paddingTop: 8, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line },
-    row: { flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 8 },
+    card: { borderRadius: radius.md, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.raised, overflow: "hidden" },
+    joinCard: { gap: 16, padding: 14, borderStyle: "dashed", borderColor: colors.edge },
+    cardHead: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14, paddingTop: 12 },
+    computerName: { color: colors.fg, fontSize: 15, fontWeight: "600" },
+    more: { width: 32, height: 28, alignItems: "flex-end", justifyContent: "center" },
+    cardSub: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8, paddingLeft: 38, paddingRight: 14, paddingTop: 6 },
+    cardUsage: { paddingLeft: 38, paddingRight: 14, paddingTop: 4 },
+    folderRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 12,
+      paddingHorizontal: 14,
+      paddingVertical: 10,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: colors.line,
+    },
+    cardFoot: { paddingHorizontal: 14, paddingVertical: 12, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line },
+    addRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+    sheetAction: { flexDirection: "row", alignItems: "center", gap: 12, borderRadius: radius.sm, paddingHorizontal: 8, paddingVertical: 12 },
+    accentBadge: {
+      color: colors.accent,
+      fontSize: 11,
+      fontWeight: "500",
+      backgroundColor: colors.accentSoft,
+      borderRadius: radius.sm,
+      paddingHorizontal: 6,
+      paddingVertical: 2,
+      overflow: "hidden",
+    },
+    chipText: { color: colors.fg, fontSize: 14 },
     titleLine: { flexDirection: "row", alignItems: "center", gap: 6 },
     heading: { color: colors.fg, fontSize: 15, fontWeight: "600" },
     name: { color: colors.fg, fontSize: 15 },
@@ -603,7 +820,6 @@ const useStyles = makeStyles((colors) =>
     action: { color: colors.accent, fontSize: 14, fontWeight: "500" },
     path: { flexShrink: 1, color: colors.subtle, fontFamily: mono, fontSize: 12 },
     usage: { color: colors.subtle, fontSize: 11, fontVariant: ["tabular-nums"] },
-    badge: { color: colors.muted, fontSize: 11, backgroundColor: colors.hover, borderRadius: radius.sm, paddingHorizontal: 6, paddingVertical: 2, overflow: "hidden" },
     choice: {
       flexDirection: "row",
       alignItems: "center",
