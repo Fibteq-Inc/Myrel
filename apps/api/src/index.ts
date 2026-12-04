@@ -27,6 +27,7 @@ import { routineRoutes } from "./routes/routines";
 import { blockRoutes, reportRoutes } from "./routes/moderation";
 import { accountConnectorRoutes, connectorCatalogRoutes, connectorOAuthRoutes, projectConnectorRoutes } from "./routes/connectors";
 import { syncCatalog } from "./connectors/catalog";
+import { renewExpiringConnectors } from "./connectors/oauth";
 import { personalInProjectRoutes } from "./routes/personal-in-project";
 import { connectorSuggestionRoutes } from "./routes/connector-suggestions";
 import { visualCheckRoutes } from "./routes/visual-checks";
@@ -34,7 +35,7 @@ import { researchRoutes } from "./routes/research";
 import { accountSkillRoutes, projectSkillRoutes } from "./routes/skills";
 import { sshRoutes } from "./routes/ssh";
 import { streamSkillBundle } from "./skills/store";
-import { proxyMcp } from "./connectors/gateway";
+import { gatewayError, proxyMcp, signedOutMessage } from "./connectors/gateway";
 import { projectTaskModel } from "./keys";
 import { pruneErrors, reportError } from "./errors";
 import { DEFAULT_PRICES, messagesBaseUrl, modelCallAllowed, parsePrices, proxyModel } from "./llm";
@@ -111,14 +112,19 @@ const app = new Hono<AppEnv>()
     if (!token || !threadId.success) return c.json({ error: "unauthorized" }, 401);
     const thread = await getAgentByName(c.env.THREAD_AGENT, threadId.data);
     const target = await thread.connectorTarget(token, c.req.param("name"));
-    if (!target.ok && target.error === "signed_out") {
-      // A JSON-RPC error the agent can read, not a 401 its CLI would answer with a sign-in of its own.
-      const message = `The sign-in to ${target.title} has ended. Myrel put a card in the thread asking the person to sign in again; carry on without it until they do.`;
-      return c.json({ jsonrpc: "2.0", id: null, error: { code: -32001, message } }, 502);
-    }
+    // A JSON-RPC error the agent can read, not a 401 its CLI would answer with a sign-in of its own.
+    if (!target.ok && target.error === "signed_out") return gatewayError(signedOutMessage(target.title), -32001);
     if (!target.ok) return c.json({ error: target.error }, target.error === "unauthorized" ? 401 : 404);
-    // A tool's answer is outside text: the thread is marked before it reaches the agent (agents/external.ts).
-    return proxyMcp(c.req.raw, target, fetch, () => thread.markExternal(`connector:${target.title}`));
+    const name = c.req.param("name");
+    return proxyMcp(
+      c.req.raw,
+      target,
+      fetch,
+      // A tool's answer is outside text: the thread is marked before it reaches the agent (agents/external.ts).
+      () => thread.markExternal(`connector:${target.title}`),
+      // A refused token is renewed (or the person asked to sign in again) and the call sent once more.
+      (sent, again) => thread.connectorRefused(token, name, sent, again),
+    );
   })
   // The model of a cloud turn's harness, through Myrel: the turn's token in, the project's key added
   // here, and each call's cost counted on the turn (see proxyModel).
@@ -230,6 +236,10 @@ async function scheduled(_controller: ScheduledController, env: Env) {
   } catch (err) {
     await reportError(env, "cron", "connector catalog sync", err);
   }
+  // OAuth connectors renewed ahead of expiry: turns start with a fresh token, idle sign-ins stay alive.
+  await renewExpiringConnectors(env)
+    .then((r) => console.log(`connector sign-ins: renewed ${r.renewed}, failed ${r.failed}`))
+    .catch((err) => reportError(env, "cron", "connector sign-in renewal", err));
   await pruneErrors(env).catch((err) => console.error("pruning errors failed", err));
   await startTurnHistory(env).catch((err) => reportError(env, "cron", "turn history", err));
 }

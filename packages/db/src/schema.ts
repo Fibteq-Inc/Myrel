@@ -738,6 +738,10 @@ export const connectors = sqliteTable(
     status: text("status", { enum: ["unknown", "ok", "error", "needs_auth"] }).notNull().default("unknown"),
     lastError: text("last_error"),
     tools: text("tools", { mode: "json" }).$type<{ name: string; description?: string }[]>().notNull().default([]),
+    /** An OAuth sign-in's access token expiry (copied out of `secret`), so the hourly cron finds the ones to renew. */
+    tokenExpiresAt: integer("token_expires_at", { mode: "timestamp_ms" }),
+    /** Until when one caller holds the OAuth renewal: refresh tokens are honoured once, so only one may renew at a time. */
+    renewingUntil: integer("renewing_until", { mode: "timestamp_ms" }),
     createdBy: text("created_by").references(() => user.id, { onDelete: "set null" }),
     ...timestamps,
   },

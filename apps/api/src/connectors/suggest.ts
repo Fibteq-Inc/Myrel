@@ -186,6 +186,8 @@ export async function connectOffer(
       status: offer.auth === "oauth" ? "needs_auth" : "unknown",
       lastError: null,
       tools: [],
+      tokenExpiresAt: null,
+      renewingUntil: null,
       createdBy: userId,
       createdAt: now,
       updatedAt: now,
