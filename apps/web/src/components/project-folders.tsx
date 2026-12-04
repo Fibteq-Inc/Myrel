@@ -2,11 +2,11 @@ import { useT } from "@myrel/i18n/react";
 import { CLI_NAMES, type CliId, type Project, type ProjectWorkspace, type Runner } from "@myrel/protocol";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Folder, FolderPlus, Monitor, MoreHorizontal, Plus, Star, Trash2, X } from "lucide-react";
+import { Folder, FolderMinus, FolderPlus, FolderX, Monitor, MoreHorizontal, Plus, Star, Trash2 } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { api, runnersQuery, workspaceQuery, workspacesQuery } from "../lib/api";
 import { useFormat } from "../lib/format";
-import { Button, cn, errorMessage, GhostButton, IconButton } from "../lib/ui";
+import { Button, cn, errorMessage, GhostButton } from "../lib/ui";
 import { FolderPicker, folderPickerBlocker } from "./folder-picker";
 import { memoryLow, OnlineDot, RunnerIcon, usageSummary } from "./runners";
 import { Badge, HowItWorks, Notice, Section } from "./settings";
@@ -55,9 +55,14 @@ export function ProjectFolders({ project, canManage }: { project: Project; canMa
     mutationFn: (input: { runnerId: string; path: string; cli: CliId }) => api.setWorkspace(project.id, { ...input, add: true }),
     onSuccess: settle,
   });
+  // Stops sharing a folder on the person's computer, for every project (as on Devices).
+  const unshare = useMutation({
+    mutationFn: ({ path, runnerId }: { path: string; runnerId: string }) => api.unshareRunnerFolder(runnerId, path),
+    onSuccess: () => Promise.all([refresh(), queryClient.invalidateQueries({ queryKey: runnersQuery.queryKey })]),
+  });
   const makeDefault = useMutation({ mutationFn: (runnerId: string) => api.setDefaultWorkspace(project.id, runnerId), onSuccess: refresh });
   const removeComputer = useMutation({ mutationFn: (runnerId: string) => api.clearWorkspace(project.id, runnerId), onSuccess: refresh });
-  const error = addFolder.error ?? removeFolder.error ?? setMain.error ?? makeDefault.error ?? removeComputer.error;
+  const error = addFolder.error ?? removeFolder.error ?? setMain.error ?? unshare.error ?? makeDefault.error ?? removeComputer.error;
 
   if (isPending) return null;
   const several = workspaces.length > 1;
@@ -71,6 +76,16 @@ export function ProjectFolders({ project, canManage }: { project: Project; canMa
       danger: true,
     });
     if (ok) removeComputer.mutate(workspace.runnerId);
+  };
+  const askUnshare = async (workspace: ProjectWorkspace, path: string) => {
+    const computer = workspace.runnerName;
+    const ok = await confirm({
+      title: t("projectFolders.stopSharingTitle", { name: folderName(path), computer }),
+      body: t(path === workspace.path ? "projectFolders.stopSharingMainBody" : "projectFolders.stopSharingBody", { computer }),
+      action: t("projectFolders.stopSharingAction"),
+      danger: true,
+    });
+    if (ok) unshare.mutate({ path, runnerId: workspace.runnerId });
   };
 
   return (
@@ -103,6 +118,7 @@ export function ProjectFolders({ project, canManage }: { project: Project; canMa
             onMain={(path, cli) => setMain.mutate({ runnerId: workspace.runnerId, path, cli })}
             onAdd={(path) => addFolder.mutate({ path, runnerId: workspace.runnerId })}
             onRemoveFolder={(path) => removeFolder.mutate({ path, runnerId: workspace.runnerId })}
+            onUnshare={(path) => void askUnshare(workspace, path)}
             onMakeDefault={() => makeDefault.mutate(workspace.runnerId)}
             onRemove={() => void askRemove(workspace)}
           />
@@ -149,6 +165,7 @@ export function ProjectFolders({ project, canManage }: { project: Project; canMa
         <HowItWorks>
           <p>{t("projectFolders.howDefault")}</p>
           <p>{t("projectFolders.howFolders")}</p>
+          <p>{t("projectFolders.howShare")}</p>
           <p>{t("projectFolders.howAsk")}</p>
         </HowItWorks>
       )}
@@ -170,6 +187,7 @@ function ComputerCard({
   onMain,
   onAdd,
   onRemoveFolder,
+  onUnshare,
   onMakeDefault,
   onRemove,
 }: {
@@ -185,6 +203,8 @@ function ComputerCard({
   onMain: (path: string, cli: CliId) => void;
   onAdd: (path: string) => void;
   onRemoveFolder: (path: string) => void;
+  /** Stops sharing the folder on the computer, for every project. */
+  onUnshare: (path: string) => void;
   onMakeDefault: () => void;
   onRemove: () => void;
 }) {
@@ -195,6 +215,11 @@ function ComputerCard({
   const canChange = !!runner && (!blocker || runner.folders.length > 0);
   const cliName = CLI_NAMES[workspace.cli] ?? workspace.cli;
   const computer = workspace.runnerName;
+  // Sharing is the computer's own list, changed through its runner, so only its owner can stop it.
+  const stopSharing = (path: string): FolderAction[] =>
+    runner && !blocker
+      ? [{ label: t("projectFolders.stopSharing", { computer }), icon: <FolderX size={15} />, danger: true, onSelect: () => onUnshare(path) }]
+      : [];
 
   return (
     <div className="rounded-xl border border-line bg-raised">
@@ -289,12 +314,14 @@ function ComputerCard({
           path={workspace.path}
           label={<Badge>{t("projectFolders.main")}</Badge>}
           action={
-            canChange &&
-            picking !== "main" && (
-              <GhostButton type="button" className="flex-none" onClick={() => onPick("main")}>
-                {t("projectFolders.change")}
-              </GhostButton>
-            )
+            <>
+              {canChange && picking !== "main" && (
+                <GhostButton type="button" className="flex-none" onClick={() => onPick("main")}>
+                  {t("projectFolders.change")}
+                </GhostButton>
+              )}
+              <FolderMenu name={folderName(workspace.path)} actions={stopSharing(workspace.path)} />
+            </>
           }
         />
         {workspace.folders.map((path) => (
@@ -303,17 +330,15 @@ function ComputerCard({
             path={path}
             label={<span className="flex-none text-xs font-normal text-subtle">{t("projectFolders.other")}</span>}
             action={
-              canManage && (
-                <IconButton
-                  type="button"
-                  className="size-8 flex-none"
-                  aria-label={t("projectFolders.remove", { path })}
-                  title={t("projectFolders.remove", { path })}
-                  onClick={() => onRemoveFolder(path)}
-                >
-                  <X size={15} />
-                </IconButton>
-              )
+              <FolderMenu
+                name={folderName(path)}
+                actions={[
+                  ...(canManage
+                    ? [{ label: t("projectFolders.removeFolder"), icon: <FolderMinus size={15} />, onSelect: () => onRemoveFolder(path) }]
+                    : []),
+                  ...stopSharing(path),
+                ]}
+              />
             }
           />
         ))}
@@ -348,6 +373,38 @@ function ComputerCard({
         notOwn && <p className="border-t border-line px-4 py-2.5 text-xs text-subtle">{t("projectFolders.notOwn")}</p>
       )}
     </div>
+  );
+}
+
+type FolderAction = { label: string; icon: ReactNode; danger?: boolean; onSelect: () => void };
+
+/** A folder's ⋯ menu: removing it from the project, stopping sharing it on the computer. */
+function FolderMenu({ name, actions }: { name: string; actions: FolderAction[] }) {
+  const t = useT();
+  if (actions.length === 0) return null;
+  return (
+    <Menu
+      label={t("projectFolders.folderMore", { name })}
+      align="end"
+      className="-mr-1.5 grid size-8 flex-none place-items-center rounded-lg text-subtle hover:bg-hover hover:text-fg"
+      trigger={<MoreHorizontal size={16} aria-hidden="true" />}
+    >
+      {(close) =>
+        actions.map((a) => (
+          <MenuItem
+            key={a.label}
+            icon={a.icon}
+            className={a.danger ? "text-bad hover:text-bad" : ""}
+            onSelect={() => {
+              close();
+              a.onSelect();
+            }}
+          >
+            {a.label}
+          </MenuItem>
+        ))
+      }
+    </Menu>
   );
 }
 

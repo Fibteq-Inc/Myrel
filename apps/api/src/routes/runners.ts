@@ -22,6 +22,7 @@ import {
   normalizeCode,
   notifyProject,
   PAIRING_TTL_MS,
+  parseFolders,
   RUNNER_ID_HEADER,
   sha256Hex,
   toRunner,
@@ -182,19 +183,34 @@ export const runnerRoutes = new Hono<AppEnv>()
     if (!result.ok) return c.json({ error: "runner_failed", message: result.reason }, 409);
     return c.json({ folders: result.folders });
   })
-  // Stops sharing a folder. Projects working in it lose their local folder.
+  // Stops sharing a folder. Projects working in it lose their local folder on this computer, and
+  // projects that also allowed it lose it from their other folders.
   .delete("/:id/folders", async (c) => {
     const id = c.req.param("id");
     const input = RunnerFolderInput.safeParse({ path: c.req.query("path") });
     if (!input.success) return c.json({ error: "invalid_input", issues: input.error.issues }, 400);
     if (!(await ownsRunner(c.env, id, c.get("user").id))) return c.json({ error: "not_found" }, 404);
     const agent = await getAgentByName(c.env.RUNNER_AGENT, id);
-    const result = await agent.setShared(input.data.path, false);
+    const path = input.data.path;
+    const result = await agent.setShared(path, false);
     if (!result.ok) return c.json({ error: "runner_failed", message: result.reason }, 409);
     const { projectWorkspaces } = schema;
-    const stale = and(eq(projectWorkspaces.runnerId, id), eq(projectWorkspaces.path, input.data.path));
-    const affected = await createDb(c.env.DB).delete(projectWorkspaces).where(stale).returning();
-    await Promise.all(affected.map((r) => notifyProject(c.env, r.projectId)));
+    const db = createDb(c.env.DB);
+    const stale = and(eq(projectWorkspaces.runnerId, id), eq(projectWorkspaces.path, path));
+    const affected = await db.delete(projectWorkspaces).where(stale).returning();
+    const others = (await db.select().from(projectWorkspaces).where(eq(projectWorkspaces.runnerId, id))).filter((w) =>
+      parseFolders(w.folders).includes(path),
+    );
+    await Promise.all(
+      others.map((w) =>
+        db
+          .update(projectWorkspaces)
+          .set({ folders: JSON.stringify(parseFolders(w.folders).filter((f) => f !== path)), updatedAt: new Date() })
+          .where(and(eq(projectWorkspaces.projectId, w.projectId), eq(projectWorkspaces.runnerId, id))),
+      ),
+    );
+    const projects = new Set([...affected, ...others].map((r) => r.projectId));
+    await Promise.all([...projects].map((projectId) => notifyProject(c.env, projectId)));
     return c.json({ folders: result.folders });
   })
   // Unpairs a computer: its token stops working and projects lose that folder.

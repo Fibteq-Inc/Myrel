@@ -3,7 +3,7 @@ import { useI18n, useT } from "@myrel/i18n/react";
 import { CLI_NAMES, type CliId, type Project, type ProjectWorkspace, type Runner } from "@myrel/protocol";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as WebBrowser from "expo-web-browser";
-import { ArrowUp, Check, ChevronRight, Ellipsis, Folder, FolderPlus, House, Laptop, Monitor, Star, Trash2, X } from "lucide-react-native";
+import { ArrowUp, Check, ChevronRight, Ellipsis, Folder, FolderMinus, FolderPlus, FolderX, House, Laptop, Monitor, Star, Trash2 } from "lucide-react-native";
 import { type ReactNode, useState } from "react";
 import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -77,9 +77,14 @@ export function FolderSettings({ project, canManage }: { project: Project; canMa
       await refresh();
     },
   });
+  // Stops sharing a folder on the person's computer, for every project (as on the web).
+  const unshare = useMutation({
+    mutationFn: ({ path, runnerId }: { path: string; runnerId: string }) => api.unshareRunnerFolder(runnerId, path),
+    onSuccess: refresh,
+  });
   const makeDefault = useMutation({ mutationFn: (runnerId: string) => api.setDefaultWorkspace(project.id, runnerId), onSuccess: refresh });
   const removeComputer = useMutation({ mutationFn: (runnerId: string) => api.clearWorkspace(project.id, runnerId), onSuccess: refresh });
-  const error = addFolder.error ?? removeFolder.error ?? setMain.error ?? makeDefault.error ?? removeComputer.error;
+  const error = addFolder.error ?? removeFolder.error ?? setMain.error ?? unshare.error ?? makeDefault.error ?? removeComputer.error;
 
   if (isPending) {
     return (
@@ -110,11 +115,16 @@ export function FolderSettings({ project, canManage }: { project: Project; canMa
               busy={setMain.isPending || addFolder.isPending}
               onMain={(path, cli) => setMain.mutate({ runnerId: workspace.runnerId, path, cli })}
               onAdd={(path) => addFolder.mutate({ path, runnerId: workspace.runnerId })}
-              onRemoveFolder={(path) =>
-                Alert.alert(t("projectFolders.remove", { path }), undefined, [
-                  { text: t("mobile.cancel"), style: "cancel" },
-                  { text: t("members.remove"), style: "destructive", onPress: () => removeFolder.mutate({ path, runnerId: workspace.runnerId }) },
-                ])
+              onRemoveFolder={(path) => removeFolder.mutate({ path, runnerId: workspace.runnerId })}
+              onUnshare={(path) =>
+                Alert.alert(
+                  t("projectFolders.stopSharingTitle", { name: folderName(path), computer: workspace.runnerName }),
+                  t(path === workspace.path ? "projectFolders.stopSharingMainBody" : "projectFolders.stopSharingBody", { computer: workspace.runnerName }),
+                  [
+                    { text: t("mobile.cancel"), style: "cancel" },
+                    { text: t("projectFolders.stopSharingAction"), style: "destructive", onPress: () => unshare.mutate({ path, runnerId: workspace.runnerId }) },
+                  ],
+                )
               }
               onMakeDefault={() => makeDefault.mutate(workspace.runnerId)}
               onRemove={() =>
@@ -158,7 +168,7 @@ export function FolderSettings({ project, canManage }: { project: Project; canMa
           ))}
 
         {workspaces.length > 0 && (
-          <HowItWorks texts={[t("projectFolders.howDefault"), t("projectFolders.howFolders"), t("projectFolders.howAsk")]} />
+          <HowItWorks texts={[t("projectFolders.howDefault"), t("projectFolders.howFolders"), t("projectFolders.howShare"), t("projectFolders.howAsk")]} />
         )}
         {error && <Notice tone="bad">{errorMessage(error, t("common.error"))}</Notice>}
       </View>
@@ -177,6 +187,7 @@ function ComputerCard({
   onMain,
   onAdd,
   onRemoveFolder,
+  onUnshare,
   onMakeDefault,
   onRemove,
 }: {
@@ -190,6 +201,8 @@ function ComputerCard({
   onMain: (path: string, cli: CliId) => void;
   onAdd: (path: string) => void;
   onRemoveFolder: (path: string) => void;
+  /** Stops sharing the folder on the computer, for every project. */
+  onUnshare: (path: string) => void;
   onMakeDefault: () => void;
   onRemove: () => void;
 }) {
@@ -199,6 +212,8 @@ function ComputerCard({
   const styles = useStyles();
   // main/add: picking the main folder or one more; menu: the ⋯ actions; cli: the CLI list.
   const [open, setOpen] = useState<"main" | "add" | "menu" | "cli" | null>(null);
+  // The folder whose ⋯ actions are open.
+  const [folderMenu, setFolderMenu] = useState<string | null>(null);
   const blocker = runner ? folderPickerBlocker(runner, t) : null;
   // An offline or older runner cannot browse, but its already shared folders can still be chosen.
   const canChange = !!runner && (!blocker || runner.folders.length > 0);
@@ -206,6 +221,21 @@ function ComputerCard({
   const computer = workspace.runnerName;
   const Icon = runner?.platform === "darwin" ? Laptop : Monitor;
   const picking = open === "main" || open === "add" ? open : null;
+  // Sharing is the computer's own list, changed through its runner, so only its owner can stop it.
+  const canUnshare = !!runner && !blocker;
+  const folderActions = (path: string) => (canManage && path !== workspace.path) || canUnshare;
+  const moreButton = (path: string) =>
+    folderActions(path) && (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t("projectFolders.folderMore", { name: folderName(path) })}
+        hitSlop={10}
+        onPress={() => setFolderMenu(path)}
+        style={styles.more}
+      >
+        <Ellipsis size={18} color={colors.subtle} />
+      </Pressable>
+    );
   const pick = (path: string) => {
     setOpen(null);
     if (picking === "main") onMain(path, workspace.cli);
@@ -261,11 +291,14 @@ function ComputerCard({
         path={workspace.path}
         label={<Text style={styles.accentBadge}>{t("projectFolders.main")}</Text>}
         action={
-          canChange && (
-            <Pressable accessibilityRole="button" hitSlop={8} onPress={() => setOpen("main")}>
-              <Text style={styles.action}>{t("projectFolders.change")}</Text>
-            </Pressable>
-          )
+          <>
+            {canChange && (
+              <Pressable accessibilityRole="button" hitSlop={8} onPress={() => setOpen("main")}>
+                <Text style={styles.action}>{t("projectFolders.change")}</Text>
+              </Pressable>
+            )}
+            {moreButton(workspace.path)}
+          </>
         }
       />
       {workspace.folders.map((path) => (
@@ -273,13 +306,7 @@ function ComputerCard({
           key={path}
           path={path}
           label={<Text style={styles.sub}>{t("projectFolders.other")}</Text>}
-          action={
-            canManage && (
-              <Pressable accessibilityRole="button" accessibilityLabel={t("projectFolders.remove", { path })} hitSlop={8} onPress={() => onRemoveFolder(path)}>
-                <X size={16} color={colors.subtle} />
-              </Pressable>
-            )
-          }
+          action={moreButton(path)}
         />
       ))}
 
@@ -324,6 +351,31 @@ function ComputerCard({
               onRemove();
             }}
           />
+        </Sheet>
+      )}
+      {folderMenu && (
+        <Sheet open onClose={() => setFolderMenu(null)} title={folderName(folderMenu)}>
+          {canManage && folderMenu !== workspace.path && (
+            <Action
+              icon={FolderMinus}
+              title={t("projectFolders.removeFolder")}
+              onPress={() => {
+                setFolderMenu(null);
+                onRemoveFolder(folderMenu);
+              }}
+            />
+          )}
+          {canUnshare && (
+            <Action
+              icon={FolderX}
+              title={t("projectFolders.stopSharing", { computer })}
+              danger
+              onPress={() => {
+                setFolderMenu(null);
+                onUnshare(folderMenu);
+              }}
+            />
+          )}
         </Sheet>
       )}
       {open === "cli" && runner && (

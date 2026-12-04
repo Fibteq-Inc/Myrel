@@ -376,13 +376,23 @@ describe("local workspace", () => {
     const [after] = await listRunners(user);
     expect(after!.folders.map((f) => f.path)).toEqual(["/Users/ismail/code/myrel", "/Users/ismail/code/site"]);
 
-    // Stopping sharing a folder takes it away from projects working in it.
+    // Stopping sharing a folder takes it away from projects working in it, and from those that also allowed it.
     const project = await createProject(user);
+    const other = await createProject(user);
     const body = JSON.stringify({ runnerId: runner.id, path: "/Users/ismail/code/site", cli: "claude" });
     expect((await api(`/api/projects/${project.id}/workspace`, { method: "PUT", token: user, body })).status).toBe(200);
+    const main = JSON.stringify({ runnerId: runner.id, path: "/Users/ismail/code/myrel", cli: "claude" });
+    expect((await api(`/api/projects/${other.id}/workspace`, { method: "PUT", token: user, body: main })).status).toBe(200);
+    const allow = JSON.stringify({ runnerId: runner.id, path: "/Users/ismail/code/site" });
+    expect((await api(`/api/projects/${other.id}/workspace/folders`, { method: "POST", token: user, body: allow })).status).toBe(200);
     expect((await unshare("/Users/ismail/code/site")).status).toBe(200);
     const workspace = await api(`/api/projects/${project.id}/workspace`, { token: user });
     expect(((await workspace.json()) as { workspace: unknown }).workspace).toBeNull();
+    const kept = await api(`/api/projects/${other.id}/workspace`, { token: user });
+    expect(((await kept.json()) as { workspace: { path: string; folders: string[] } }).workspace).toMatchObject({
+      path: "/Users/ismail/code/myrel",
+      folders: [],
+    });
     expect((await listRunners(user))[0]!.folders.map((f) => f.path)).toEqual(["/Users/ismail/code/myrel"]);
     ws.close();
 
