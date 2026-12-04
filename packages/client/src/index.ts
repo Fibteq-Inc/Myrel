@@ -6,6 +6,7 @@ export * from "./external-links";
 export * from "./onboarding";
 export * from "./platform";
 export * from "./home";
+export * from "./home-cards";
 export * from "./live-threads";
 export * from "./project-pins";
 export * from "./project-state";

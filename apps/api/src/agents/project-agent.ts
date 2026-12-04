@@ -22,6 +22,7 @@ import {
   createId,
   type DecisionPick,
   decisionsIn,
+  HOME_CARD_CONTEXT,
   decisionState,
   openCards as openCardsOf,
   withoutDecisions,
@@ -872,8 +873,12 @@ export class ProjectAgent extends Agent<Env> {
       ).map((r) => this.toMessage(r));
       for (const { messageId, card } of openCardsOf(decisionState(all).answers)) {
         const message = all.find((m) => m.id === messageId);
-        const decision = message && decisionsIn(message.body)[card];
-        if (decision) found.push({ threadId, threadTitle, messageId, card, decision, createdAt: message.createdAt });
+        const decisions = message ? decisionsIn(message.body) : [];
+        const decision = decisions[card];
+        if (!message || !decision) continue;
+        const text = withoutDecisions(message.body);
+        const context = text.length > HOME_CARD_CONTEXT ? `${text.slice(0, HOME_CARD_CONTEXT - 1)}…` : text;
+        found.push({ threadId, threadTitle, messageId, card, decision, total: decisions.length, context, createdAt: message.createdAt });
       }
     };
     scan(null, null);

@@ -1,14 +1,15 @@
 import { useT } from "@myrel/i18n/react";
 import { type FindableMessage, HOME_ME, type HomeCard, type HomeChat, MAX_ATTACHMENTS, type ProjectFile, type HomeForward, type HomeMessage, type HomeSummary, type HomeSummaryThread, type HomeTrack, type HomeTrackThread, MAX_FORWARD_TEXT, MAX_HOME_MESSAGE, type Project } from "@myrel/protocol";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { awaitingHomeAnswer, followingHomeTracks, HOME_TRACK_POLL, homeActivity, homeAnswerFor, homeAnswers, homePlace, mergeHomePage, prependHomePage, type LiveThreadRow, matchProjects, recentThreads, typedTag, withoutTag } from "@myrel/client";
+import { awaitingHomeAnswer, followingHomeTracks, HOME_TRACK_POLL, homeActivity, homeAnswerFor, homeAnswers, homeCardGroups, type HomeCardGroup, contextParts, homePlace, mergeHomePage, prependHomePage, type LiveThreadRow, matchProjects, recentThreads, typedTag, withoutTag } from "@myrel/client";
 import { Link, useRouter } from "@tanstack/react-router";
-import { ArrowDown, ArrowUp, ArrowUpRight, Check, Paperclip, ChevronUp, CircleAlert, CircleCheck, CircleDashed, CirclePause, ChevronLeft, CloudCog, History, LoaderCircle, MonitorOff, RotateCw, Send, Sunrise, TriangleAlert, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpRight, Check, Paperclip, PenLine, ChevronUp, CircleAlert, CircleCheck, CircleDashed, CirclePause, ChevronLeft, CloudCog, History, LoaderCircle, MonitorOff, RotateCw, Send, Sunrise, X } from "lucide-react";
 import { type FormEvent, type KeyboardEvent, memo, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api, homeCardsQuery, homeChatQuery, notificationsQuery, projectsQuery } from "../lib/api";
 import { Button, cn, errorMessage, GhostButton, MyrelMark, useRelativeTime } from "../lib/ui";
+import { AnsweredLine, QuestionCard } from "./chat/decision-card";
 import { ConversationFind, type FindSource, MESSAGE_ATTR } from "./chat/find";
 import { EarlierMessages, LaterMessages, useHistoryWindow } from "./chat/history";
 import { MessageStatsLine } from "./chat/message-stats";
@@ -1244,12 +1245,12 @@ function HomeCards({ projects, onCount }: { projects: Project[]; onCount: (count
         {t("home.cards.title", { count })}
       </h2>
       <ul className="flex flex-col gap-2.5">
-        {cards.map((card) => (
+        {homeCardGroups(cards).map((group) => (
           <HomeCardView
-            key={`${card.messageId}-${card.card}`}
-            card={card}
-            project={projects.find((p) => p.id === card.projectId)}
-            onPick={(label) => pick.mutateAsync({ card, label })}
+            key={group.key}
+            group={group}
+            project={projects.find((p) => p.id === group.cards[0]!.projectId)}
+            onPick={(card, label) => pick.mutateAsync({ card, label })}
           />
         ))}
       </ul>
@@ -1259,92 +1260,120 @@ function HomeCards({ projects, onCount }: { projects: Project[]; onCount: (count
 }
 
 /**
- * One card waiting on the person, compact: where it comes from (project › thread) on top, the question,
- * then one row per option with its consequence. A tap answers this card alone; it shows as sent at once
- * and leaves the list once the projects say it no longer waits.
+ * The questions of one message waiting on the person, as the thread shows them: where they come from
+ * (project › thread) on top, why the agent asks (its text, commands included), then the current
+ * question with its options, answered in turn. A tap answers that question alone; it shows as sent at
+ * once, the next one comes up, and the card leaves the list once the projects say nothing waits.
+ * The person's own words are written in the thread, so the card links there for them.
  */
-function HomeCardView({ card, project, onPick }: { card: HomeCard; project: Project | undefined; onPick: (label: string) => Promise<unknown> }) {
+function HomeCardView({
+  group,
+  project,
+  onPick,
+}: {
+  group: HomeCardGroup;
+  project: Project | undefined;
+  onPick: (card: HomeCard, label: string) => Promise<unknown>;
+}) {
   const t = useT();
   const relativeTime = useRelativeTime();
   const titleId = useId();
-  const [sent, setSent] = useState<string | null>(null);
-  const { decision } = card;
-  const danger = !!decision.danger;
-  const choose = (label: string) => {
-    if (sent !== null) return;
-    setSent(label);
-    // A refused answer opens the card again; the error shows under the list.
-    onPick(label).catch(() => setSent(null));
+  // Answers sent from here, by question, before the list is asked again.
+  const [sent, setSent] = useState<Record<number, string>>({});
+  const first = group.cards[0]!;
+  const current = group.cards.find((c) => sent[c.card] === undefined);
+  const choose = (card: HomeCard, label: string) => {
+    if (sent[card.card] !== undefined) return;
+    setSent((was) => ({ ...was, [card.card]: label }));
+    // A refused answer opens the question again; the error shows under the list.
+    onPick(card, label).catch(() =>
+      setSent((was) => {
+        const { [card.card]: _, ...rest } = was;
+        return rest;
+      }),
+    );
   };
+  const answered = group.cards.flatMap((c) =>
+    sent[c.card] === undefined ? [] : [<AnsweredLine key={c.card} decision={c.decision} answer={sent[c.card]!} />],
+  );
+  const place = first.threadId
+    ? ({ to: "/projects/$projectId/threads/$threadId", params: { projectId: first.projectId, threadId: first.threadId } } as const)
+    : ({ to: "/projects/$projectId", params: { projectId: first.projectId } } as const);
+  const danger = !!current?.decision.danger;
+  const head = (
+    <div className={cn("flex min-w-0 items-center gap-2 border-b px-3.5 py-2 text-[12.5px]", danger ? "border-bad-line bg-bad-soft/40" : "border-line bg-panel")}>
+      {project && <ProjectBadge name={project.name} icon={project.icon} color={project.color} size={18} />}
+      <span className="min-w-0 max-w-[45%] flex-none truncate font-semibold text-fg">{first.projectName}</span>
+      <span className="flex-none text-subtle" aria-hidden="true">
+        ›
+      </span>
+      <Link {...place} title={first.threadTitle ?? undefined} className="min-w-0 truncate text-muted hover:text-link hover:underline">
+        {first.threadTitle ?? t("home.cards.inChat")}
+      </Link>
+      <time dateTime={first.createdAt} className="ml-auto flex-none pl-2 text-xs text-subtle">
+        {relativeTime(first.createdAt)}
+      </time>
+      <Link {...place} aria-label={first.threadTitle ?? t("home.cards.inChat")} className="flex-none rounded text-muted hover:text-fg">
+        <ArrowUpRight size={14} aria-hidden="true" />
+      </Link>
+    </div>
+  );
+  if (!current) {
+    return (
+      <li className="flex flex-col overflow-hidden rounded-xl border border-line bg-raised">
+        {head}
+        <div className="flex flex-col gap-2.5 px-3.5 py-3">{answered}</div>
+      </li>
+    );
+  }
+  const open = new Set(group.cards.filter((c) => sent[c.card] === undefined).map((c) => c.card));
   return (
-    <li
-      role="group"
-      aria-labelledby={titleId}
-      className={cn("overflow-hidden rounded-xl border bg-raised", sent !== null ? "border-line" : danger ? "border-bad-line" : "border-warn-line")}
-    >
-      {/* On narrow screens the thread takes its own line under the project, so its name is not cut short. */}
-      <div className="flex min-w-0 flex-wrap items-center gap-x-2 px-3 pt-2.5 text-[12.5px] sm:flex-nowrap">
-        {project && <ProjectBadge name={project.name} icon={project.icon} color={project.color} size={18} />}
-        <span className="min-w-0 max-w-[60%] truncate font-semibold text-fg sm:max-w-[40%] sm:flex-none">{card.projectName}</span>
-        <span className="hidden flex-none text-subtle sm:inline" aria-hidden="true">
-          ›
-        </span>
-        <span className="order-last min-w-0 basis-full pl-[26px] sm:order-none sm:basis-auto sm:truncate sm:pl-0">
-          {card.threadId ? (
-            <Link
-              to="/projects/$projectId/threads/$threadId"
-              params={{ projectId: card.projectId, threadId: card.threadId }}
-              title={card.threadTitle ?? undefined}
-              className="line-clamp-2 break-words text-muted hover:text-link hover:underline sm:line-clamp-none"
-            >
-              {card.threadTitle}
+    <li>
+      <QuestionCard
+        key={current.card}
+        decision={current.decision}
+        titleId={titleId}
+        head={head}
+        waiting={false}
+        lead={<CardContext context={first.context} />}
+        steps={{
+          current: current.card,
+          questions: Array.from({ length: group.total }, (_, i) => group.cards.find((c) => c.card === i)?.decision.question ?? ""),
+          done: Array.from({ length: group.total }, (_, i) => !open.has(i)),
+        }}
+        answered={answered.length > 0 ? answered : undefined}
+        onPick={(label) => choose(current, label)}
+        own={
+          current.decision.fromAgent ? (
+            <Link {...place} className="flex items-center gap-1.5 self-start text-[13px] text-link hover:underline">
+              <PenLine size={13} aria-hidden="true" />
+              {first.threadId ? t("home.cards.ownThread") : t("home.cards.ownChat")}
             </Link>
-          ) : (
-            <Link to="/projects/$projectId" params={{ projectId: card.projectId }} className="text-muted hover:text-link hover:underline">
-              {t("home.cards.inChat")}
-            </Link>
-          )}
-        </span>
-        <time dateTime={card.createdAt} className="ml-auto flex-none pl-2 text-xs text-subtle">
-          {relativeTime(card.createdAt)}
-        </time>
-      </div>
-      <div id={titleId} className={cn("flex gap-2 px-3 pt-1.5 text-[14.5px] font-semibold leading-snug text-fg", sent !== null ? "pb-1" : "pb-2.5")}>
-        {danger && <TriangleAlert size={15} className="mt-0.5 flex-none text-bad" aria-label={t("decision.danger")} />}
-        <span className="min-w-0 break-words">{decision.question}</span>
-      </div>
-      {sent !== null ? (
-        <p className="flex items-center gap-2 px-3 pb-2.5 text-[13px] text-muted">
-          <CircleCheck size={14} className="flex-none text-accent" aria-label={t("decision.answered")} />
-          <span className="min-w-0 truncate font-medium text-fg">{sent}</span>
-        </p>
-      ) : (
-        <div className="flex flex-col border-t border-line">
-          {decision.options.map((option, i) => {
-            const recommended = i === decision.recommended;
-            return (
-              <button
-                key={option.label}
-                type="button"
-                onClick={() => choose(option.label)}
-                title={option.consequence || undefined}
-                className={cn(
-                  "flex flex-col gap-0.5 border-b border-line px-3 py-2 text-left outline-none transition-colors last:border-b-0 hover:bg-hover focus-visible:bg-hover sm:flex-row sm:items-start sm:gap-2.5",
-                  recommended && "bg-warn-soft",
-                )}
-              >
-                <span className="flex items-center gap-1.5 text-[13.5px] font-semibold leading-snug text-fg sm:w-44 sm:flex-none">
-                  <span className={cn("size-1.5 flex-none rounded-full", recommended ? "bg-warn" : "bg-transparent")} aria-hidden="true" />
-                  <span className="min-w-0 break-words">{option.label}</span>
-                  {recommended && <span className="ml-auto flex-none pl-2 text-[11.5px] font-normal text-warn sm:hidden">{t("decision.recommended")}</span>}
-                </span>
-                {option.consequence && <span className="line-clamp-2 min-w-0 flex-1 pl-3 text-[13px] leading-snug text-muted sm:pl-0">{option.consequence}</span>}
-                {recommended && <span className="hidden flex-none pl-2 text-[11.5px] leading-[1.6] text-warn sm:block">{t("decision.recommended")}</span>}
-              </button>
-            );
-          })}
-        </div>
-      )}
+          ) : undefined
+        }
+      />
     </li>
+  );
+}
+
+/** Why the agent asks, short: its prose in two lines at most, commands as code. */
+function CardContext({ context }: { context: string }) {
+  const parts = useMemo(() => contextParts(context).slice(0, 4), [context]);
+  if (parts.length === 0) return null;
+  return (
+    <div className="flex flex-col gap-1.5">
+      {parts.map((part, i) =>
+        part.kind === "code" ? (
+          <pre key={i} className="overflow-hidden whitespace-pre-wrap break-all rounded-md border border-line bg-console px-2.5 py-1.5 font-mono text-[12.5px] leading-snug text-fg">
+            {part.text}
+            {part.more && "\n…"}
+          </pre>
+        ) : (
+          <p key={i} title={part.text} className="line-clamp-2 break-words text-[13px] leading-snug text-body">
+            {part.text}
+          </p>
+        ),
+      )}
+    </div>
   );
 }

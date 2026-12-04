@@ -6,6 +6,9 @@ import {
   homeActivity,
   homeAnswerFor,
   homeAnswers,
+  homeCardGroups,
+  type HomeCardGroup,
+  contextParts,
   homePlace,
   type LiveThreadRow,
   matchProjects,
@@ -51,7 +54,7 @@ import {
   RotateCw,
   Send,
   Sunrise,
-  TriangleAlert,
+  PenLine,
   X,
 } from "lucide-react-native";
 import { type ComponentRef, memo, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -77,6 +80,7 @@ import { pickPhotos } from "../../lib/pick-photos";
 import { platform } from "../../lib/platform";
 import { useSession } from "../../lib/session";
 import { makeStyles, radius, useColors } from "../../theme";
+import { AnsweredLine, CardContextView, QuestionCard } from "../decision-card";
 import { MessageMarkdown } from "../markdown";
 import { Attachments } from "../message";
 import { MessageStatsLine } from "../message-stats";
@@ -1135,13 +1139,13 @@ function HomeCards({ projects, cards }: { projects: Project[]; cards: HomeCard[]
         <View style={[styles.dot, { backgroundColor: colors.warn }]} />
         <Text style={styles.cardsTitle}>{t("home.cards.title", { count: cards.length })}</Text>
       </View>
-      {cards.map((card) => (
+      {homeCardGroups(cards).map((group) => (
         <HomeCardView
-          key={`${card.messageId}-${card.card}`}
-          card={card}
-          project={projects.find((p) => p.id === card.projectId)}
-          onOpen={() => openPlace(card)}
-          onPick={(label) => pick.mutateAsync({ card, label })}
+          key={group.key}
+          group={group}
+          project={projects.find((p) => p.id === group.cards[0]!.projectId)}
+          onOpen={() => openPlace(group.cards[0]!)}
+          onPick={(card, label) => pick.mutateAsync({ card, label })}
         />
       ))}
       {pick.error && <Text style={styles.error}>{errorMessage(pick.error, t("common.error"))}</Text>}
@@ -1150,93 +1154,95 @@ function HomeCards({ projects, cards }: { projects: Project[]; cards: HomeCard[]
 }
 
 /**
- * One card waiting on the person, compact: project and thread on top, the question, then one row per
- * option with its consequence under it. A tap answers this card alone; it shows as sent at once and
- * leaves the list once the projects say it no longer waits.
+ * The questions of one message waiting on the person, as the thread shows them: project and thread on
+ * top, why the agent asks (its text, commands included), then the current question with its options,
+ * answered in turn. A tap answers that question alone; it shows as sent at once, the next one comes
+ * up, and the card leaves the list once the projects say nothing waits. The person's own words are
+ * written in the thread, so the card opens it for them.
  */
 function HomeCardView({
-  card,
+  group,
   project,
   onOpen,
   onPick,
 }: {
-  card: HomeCard;
+  group: HomeCardGroup;
   project: Project | undefined;
   onOpen: () => void;
-  onPick: (label: string) => Promise<unknown>;
+  onPick: (card: HomeCard, label: string) => Promise<unknown>;
 }) {
   const t = useT();
   const colors = useColors();
   const styles = useStyles();
   const relativeTime = useRelativeTime();
-  const [sent, setSent] = useState<string | null>(null);
-  const { decision } = card;
-  const danger = !!decision.danger;
-  const choose = (label: string) => {
-    if (sent !== null) return;
-    setSent(label);
-    // A refused answer opens the card again; the error shows under the list.
-    onPick(label).catch(() => setSent(null));
+  // Answers sent from here, by question, before the list is asked again.
+  const [sent, setSent] = useState<Record<number, string>>({});
+  const first = group.cards[0]!;
+  const current = group.cards.find((c) => sent[c.card] === undefined);
+  const parts = useMemo(() => contextParts(first.context).slice(0, 4), [first.context]);
+  const choose = (card: HomeCard, label: string) => {
+    if (sent[card.card] !== undefined) return;
+    setSent((was) => ({ ...was, [card.card]: label }));
+    // A refused answer opens the question again; the error shows under the list.
+    onPick(card, label).catch(() =>
+      setSent((was) => {
+        const { [card.card]: _, ...rest } = was;
+        return rest;
+      }),
+    );
   };
-  return (
-    <View style={[styles.card, { borderColor: sent !== null ? colors.line : danger ? colors.bad : colors.warnLine }]}>
-      <Pressable accessibilityRole="link" onPress={onOpen} style={({ pressed }) => [styles.cardHead, pressed && { opacity: 0.6 }]}>
-        {project && <ProjectBadge name={project.name} icon={project.icon} color={project.color} size={18} />}
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <View style={styles.row}>
-            <Text style={styles.cardProject} numberOfLines={1}>
-              {card.projectName}
-            </Text>
-            <Text style={[styles.small, { marginLeft: "auto" }]}>{relativeTime(card.createdAt)}</Text>
-          </View>
-          <Text style={styles.cardThread} numberOfLines={2}>
-            {card.threadTitle ?? t("home.cards.inChat")}
-          </Text>
-        </View>
-      </Pressable>
-      <View style={[styles.cardQuestion, sent !== null && { paddingBottom: 4 }]}>
-        {danger && <TriangleAlert size={15} color={colors.bad} style={{ marginTop: 2 }} accessibilityLabel={t("decision.danger")} />}
-        <Text style={styles.cardQuestionText}>{decision.question}</Text>
+  const answered = group.cards.flatMap((c) => (sent[c.card] === undefined ? [] : [<AnsweredLine key={c.card} decision={c.decision} answer={sent[c.card]!} />]));
+  const danger = !!current?.decision.danger;
+  const head = (
+    <Pressable
+      accessibilityRole="link"
+      onPress={onOpen}
+      style={({ pressed }) => [styles.cardHead, danger ? { backgroundColor: colors.badSoft, borderBottomColor: colors.badLine } : null, pressed && { opacity: 0.6 }]}
+    >
+      {project && <ProjectBadge name={project.name} icon={project.icon} color={project.color} size={18} />}
+      <Text style={styles.cardProject} numberOfLines={1}>
+        {first.projectName}
+      </Text>
+      <Text style={styles.small}>›</Text>
+      <Text style={styles.cardThread} numberOfLines={1}>
+        {first.threadTitle ?? t("home.cards.inChat")}
+      </Text>
+      <Text style={[styles.small, { marginLeft: "auto" }]}>{relativeTime(first.createdAt)}</Text>
+      <ArrowUpRight size={14} color={colors.muted} />
+    </Pressable>
+  );
+  if (!current) {
+    return (
+      <View style={[styles.card, { borderColor: colors.line }]}>
+        {head}
+        <View style={{ gap: 10, paddingHorizontal: 14, paddingVertical: 12 }}>{answered}</View>
       </View>
-      {sent !== null ? (
-        <View style={[styles.row, { paddingHorizontal: 12, paddingBottom: 10 }]}>
-          <CircleCheck size={14} color={colors.accent} accessibilityLabel={t("decision.answered")} />
-          <Text style={[styles.cardOptionLabel, { flexShrink: 1 }]} numberOfLines={1}>
-            {sent}
-          </Text>
-        </View>
-      ) : (
-        <View style={styles.cardOptions}>
-          {decision.options.map((option, i) => {
-            const recommended = i === decision.recommended;
-            return (
-              <Pressable
-                key={option.label}
-                accessibilityRole="button"
-                onPress={() => choose(option.label)}
-                style={({ pressed }) => [
-                  styles.cardOption,
-                  i > 0 && styles.cardOptionLine,
-                  recommended && { backgroundColor: colors.warnSoft },
-                  pressed && { backgroundColor: colors.hover },
-                ]}
-              >
-                <View style={styles.row}>
-                  <View style={[styles.cardDot, recommended && { backgroundColor: colors.warn }]} />
-                  <Text style={[styles.cardOptionLabel, { flex: 1 }]}>{option.label}</Text>
-                  {recommended && <Text style={styles.cardRecommended}>{t("decision.recommended")}</Text>}
-                </View>
-                {!!option.consequence && (
-                  <Text style={styles.cardConsequence} numberOfLines={2}>
-                    {option.consequence}
-                  </Text>
-                )}
-              </Pressable>
-            );
-          })}
-        </View>
-      )}
-    </View>
+    );
+  }
+  const open = new Set(group.cards.filter((c) => sent[c.card] === undefined).map((c) => c.card));
+  return (
+    <QuestionCard
+      key={current.card}
+      decision={current.decision}
+      head={head}
+      waiting={false}
+      lead={<CardContextView parts={parts} />}
+      steps={{
+        current: current.card,
+        questions: Array.from({ length: group.total }, (_, i) => group.cards.find((c) => c.card === i)?.decision.question ?? ""),
+        done: Array.from({ length: group.total }, (_, i) => !open.has(i)),
+      }}
+      answered={answered.length > 0 ? answered : undefined}
+      onPick={(label) => choose(current, label)}
+      own={
+        current.decision.fromAgent ? (
+          <Pressable accessibilityRole="link" onPress={onOpen} hitSlop={6} style={({ pressed }) => [styles.row, pressed && { opacity: 0.6 }]}>
+            <PenLine size={14} color={colors.link} />
+            <Text style={styles.ownLink}>{first.threadId ? t("home.cards.ownThread") : t("home.cards.ownChat")}</Text>
+          </Pressable>
+        ) : undefined
+      }
+    />
   );
 }
 
@@ -1307,19 +1313,20 @@ const useStyles = makeStyles((colors) =>
     statusItem: { flexDirection: "row", alignItems: "center", gap: 6 },
     statusIcon: { paddingHorizontal: 8 },
     cardsTitle: { color: colors.muted, fontSize: 13.5 },
-    card: { borderWidth: 1, borderRadius: radius.md, backgroundColor: colors.raised, overflow: "hidden" },
-    cardHead: { flexDirection: "row", alignItems: "flex-start", gap: 8, paddingHorizontal: 12, paddingTop: 10 },
-    cardProject: { color: colors.fg, fontSize: 13, fontWeight: "600", flexShrink: 1 },
-    cardThread: { color: colors.muted, fontSize: 13 },
-    cardQuestion: { flexDirection: "row", gap: 6, paddingHorizontal: 12, paddingTop: 6, paddingBottom: 10 },
-    cardQuestionText: { color: colors.fg, fontSize: 15, fontWeight: "600", lineHeight: 21, flex: 1 },
-    cardOptions: { borderTopWidth: 1, borderTopColor: colors.line },
-    cardOption: { paddingHorizontal: 12, paddingVertical: 9, gap: 2 },
-    cardOptionLine: { borderTopWidth: 1, borderTopColor: colors.line },
-    cardDot: { width: 6, height: 6, borderRadius: 3 },
-    cardOptionLabel: { color: colors.fg, fontSize: 14, fontWeight: "600" },
-    cardRecommended: { color: colors.warn, fontSize: 12 },
-    cardConsequence: { color: colors.muted, fontSize: 13, lineHeight: 18, paddingLeft: 14 },
+    card: { borderWidth: 1, borderRadius: radius.lg, backgroundColor: colors.raised, overflow: "hidden" },
+    cardHead: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
+      paddingHorizontal: 14,
+      paddingVertical: 9,
+      backgroundColor: colors.panel,
+      borderBottomWidth: 1,
+      borderBottomColor: colors.line,
+    },
+    cardProject: { color: colors.fg, fontSize: 13, fontWeight: "600", flexShrink: 0, maxWidth: "45%" },
+    cardThread: { color: colors.muted, fontSize: 13, flexShrink: 1 },
+    ownLink: { color: colors.link, fontSize: 14 },
     statusText: { color: colors.muted, fontSize: 12.5 },
     dot: { width: 6, height: 6, borderRadius: 3 },
     picker: { borderWidth: 1, borderColor: colors.edge, backgroundColor: colors.option, borderRadius: radius.md, padding: 6 },

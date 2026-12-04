@@ -48,6 +48,8 @@ export type ProjectOpenCard = {
   messageId: string;
   card: number;
   decision: Decision;
+  total: number;
+  context: string;
   createdAt: string;
 };
 

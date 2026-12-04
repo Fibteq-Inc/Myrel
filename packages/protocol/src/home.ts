@@ -241,9 +241,16 @@ export const HomeCard = z.object({
   /** Which card in the message (DecisionPick.card). */
   card: z.number().int().nonnegative(),
   decision: Decision,
+  /** How many questions the message asks, answered in turn (its decision blocks). */
+  total: z.number().int().positive().default(1),
+  /** The message's text without its cards: why the agent asks, commands included; cut at HOME_CARD_CONTEXT. */
+  context: z.string().default(""),
   createdAt: Timestamp,
 });
 export type HomeCard = z.infer<typeof HomeCard>;
+
+/** At most this many characters of a card's message text travel with it to the home page. */
+export const HOME_CARD_CONTEXT = 1200;
 
 /** A tap on a card from the home page: one of its options, sent as the person's pick in its project. */
 export const HomeCardPick = z.object({
