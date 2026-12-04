@@ -25,7 +25,8 @@ import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { filesQuery, runnersQuery, workspaceQuery } from "../../lib/api";
 import { CodeTokens, useCodeLines } from "../../lib/highlight";
-import { FilePreview } from "../files";
+import { FilePreview, ImageFileViewer, isImageFile } from "../files";
+import { useProjectView } from "../project-view";
 import { DecisionCard, DecisionSteps } from "./decision-card";
 
 export type DecisionHandlers = {
@@ -266,8 +267,37 @@ function FileChip({ projectId, threadId, file, children }: { projectId: string; 
         {children}
       </button>
       {/* In a portal: the link sits inside a paragraph, which cannot hold the preview's blocks. */}
-      {open && createPortal(<FileDialog projectId={projectId} threadId={threadId} file={file} onClose={() => setOpen(false)} />, document.body)}
+      {open &&
+        createPortal(
+          !elsewhere && isImageFile(file.path) ? (
+            <ImageFileDialog projectId={projectId} threadId={threadId} file={file} onClose={() => setOpen(false)} />
+          ) : (
+            <FileDialog projectId={projectId} threadId={threadId} file={file} onClose={() => setOpen(false)} />
+          ),
+          document.body,
+        )}
     </>
+  );
+}
+
+/** A picture goes straight to the full-screen viewer; a project file's also leads on to the files tab. */
+function ImageFileDialog({ projectId, threadId, file, onClose }: { projectId: string; threadId?: string; file: FileRef; onClose: () => void }) {
+  const { go } = useProjectView();
+  return (
+    <ImageFileViewer
+      projectId={projectId}
+      path={file.path}
+      local={file.kind === "local" ? { threadId } : undefined}
+      onClose={onClose}
+      onOpenInFiles={
+        file.kind === "project"
+          ? () => {
+              onClose();
+              go("files", { item: file.path });
+            }
+          : undefined
+      }
+    />
   );
 }
 

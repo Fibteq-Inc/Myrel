@@ -1491,6 +1491,7 @@ export const tr: Catalog = {
   "files.copyTooLarge": "2 MB üstü, kopyalamak yerine indir.",
   "files.openFullscreen": "Tam ekranda aç",
   "files.closeFullscreen": "Tam ekranı kapat",
+  "files.openInFiles": "Dosyalarda aç",
   "files.zoomIn": "Yakınlaştır",
   "files.zoomOut": "Uzaklaştır",
   "files.actualSize": "Gerçek boyut",
