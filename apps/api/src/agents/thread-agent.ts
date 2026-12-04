@@ -64,7 +64,16 @@ import { z } from "zod";
 import { BUDGET_WARN, type BudgetSpend, budgetShare, threadBudget, type UsageBudget, UsageBudget as UsageBudgetSchema } from "@myrel/protocol";
 import { type Refusal, signedOutMessage } from "../connectors/gateway";
 import { type InputResult, inputCard, inputNotice } from "../connectors/input";
-import { type ConnectorRow, readSecrets, refreshStaleTools, refusedCredentials, remoteTarget, type TurnConnector, turnConnectors } from "../connectors/store";
+import {
+  type ConnectorRow,
+  readSecrets,
+  refreshStaleTools,
+  refusedCredentials,
+  type RemoteTarget,
+  remoteTarget,
+  type TurnConnector,
+  turnConnectors,
+} from "../connectors/store";
 import { findOffers, knownConnectors, searchOffers, signInOffer } from "../connectors/suggest";
 import { type GivenSkill, type TurnSkill, turnSkills } from "../skills/store";
 import { BUILTIN_ID_PREFIX, type BuiltinSkillName } from "../skills/builtin";
@@ -1511,7 +1520,7 @@ export class ThreadAgent extends Agent<Env> {
     token: string,
     name: string,
   ): Promise<
-    | { ok: true; url: string; headers: Record<string, string>; title: string }
+    | ({ ok: true; title: string } & RemoteTarget)
     | { ok: false; error: "unauthorized" | "not_found" }
     | { ok: false; error: "signed_out"; title: string }
   > {

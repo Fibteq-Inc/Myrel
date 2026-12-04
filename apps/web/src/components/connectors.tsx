@@ -12,6 +12,8 @@ import {
   type CreateConnectorInput,
   ENV_NAME,
   HEADER_NAME,
+  TOOL_SIGNALS,
+  type ToolSignal,
   type UpdateConnectorInput,
 } from "@myrel/protocol";
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -622,6 +624,7 @@ function ConnectorItem({ connector: c, projectId, highlight }: { connector: Conn
         <p className="-mt-1 px-3.5 pb-3 pl-[62px] text-xs text-bad">{c.lastError}</p>
       )}
       {error && <p className="-mt-1 px-3.5 pb-3 pl-[62px] text-xs text-bad">{connectorError(error, t)}</p>}
+      {(c.heldTools.length > 0 || c.toolWarnings.length > 0) && <ToolApprovals connector={c} projectId={projectId} onChange={replace} />}
 
       {open && !editing && (
         <div className="space-y-3 border-t border-line px-3.5 py-3 sm:pl-[62px]">
@@ -691,6 +694,111 @@ function ConnectorItem({ connector: c, projectId, highlight }: { connector: Conn
 function firstLine(text: string) {
   const line = text.split("\n")[0]!.trim();
   return line.length > 140 ? `${line.slice(0, 140)}…` : line;
+}
+
+/** What looked like prompt injection in a tool, in words (TOOL_SIGNALS); an unknown name as it is. */
+function signalText(signals: string[], t: Translate) {
+  return signals.map((s) => ((TOOL_SIGNALS as readonly string[]).includes(s) ? t(`connectors.signal.${s as ToolSignal}`) : s)).join(", ");
+}
+
+/**
+ * A remote connector's tools that wait for approval (new, changed or suspicious), each with an
+ * Approve button for whoever may edit the connector; and an official server's changed tools,
+ * which only warn.
+ */
+function ToolApprovals({ connector: c, projectId, onChange }: { connector: Connector; projectId?: string; onChange: (next: Connector) => void }) {
+  const t = useT();
+  const confirm = useConfirm();
+  const approve = useMutation({ mutationFn: (name?: string) => api.approveConnectorTools(c.id, name, projectId), onSuccess: onChange });
+  const dismiss = useMutation({ mutationFn: () => api.dismissConnectorWarnings(c.id, projectId), onSuccess: onChange });
+  const approveOne = async (tool: Connector["heldTools"][number]) => {
+    if (tool.signals.length) {
+      const ok = await confirm({
+        title: t("connectors.approveSuspiciousTitle", { name: tool.name }),
+        body: t("connectors.approveSuspiciousBody", { signals: signalText(tool.signals, t) }),
+        action: t("connectors.approve"),
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    approve.mutate(tool.name);
+  };
+  return (
+    <div className="space-y-2 px-3.5 pb-3 sm:pl-[62px]">
+      {c.heldTools.length > 0 && (
+        <div className="rounded-lg border border-warn-line bg-warn-soft p-3">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0">
+              <p className="flex items-center gap-1.5 text-xs font-medium text-warn">
+                <CircleAlert size={13} aria-hidden="true" />
+                {t("connectors.heldTitle", { count: c.heldTools.length })}
+              </p>
+              <p className="mt-0.5 text-xs text-subtle">{c.canEdit ? t("connectors.heldHint") : t("connectors.heldHintReadOnly")}</p>
+            </div>
+            {c.canEdit && c.heldTools.length > 1 && !c.heldTools.some((h) => h.signals.length) && (
+              <GhostButton type="button" disabled={approve.isPending} onClick={() => approve.mutate(undefined)}>
+                <Check size={14} aria-hidden="true" />
+                {t("connectors.approveAll")}
+              </GhostButton>
+            )}
+          </div>
+          <ul className="mt-2 space-y-2">
+            {c.heldTools.map((tool) => (
+              <li key={tool.name} className="flex items-start gap-2 text-xs">
+                <Wrench size={12} className="mt-0.5 flex-none text-subtle" aria-hidden="true" />
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-x-2">
+                    <code className="font-mono text-body">{tool.name}</code>
+                    <span className={cn(tool.signals.length ? "text-bad" : "text-warn")}>
+                      {t(`connectors.held.${tool.reason}`)}
+                      {tool.reason !== "suspicious" && tool.signals.length > 0 && ` · ${t("connectors.held.suspicious")}`}
+                    </span>
+                  </div>
+                  {tool.signals.length > 0 && <p className="mt-0.5 text-bad">{t("connectors.heldSignals", { signals: signalText(tool.signals, t) })}</p>}
+                  {tool.description && <p className="mt-0.5 break-words text-subtle">{tool.description}</p>}
+                </div>
+                {c.canEdit && (
+                  <GhostButton type="button" className="flex-none" disabled={approve.isPending} onClick={() => void approveOne(tool)}>
+                    {t("connectors.approve")}
+                  </GhostButton>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {c.toolWarnings.length > 0 && (
+        <div className="flex items-start gap-2 rounded-lg border border-warn-line bg-warn-soft px-3 py-2 text-xs">
+          <CircleAlert size={13} className="mt-0.5 flex-none text-warn" aria-hidden="true" />
+          <div className="min-w-0 flex-1">
+            <p className="font-medium text-warn">{t("connectors.warningsTitle", { count: c.toolWarnings.length })}</p>
+            <p className="mt-0.5 text-subtle">{t("connectors.warningsHint", { name: c.official?.title ?? c.name })}</p>
+            <ul className="mt-1 space-y-0.5">
+              {c.toolWarnings.map((w) => (
+                <li key={`${w.name}-${w.at}`} className="text-subtle">
+                  <code className="font-mono text-body">{w.name}</code> · {t(`connectors.held.${w.reason}`)}
+                  {w.signals.length > 0 && ` · ${signalText(w.signals, t)}`}
+                </li>
+              ))}
+            </ul>
+          </div>
+          {c.canEdit && (
+            <IconButton
+              type="button"
+              className="size-7 flex-none"
+              disabled={dismiss.isPending}
+              aria-label={t("connectors.dismiss")}
+              title={t("connectors.dismiss")}
+              onClick={() => dismiss.mutate()}
+            >
+              <X size={14} />
+            </IconButton>
+          )}
+        </div>
+      )}
+      {(approve.error ?? dismiss.error) && <p className="text-xs text-bad">{connectorError(approve.error ?? dismiss.error, t)}</p>}
+    </div>
+  );
 }
 
 function StatusBadge({ connector: c }: { connector: Connector }) {

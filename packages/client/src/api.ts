@@ -448,6 +448,26 @@ export class ApiClient {
     ).connector;
   }
 
+  /** Approves a held tool (by name) or every held one, and dismisses their warnings. */
+  async approveConnectorTools(id: string, name?: string, projectId?: string) {
+    return (
+      await this.request<{ connector: Connector }>(`${this.connectorsPath(projectId)}/${encodeURIComponent(id)}/tools/approve`, {
+        method: "POST",
+        body: name === undefined ? {} : { name },
+      })
+    ).connector;
+  }
+
+  /** Dismisses an official server's tool warnings. */
+  async dismissConnectorWarnings(id: string, projectId?: string) {
+    return (
+      await this.request<{ connector: Connector }>(`${this.connectorsPath(projectId)}/${encodeURIComponent(id)}/tools/dismiss`, {
+        method: "POST",
+        body: {},
+      })
+    ).connector;
+  }
+
   // --- personal skills and connectors in a project ---
 
   /** The caller's own skills and connectors, each saying whether it is on in this project (they start off). */

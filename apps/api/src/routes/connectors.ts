@@ -1,13 +1,14 @@
 import { createDb, schema } from "@myrel/db";
-import { CatalogCategory, createId, CreateConnectorInput, UpdateConnectorInput } from "@myrel/protocol";
+import { ApproveToolsInput, CatalogCategory, createId, CreateConnectorInput, UpdateConnectorInput } from "@myrel/protocol";
 import { getAgentByName } from "agents";
 import { and, asc, eq } from "drizzle-orm";
 import { type Context, Hono } from "hono";
 import { createAuth } from "../auth";
-import { searchCatalog } from "../connectors/catalog";
+import { sameAddress, searchCatalog } from "../connectors/catalog";
 import { blockedUrl } from "../connectors/client";
 import { finishAuthorization, pendingSignIn, startAuthorization } from "../connectors/oauth";
 import {
+  approveConnectorTools,
   type ConnectorOwner,
   checkConnector,
   type ConnectorRow,
@@ -78,6 +79,9 @@ function connectorRoutes(scope: (c: Context<AppEnv>) => Promise<Scope | null>) {
         tools: [],
         tokenExpiresAt: null,
         renewingUntil: null,
+        toolPins: null,
+        heldTools: [],
+        toolWarnings: [],
         createdBy: c.get("user").id,
         createdAt: now,
         updatedAt: now,
@@ -159,6 +163,10 @@ function connectorRoutes(scope: (c: Context<AppEnv>) => Promise<Scope | null>) {
         Object.assign(next, await sealSecrets(c.env, row.id, secrets));
         if (row.transport === "http") next.auth = Object.keys(secrets).length ? "headers" : "none";
       }
+      // Another server's tools are approved afresh: its first listing approves the ones that look clean.
+      if (row.transport === "http" && fields.url !== undefined && sameAddress(fields.url) !== sameAddress(row.url ?? "")) {
+        Object.assign(next, { toolPins: null, heldTools: [], toolWarnings: [] });
+      }
       // A new address needs a new sign-in: the old token was for the old server.
       if (row.auth === "oauth" && fields.url !== undefined && fields.url !== row.url) {
         Object.assign(next, { secret: null, status: "needs_auth" as const, lastError: null });
@@ -183,12 +191,42 @@ function connectorRoutes(scope: (c: Context<AppEnv>) => Promise<Scope | null>) {
       if (!s) return c.json({ error: "not_found" }, 404);
       const row = await findConnector(c.env, s.owner, c.req.param("connectorId"));
       if (!row) return c.json({ error: "not_found" }, 404);
-      const next = { ...row, ...(await checkConnector(c.env, row)), updatedAt: new Date() };
+      const checked = await checkConnector(c.env, row);
+      const next = { ...row, ...checked, updatedAt: new Date() };
       await createDb(c.env.DB)
         .update(connectors)
-        .set({ status: next.status, lastError: next.lastError, tools: next.tools, updatedAt: next.updatedAt })
+        .set({ ...checked, updatedAt: next.updatedAt })
         .where(and(eq(connectors.id, row.id), ownerWhere(s.owner)));
       return c.json({ connector: await presentConnector(c.env, next, s.canEdit) });
+    })
+    /**
+     * Approves a held tool (body { name }) or every held one (no name), as it was last listed, and
+     * dismisses their warnings. Whoever may change the connector may approve its tools.
+     */
+    .post("/:connectorId/tools/approve", async (c) => {
+      const s = await scope(c);
+      if (!s) return c.json({ error: "not_found" }, 404);
+      const row = await findConnector(c.env, s.owner, c.req.param("connectorId"));
+      if (!row) return c.json({ error: "not_found" }, 404);
+      if (!s.canEdit) return c.json({ error: "forbidden", message: "Only project owners and admins can approve a connector's tools." }, 403);
+      const input = ApproveToolsInput.safeParse(await c.req.json().catch(() => ({})));
+      if (!input.success) return c.json({ error: "invalid_input", issues: input.error.issues }, 400);
+      const { name } = input.data;
+      if (name !== undefined && !row.heldTools.some((h) => h.name === name) && !row.toolWarnings.some((w) => w.name === name)) {
+        return c.json({ error: "not_found", message: "That tool is not waiting for approval." }, 404);
+      }
+      const next = await approveConnectorTools(c.env, row, name);
+      return c.json({ connector: await presentConnector(c.env, next, s.canEdit) });
+    })
+    /** Dismisses an official server's tool warnings; held tools stay held. */
+    .post("/:connectorId/tools/dismiss", async (c) => {
+      const s = await scope(c);
+      if (!s) return c.json({ error: "not_found" }, 404);
+      const row = await findConnector(c.env, s.owner, c.req.param("connectorId"));
+      if (!row) return c.json({ error: "not_found" }, 404);
+      if (!s.canEdit) return c.json({ error: "forbidden" }, 403);
+      await createDb(c.env.DB).update(connectors).set({ toolWarnings: [] }).where(eq(connectors.id, row.id));
+      return c.json({ connector: await presentConnector(c.env, { ...row, toolWarnings: [] }, s.canEdit) });
     })
     /** Sign in (again) to an OAuth connector: the link to open in the browser. */
     .post("/:connectorId/authorize", async (c) => {

@@ -1,4 +1,5 @@
 import type { ConnectorTool } from "@myrel/protocol";
+import { type ScannedTool, scanTool } from "./tool-scan";
 
 /**
  * Just enough of an MCP client to check a remote server and list its tools, over Streamable HTTP (a
@@ -14,7 +15,13 @@ const LEGACY_VERSION = "2025-06-18";
 const TIMEOUT_MS = 15_000;
 const CLIENT_INFO = { name: "myrel", version: "1" };
 
-export type ProbeResult = { ok: true; tools: ConnectorTool[]; version: string } | { ok: false; error: string };
+/**
+ * scanned: every listed tool's fingerprint and signals (tool-scan.ts); complete: false when the
+ * listing had more pages than the probe reads, so the tools it did not see are not forgotten.
+ */
+export type ProbeResult =
+  | { ok: true; tools: ConnectorTool[]; scanned: ScannedTool[]; complete: boolean; version: string }
+  | { ok: false; error: string };
 
 /** A JSON-RPC error a server answered, with the HTTP status it came with. */
 class RpcFailure extends Error {
@@ -67,19 +74,19 @@ export async function probeConnector(url: string, headers: Record<string, string
       await post(version, false, "initialize", { protocolVersion: version, capabilities: {}, clientInfo: CLIENT_INFO });
       await post(version, false, "notifications/initialized", undefined, true);
     }
-    const tools: ConnectorTool[] = [];
+    const scanned: ScannedTool[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < 10; page++) {
       const result = (await post(version, modern, "tools/list", cursor ? { cursor } : {})) as { tools?: unknown[]; nextCursor?: string } | null;
       for (const t of result?.tools ?? []) {
-        const tool = t as { name?: unknown; description?: unknown };
-        if (typeof tool.name !== "string") continue;
-        tools.push({ name: tool.name, ...(typeof tool.description === "string" && { description: tool.description.slice(0, 300) }) });
+        const tool = await scanTool(t);
+        if (tool) scanned.push(tool);
       }
       cursor = result?.nextCursor;
       if (!cursor) break;
     }
-    return { ok: true, tools: tools.slice(0, 200), version };
+    const tools = scanned.slice(0, 200).map((t): ConnectorTool => ({ name: t.name, ...(t.description !== undefined && { description: t.description }) }));
+    return { ok: true, tools, scanned, complete: !cursor, version };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return { ok: false, error: message.slice(0, 500) };

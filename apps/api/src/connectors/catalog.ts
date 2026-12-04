@@ -271,3 +271,8 @@ export async function officialMarks(env: Env): Promise<Map<string, OfficialMark>
     .where(inArray(connectorCatalog.id, OFFICIAL_CATALOG_IDS));
   return new Map(rows.map((r) => [sameAddress(r.url), { id: r.id, title: r.title, iconUrl: r.iconUrl }]));
 }
+
+/** Whether this address is an official server's (see officialMarks). */
+export async function isOfficialAddress(env: Env, url: string): Promise<boolean> {
+  return (await officialMarks(env)).has(sameAddress(url));
+}
