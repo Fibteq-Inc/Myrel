@@ -180,7 +180,7 @@ describe("home coordinator", () => {
       expect.objectContaining({
         authorKind: "agent",
         body: "Sulama thread'i yarın biter.",
-        relay: { projectId: project.id, projectName: "Bahçe", threadId: null, threadTitle: null, messageId: reply.id },
+        relay: { projectId: project.id, projectName: "Bahçe", threadId: null, threadTitle: null, messageId: reply.id, sentId: message!.id },
       }),
     ]);
     // Neither the tagged message nor the answer started a home coordinator turn.
@@ -210,6 +210,36 @@ describe("home coordinator", () => {
       return now.messages.some((m) => m.relay) ? now : null;
     }, "the thread's answer at home");
     expect(relayed.messages.filter((m) => m.relay).map((m) => [m.body, m.relay!.threadId, m.relay!.threadTitle])).toEqual([["Damlamaya geçtim.", thread.id, "Sulama planı"]]);
+  });
+
+  it("follows a tagged message in its project for its status card, until its thread is done", async () => {
+    const token = await signUp();
+    const project = await newProject(token, "Bahçe");
+    setFakeModel(() => ({ text: "", toolCalls: [] }));
+    const tagged = (body: unknown) => api("/api/home/messages", { method: "POST", token, body: JSON.stringify(body) });
+    await json<HomeChat>(tagged({ body: "Sulamayı otomatik yap.", mention: { projectId: project.id } }));
+    const [message] = await projectChat(project.id);
+    const track = async () => (await home(token)).messages.at(-1)!.mention!.track;
+
+    // The coordinator took it and did nothing visible yet: done, no thread, still followed.
+    const taken = await until(async () => ((await track())?.coordinator === "done" ? track() : null), "the coordinator done with it");
+    expect(taken).toEqual({ coordinator: "done", threads: [], final: false });
+
+    // A thread opened on it joins the card, and the card follows it to its end.
+    const agent = await getAgentByName(env.PROJECT_AGENT, project.id);
+    const thread = await agent.createThread(message!.id, "Otomatik sulama");
+    expect((await track())!.threads).toEqual([
+      { id: thread.id, title: "Otomatik sulama", how: "started", state: "queued", needs: null, cards: 0, step: null, progress: null, pullRequest: null },
+    ]);
+    agent.updateThread(thread.id, { resolved: true, status: "done" });
+    expect(await track()).toMatchObject({ coordinator: "done", threads: [{ id: thread.id, state: "done" }], final: true });
+
+    // Once final it is kept, not asked for again.
+    agent.updateThread(thread.id, { resolved: false, status: "working" });
+    expect(await track()).toMatchObject({ threads: [{ state: "done" }], final: true });
+
+    // Another person's message there has no card for them.
+    expect(await agent.homeTracks("someone-else", [message!.id])).toEqual({});
   });
 
   it("answers a project's card from the home page with one of its options", async () => {

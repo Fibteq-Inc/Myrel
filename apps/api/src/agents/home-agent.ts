@@ -11,6 +11,7 @@ import {
   type HomePost,
   type HomeRelay,
   type HomeSummary,
+  type HomeTrack,
   type HomeTurnState,
   MAX_TASK_TEXT,
   type MessageStats,
@@ -39,6 +40,8 @@ const COMPUTER_CHECK_SEC = 60;
 const COMPUTER_WAIT_MS = 24 * 60 * 60 * 1000;
 /** Home chat messages the apps get at once. */
 const HOME_PAGE = 40;
+/** A sent message's status card is followed in its project this long at most (the project keeps its links a day). */
+const TRACK_MS = 26 * 60 * 60 * 1000;
 
 type MessageRow = {
   seq: number;
@@ -118,6 +121,49 @@ export class HomeAgent extends Agent<Env> {
     const hasEarlier = rows.length > HOME_PAGE;
     const page = rows.slice(0, HOME_PAGE).reverse();
     return { messages: page.map(toMessage), hasEarlier, turn: this.turnState(), firstSeq: page[0]?.seq ?? null };
+  }
+
+  /**
+   * As chat, with the status cards of the person's messages sent to projects (tagged ones and sent
+   * forward cards) brought up to date from those projects while they can still change. The last status
+   * is kept, so a final one, or one past TRACK_MS, is not asked for again. Callable over RPC.
+   */
+  async chatTracked(beforeSeq?: number): Promise<HomeChat & { firstSeq: number | null }> {
+    const chat = this.chat(beforeSeq);
+    const now = Date.now();
+    const due = new Map<string, { message: HomeMessage; sentId: string }[]>();
+    for (const message of chat.messages) {
+      const sent = message.mention ?? (message.forward?.status === "sent" ? message.forward : null);
+      if (!sent?.messageId || sent.track?.final || now - Date.parse(message.createdAt) > TRACK_MS) continue;
+      const list = due.get(sent.projectId) ?? [];
+      list.push({ message, sentId: sent.messageId });
+      due.set(sent.projectId, list);
+    }
+    await Promise.all(
+      [...due].map(async ([projectId, list]) => {
+        let tracks: Record<string, HomeTrack>;
+        try {
+          const agent = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+          tracks = await agent.homeTracks(this.userId, list.map((l) => l.sentId));
+        } catch (err) {
+          // A project that cannot answer leaves its cards as they were.
+          reportError(this.env, "agent", "home track", err);
+          return;
+        }
+        for (const { message, sentId } of list) {
+          const track = tracks[sentId];
+          if (!track) continue;
+          if (message.mention) {
+            message.mention = { ...message.mention, track };
+            this.sql`UPDATE messages SET mention = ${JSON.stringify(message.mention)} WHERE id = ${message.id}`;
+          } else if (message.forward) {
+            message.forward = { ...message.forward, track };
+            this.setForward(message.id, message.forward);
+          }
+        }
+      }),
+    );
+    return chat;
   }
 
   /**

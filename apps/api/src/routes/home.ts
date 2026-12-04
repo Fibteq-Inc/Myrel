@@ -27,7 +27,7 @@ export const homeRoutes = new Hono<AppEnv>()
   .get("/", async (c) => {
     const home = await getAgentByName(c.env.HOME_AGENT, c.get("user").id);
     const before = Number(c.req.query("before"));
-    const { firstSeq, ...chat } = await home.chat(Number.isInteger(before) && before > 0 ? before : undefined);
+    const { firstSeq, ...chat } = await home.chatTracked(Number.isInteger(before) && before > 0 ? before : undefined);
     return c.json({ ...chat, before: firstSeq });
   })
   .post("/messages", async (c) => {

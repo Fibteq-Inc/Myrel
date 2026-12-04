@@ -16,6 +16,38 @@ export function awaitingHomeAnswer(messages: HomeMessage[], now = Date.now()): b
   return !messages.slice(i + 1).some((m) => m.relay?.projectId === projectId && m.relay.threadId === threadId);
 }
 
+/** A sent message's status card is followed this long at most (the project keeps what it needs a day). */
+export const HOME_TRACK_MS = 24 * 60 * 60 * 1000;
+/** While a status card may still change, the chat is asked again this often. */
+export const HOME_TRACK_POLL = 10_000;
+
+/** The person's message in a project that a home chat message stands for: a tagged one, or a sent forward card. */
+function sentFrom(m: HomeMessage) {
+  return m.mention ?? (m.forward?.status === "sent" ? m.forward : null);
+}
+
+/**
+ * Answers in the chat to the person's messages sent to projects, by that message's id there
+ * (HomeRelay.sentId): each shows in its message's status card, not again on its own.
+ */
+export function homeAnswers(messages: HomeMessage[]): Map<string, HomeMessage> {
+  const sent = new Set(messages.flatMap((m) => sentFrom(m)?.messageId ?? []));
+  const out = new Map<string, HomeMessage>();
+  for (const m of messages) {
+    const id = m.relay?.sentId;
+    if (id && sent.has(id) && !out.has(id)) out.set(id, m);
+  }
+  return out;
+}
+
+/** Whether a status card in the chat may still change, so the apps keep asking for the chat. */
+export function followingHomeTracks(messages: HomeMessage[], now = Date.now()): boolean {
+  return messages.some((m) => {
+    const sent = sentFrom(m);
+    return !!sent?.messageId && !sent.track?.final && now - Date.parse(m.createdAt) < HOME_TRACK_MS;
+  });
+}
+
 /** An @ being typed right before the caret (at the start or after a space), with what follows it. */
 export function typedTag(text: string, caret: number): { start: number; query: string } | null {
   const before = text.slice(0, caret);

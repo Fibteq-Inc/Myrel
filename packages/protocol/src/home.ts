@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { Decision } from "./decision";
-import { MessageId, MessageStats, ProjectId, ThreadId, Timestamp } from "./models";
+import { MessageId, MessageStats, ProjectId, ThreadId, ThreadNeeds, Timestamp } from "./models";
 import { CliAccountId, RunnerId } from "./runner";
 import { CoordinatorCli } from "./settings";
 
@@ -10,12 +10,47 @@ import { CoordinatorCli } from "./settings";
  * person's own message, after they tap Send on its forward card. It never opens threads or answers
  * cards itself. A message the person tags with @project (or @project › thread) skips it: it goes straight
  * to that project's chat or thread as theirs, and the first answer there comes back to the home chat.
+ * Such a message (and a sent forward card) carries a status card, HomeTrack, that follows it there.
  */
 
 /** At most this long, a person's message to the home coordinator. */
 export const MAX_HOME_MESSAGE = 4000;
 /** At most this long, the text of a forward card (what goes to the project's chat). */
 export const MAX_FORWARD_TEXT = 8000;
+
+/**
+ * A thread a message sent from home led to, as its status card shows it. how: tagged (the person picked
+ * it), started (the project's coordinator opened it on the message), forwarded (the coordinator passed
+ * the message on to it). state: as a LiveThread's, plus done (finished, or resolved).
+ */
+export const HomeTrackThread = z.object({
+  id: ThreadId,
+  title: z.string(),
+  how: z.enum(["tagged", "started", "forwarded"]),
+  state: z.enum(["working", "queued", "waiting", "failed", "done"]),
+  needs: ThreadNeeds.nullable(),
+  /** Its cards still waiting for people. */
+  cards: z.number().int().nonnegative(),
+  /** The step its plan is on, and how far the plan is ("2/5"), while it works. */
+  step: z.string().nullable(),
+  progress: z.string().nullable(),
+  /** The newest pull request it has, if any. */
+  pullRequest: z.number().int().positive().nullable(),
+});
+export type HomeTrackThread = z.infer<typeof HomeTrackThread>;
+
+/**
+ * Where a message sent from home is in its project, read from the project each time the home chat is
+ * asked for while it can still change. coordinator: for a message to the project chat, whether its
+ * coordinator is still to take it (queued), at it (working) or done; a message to a thread is done.
+ * final: nothing more is followed (its threads finished, it was answered, or a day went by).
+ */
+export const HomeTrack = z.object({
+  coordinator: z.enum(["queued", "working", "done"]),
+  threads: z.array(HomeTrackThread),
+  final: z.boolean(),
+});
+export type HomeTrack = z.infer<typeof HomeTrack>;
 
 /**
  * A forward card: work the home coordinator suggests sending to one project's chat. proposed: waiting
@@ -28,6 +63,8 @@ export const HomeForward = z.object({
   status: z.enum(["proposed", "sent", "dismissed"]),
   /** sent: the person's message it became in the project chat. */
   messageId: MessageId.optional(),
+  /** sent: where that message is in the project. */
+  track: HomeTrack.optional(),
 });
 export type HomeForward = z.infer<typeof HomeForward>;
 
@@ -41,6 +78,8 @@ export const HomeMention = z.object({
   threadId: ThreadId.nullable(),
   threadTitle: z.string().nullable(),
   messageId: MessageId.optional(),
+  /** Where that message is in the project. */
+  track: HomeTrack.optional(),
 });
 export type HomeMention = z.infer<typeof HomeMention>;
 
@@ -54,6 +93,8 @@ export const HomeRelay = z.object({
   threadId: ThreadId.nullable(),
   threadTitle: z.string().nullable(),
   messageId: MessageId,
+  /** The person's message in the project it answers (HomeMention/HomeForward messageId), whose status card then shows it. */
+  sentId: MessageId.optional(),
 });
 export type HomeRelay = z.infer<typeof HomeRelay>;
 
