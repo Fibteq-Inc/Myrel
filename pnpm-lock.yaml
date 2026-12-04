@@ -436,6 +436,9 @@ importers:
 
   packages/runner-core:
     dependencies:
+      '@myrel/protocol':
+        specifier: workspace:*
+        version: link:../protocol
       zod:
         specifier: 4.6.7
         version: 4.6.7

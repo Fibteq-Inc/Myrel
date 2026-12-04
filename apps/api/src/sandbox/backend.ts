@@ -64,6 +64,7 @@ export function localBackend(
         agent,
         model,
         ...(github && { github }),
+        ...(spec.threadUrl && { threadUrl: spec.threadUrl }),
         ...(account && { account }),
         ...(reviewModel && { reviewModel }),
         ...(shared && { shared }),

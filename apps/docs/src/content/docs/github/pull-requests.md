@@ -5,6 +5,16 @@ description: How Myrel opens pull requests and follows them for you.
 
 Ask for a change in the project chat, for example "add a dark mode toggle to the settings page and open a pull request". Myrel works on its own branch, pushes it and opens a pull request.
 
+## Which thread wrote a commit
+
+Each commit an agent makes ends with a line naming its thread:
+
+```
+Myrel-Thread: https://myrel.example/projects/…/threads/…
+```
+
+So from GitHub's history (or `git log`, `git blame`) you can open the conversation behind any change. Only members of the project can open the link. Myrel adds the line during the turn without changing the repository's or your git settings, and the repository's own git hooks still run. On your computer it needs myrel-runner 0.46.0 or newer.
+
 ## Follow the pull request
 
 The thread's **Pull request** tab shows:

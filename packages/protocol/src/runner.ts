@@ -572,6 +572,11 @@ export const ServerToRunner = z.discriminatedUnion("type", [
     /** The turn's GitHub token (feature "git-token"); older runners ignore it. */
     github: TaskGithub.optional(),
     /**
+     * The thread's page: each commit the CLI makes in this run carries it as a Myrel-Thread trailer
+     * (see git-hooks.ts). Older runners ignore it.
+     */
+    threadUrl: z.string().url().max(500).optional(),
+    /**
      * Present when the CLI works as the project's coordinator for one turn (feature "coordinator",
      * ProjectSettings.coordinator), with `agent` naming the coordinator's MCP endpoint: `system`
      * replaces the CLI's own system prompt. Every member's message starts such a turn on this computer,

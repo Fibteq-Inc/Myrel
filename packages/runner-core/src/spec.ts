@@ -76,6 +76,8 @@ export const TaskSpec = z.object({
   harness: HarnessId.default("opencode"),
   repo: RepoSpec.optional(),
   workspace: WorkspaceSpec.optional(),
+  /** The thread's page: each commit of the run carries it as a Myrel-Thread trailer (see @myrel/protocol's git-hooks.ts). */
+  threadUrl: z.string().url().max(500).optional(),
   /** Commit, push and open (or update) a pull request when the harness finishes with changes. */
   openPr: z.boolean().default(false),
   model: ModelConfig.optional(),

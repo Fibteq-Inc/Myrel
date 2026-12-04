@@ -9,7 +9,7 @@ import { ClaudeStreamTurn } from "./claude-stream";
 import { accountEnv, signInHint } from "./accounts";
 import { ADAPTERS, type ClaudeSessionTotals, type CliAdapter, hasAppServer, hasStreamInput, modelFlags, type ParseState, safeModel } from "./clis";
 import { childEnv, type RunnerConfig, type SessionStore, type StoredSession } from "./config";
-import { GitCredentials } from "./github";
+import { GitCredentials, threadTrailerEnv } from "./github";
 import { sandboxed, sandboxNote } from "./sandbox";
 import { downloadSkills, type RunSkills } from "./skills";
 import { installShim } from "./ssh-shim";
@@ -168,7 +168,15 @@ export class TaskRunner {
     // A session that cannot be resumed (deleted, or from another CLI version) fails before any
     // output: the turn then starts a new session with the whole thread.
     // Git clones and pushes the project's repositories with the turn's GitHub token, lent only for this run.
-    let env = { ...login, ...agent.env, ...(task.github && (await this.git.lend(task.taskId, task.github))) };
+    let env: Record<string, string> = { ...login, ...agent.env, ...(task.github && (await this.git.lend(task.taskId, task.github))) };
+    // Each commit of the run names the thread that made it (a Myrel-Thread trailer).
+    if (task.threadUrl) {
+      const trailer = await threadTrailerEnv(task.threadUrl, env.GIT_CONFIG_PARAMETERS ?? process.env.GIT_CONFIG_PARAMETERS).catch((err: unknown) => {
+        log(`  could not set up the thread's commit trailer: ${errorLine(err)}`);
+        return {};
+      });
+      env = { ...env, ...trailer };
+    }
     // The agent's ssh goes through Myrel's ssh_run (a card, the project's servers, Myrel's keys).
     if (task.agent && agentDir && config.server) {
       const shim = await installShim(agentDir, { url: `${config.server.replace(/\/$/, "")}${task.agent.mcpPath}`, token: task.agent.token }).catch((err: unknown) => {
