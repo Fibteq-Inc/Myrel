@@ -11,13 +11,13 @@ Myrel answers under your message and opens a thread for the task. A follow-up ab
 
 ## Ask from the home page
 
-**Home** at the top of the sidebar is one chat over all of your projects. Ask it what waits for you, what finished or how a thread is doing; it reads your projects and answers. When you want work done, it suggests a message for one project, and nothing goes until you choose **Send**. Cards waiting for your answer in any project show up at the end of this chat, where you can answer them too.
+**Home** at the top of the sidebar is one chat over all of your projects. Ask it what waits for you, what finished or how a thread is doing; it reads your projects and answers. When you want work done, it suggests a message for one project, and nothing goes until you choose **Send**. Cards waiting for your answer in any project show up at the end of this chat, where you can answer them too: each one names its project and thread on top, then the question and one line per option. Choosing an option answers that card only.
 
 To send something straight to a project, type **@** and pick it: your message goes to that project's chat as yours. A status card under it follows what happens there: whether the coordinator has taken it, the thread it started or passed it on to and how that thread is doing (its pull request too), and the first answer. Each thread on the card opens it. A suggestion you send gets the same card. With a project tagged, you can attach files with the paperclip, or drop or paste them: they are uploaded to that project's files and go with your message. After picking the project you can pick one of its threads instead, to write in that thread.
 
-On a wide screen, **Ongoing** beside the chat lists the threads at work or waiting for you across all of your projects. Choose one to tag your message for that thread, or its arrow to open it. On a narrower screen the line over the message box ("1 working · 3 waiting on you") opens the same list.
+On a wide screen, **Ongoing** beside the chat lists the threads at work or waiting for you across all of your projects. Threads at work have a turning icon, so you can tell them from threads that wait. Choose one to tag your message for that thread, or its arrow to open it. The clock icon at the bottom of the list shows the threads closed most recently, newest first; choose one to open it. On a narrower screen the line over the message box ("1 working · 3 waiting on you") opens the same list, with the clock icon at its foot; when nothing is ongoing, only the clock icon stays.
 
-The mobile app opens on the same chat. **☰** at the top left lists your projects and their open threads; a long press on a project pins or unpins it. The line over the message box opens the same ongoing list from the bottom.
+The mobile app opens on the same chat. **☰** at the top left lists your projects and their open threads; a long press on a project pins or unpins it. The line over the message box opens the same ongoing list from the bottom, with the recently closed threads behind the clock icon at its foot.
 
 ## Write a good ask
 

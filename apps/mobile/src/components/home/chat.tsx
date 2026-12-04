@@ -43,11 +43,13 @@ import {
   CirclePause,
   ChevronUp,
   CloudCog,
+  History,
   MonitorOff,
   Paperclip,
   RotateCw,
   Send,
   Sunrise,
+  TriangleAlert,
   X,
 } from "lucide-react-native";
 import { type ComponentRef, memo, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -71,12 +73,11 @@ import { pickPhotos } from "../../lib/pick-photos";
 import { platform } from "../../lib/platform";
 import { useSession } from "../../lib/session";
 import { makeStyles, radius, useColors } from "../../theme";
-import { DecisionCard } from "../decision-card";
 import { MessageMarkdown } from "../markdown";
 import { Attachments } from "../message";
 import { MessageStatsLine } from "../message-stats";
 import { ProjectBadge } from "../project-badge";
-import { OngoingSheet } from "./ongoing-sheet";
+import { OngoingSheet, useClosedThreads } from "./ongoing-sheet";
 import { errorMessage, MyrelMark, Spinner, useRelativeTime } from "../ui";
 
 /** While a turn runs the chat is asked again this often; while it waits for a computer, less often. */
@@ -176,7 +177,8 @@ export function HomeChat({ projects }: { projects: Project[] }) {
   const turn = chat.data?.turn;
   const cards = useHomeCards(projects);
   const [mention, setMention] = useState<Mention | null>(null);
-  const [ongoingOpen, setOngoingOpen] = useState(false);
+  // The ongoing sheet, open on the ongoing threads or on the recently closed ones.
+  const [ongoingOpen, setOngoingOpen] = useState<false | "ongoing" | "closed">(false);
   const composerInput = useRef<ComponentRef<typeof TextInput>>(null);
   const pickThread = (row: LiveThreadRow) => {
     setMention({ project: row.project, thread: { id: row.thread.id, title: row.thread.title } });
@@ -239,7 +241,7 @@ export function HomeChat({ projects }: { projects: Project[] }) {
             )}
           />
           <View style={[styles.bottom, { paddingBottom: keyboardOpen ? 8 : Math.max(insets.bottom, 8) }]}>
-            <StatusLine projects={projects} onPress={() => setOngoingOpen(true)} />
+            <StatusLine projects={projects} onPress={(closedFirst) => setOngoingOpen(closedFirst ? "closed" : "ongoing")} />
             <HomeComposer
               projects={projects}
               mention={mention}
@@ -256,7 +258,13 @@ export function HomeChat({ projects }: { projects: Project[] }) {
         </KeyboardAvoidingView>
       </View>
       {ongoingOpen && (
-        <OngoingSheet projects={projects} selected={mention?.thread?.id ?? null} onPick={pickThread} onClose={() => setOngoingOpen(false)} />
+        <OngoingSheet
+          projects={projects}
+          selected={mention?.thread?.id ?? null}
+          closedFirst={ongoingOpen === "closed"}
+          onPick={pickThread}
+          onClose={() => setOngoingOpen(false)}
+        />
       )}
     </NoFileRefs>
   );
@@ -277,17 +285,26 @@ function HomeIntro() {
 }
 
 /** One line over the composer: threads at work and what waits for the person; a tap goes down to the cards. */
-function StatusLine({ projects, onPress }: { projects: Project[]; onPress: () => void }) {
+function StatusLine({ projects, onPress }: { projects: Project[]; onPress: (closedFirst: boolean) => void }) {
   const t = useT();
   const colors = useColors();
   const styles = useStyles();
+  const closed = useClosedThreads(projects);
   const { working, waiting } = homeActivity(projects);
-  if (!working && !waiting) return null;
+  if (!working && !waiting) {
+    // Nothing ongoing: only the way to the recently closed threads stays.
+    if (closed.length === 0) return null;
+    return (
+      <Pressable accessibilityRole="button" accessibilityLabel={t("home.closed.title")} onPress={() => onPress(true)} style={[styles.status, styles.statusIcon]}>
+        <History size={15} color={colors.muted} />
+      </Pressable>
+    );
+  }
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={t("home.ongoing.show")} onPress={onPress} style={styles.status}>
+    <Pressable accessibilityRole="button" accessibilityLabel={t("home.ongoing.show")} onPress={() => onPress(false)} style={styles.status}>
       {working > 0 && (
         <View style={styles.statusItem}>
-          <View style={[styles.dot, { backgroundColor: colors.accent }]} />
+          <Spinner size={11} color={colors.accent} />
           <Text style={styles.statusText}>{t("projects.working", { count: working })}</Text>
         </View>
       )}
@@ -988,6 +1005,7 @@ function useHomeCards(projects: Project[]) {
 /** The cards at the bottom of the chat, each answered right here with one of its options, as if tapped in its project. */
 function HomeCards({ projects, cards }: { projects: Project[]; cards: HomeCard[] }) {
   const t = useT();
+  const colors = useColors();
   const styles = useStyles();
   const { api, server } = useSession();
   const queryClient = useQueryClient();
@@ -1003,27 +1021,112 @@ function HomeCards({ projects, cards }: { projects: Project[]; cards: HomeCard[]
   });
   if (cards.length === 0) return null;
   return (
-    <View style={styles.agent}>
-      <MyrelMark size={24} />
-      <View style={{ flex: 1, gap: 12 }}>
-        <Text style={styles.body}>{t("home.cards.title", { count: cards.length })}</Text>
-        {cards.map((card) => {
-          const project = projects.find((p) => p.id === card.projectId);
-          return (
-            <View key={`${card.messageId}-${card.card}`} style={{ gap: 6 }}>
-              <Pressable accessibilityRole="link" onPress={() => openPlace(card)} style={styles.row}>
-                {project && <ProjectBadge name={project.name} icon={project.icon} color={project.color} size={18} />}
-                <Text style={[styles.small, { flex: 1 }]} numberOfLines={1}>
-                  {card.projectName} › {card.threadTitle ?? t("home.cards.inChat")}
-                </Text>
-              </Pressable>
-              {/* Only the card's options answer from here; the agent's own words go in the thread. */}
-              <DecisionCard decision={{ ...card.decision, fromAgent: false }} onChoose={(label) => pick.mutate({ card, label })} />
-            </View>
-          );
-        })}
-        {pick.error && <Text style={styles.error}>{errorMessage(pick.error, t("common.error"))}</Text>}
+    <View style={{ gap: 10 }}>
+      <View style={styles.row}>
+        <View style={[styles.dot, { backgroundColor: colors.warn }]} />
+        <Text style={styles.cardsTitle}>{t("home.cards.title", { count: cards.length })}</Text>
       </View>
+      {cards.map((card) => (
+        <HomeCardView
+          key={`${card.messageId}-${card.card}`}
+          card={card}
+          project={projects.find((p) => p.id === card.projectId)}
+          onOpen={() => openPlace(card)}
+          onPick={(label) => pick.mutateAsync({ card, label })}
+        />
+      ))}
+      {pick.error && <Text style={styles.error}>{errorMessage(pick.error, t("common.error"))}</Text>}
+    </View>
+  );
+}
+
+/**
+ * One card waiting on the person, compact: project and thread on top, the question, then one row per
+ * option with its consequence under it. A tap answers this card alone; it shows as sent at once and
+ * leaves the list once the projects say it no longer waits.
+ */
+function HomeCardView({
+  card,
+  project,
+  onOpen,
+  onPick,
+}: {
+  card: HomeCard;
+  project: Project | undefined;
+  onOpen: () => void;
+  onPick: (label: string) => Promise<unknown>;
+}) {
+  const t = useT();
+  const colors = useColors();
+  const styles = useStyles();
+  const relativeTime = useRelativeTime();
+  const [sent, setSent] = useState<string | null>(null);
+  const { decision } = card;
+  const danger = !!decision.danger;
+  const choose = (label: string) => {
+    if (sent !== null) return;
+    setSent(label);
+    // A refused answer opens the card again; the error shows under the list.
+    onPick(label).catch(() => setSent(null));
+  };
+  return (
+    <View style={[styles.card, { borderColor: sent !== null ? colors.line : danger ? colors.bad : colors.warnLine }]}>
+      <Pressable accessibilityRole="link" onPress={onOpen} style={({ pressed }) => [styles.cardHead, pressed && { opacity: 0.6 }]}>
+        {project && <ProjectBadge name={project.name} icon={project.icon} color={project.color} size={18} />}
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <View style={styles.row}>
+            <Text style={styles.cardProject} numberOfLines={1}>
+              {card.projectName}
+            </Text>
+            <Text style={[styles.small, { marginLeft: "auto" }]}>{relativeTime(card.createdAt)}</Text>
+          </View>
+          <Text style={styles.cardThread} numberOfLines={2}>
+            {card.threadTitle ?? t("home.cards.inChat")}
+          </Text>
+        </View>
+      </Pressable>
+      <View style={[styles.cardQuestion, sent !== null && { paddingBottom: 4 }]}>
+        {danger && <TriangleAlert size={15} color={colors.bad} style={{ marginTop: 2 }} accessibilityLabel={t("decision.danger")} />}
+        <Text style={styles.cardQuestionText}>{decision.question}</Text>
+      </View>
+      {sent !== null ? (
+        <View style={[styles.row, { paddingHorizontal: 12, paddingBottom: 10 }]}>
+          <CircleCheck size={14} color={colors.accent} accessibilityLabel={t("decision.answered")} />
+          <Text style={[styles.cardOptionLabel, { flexShrink: 1 }]} numberOfLines={1}>
+            {sent}
+          </Text>
+        </View>
+      ) : (
+        <View style={styles.cardOptions}>
+          {decision.options.map((option, i) => {
+            const recommended = i === decision.recommended;
+            return (
+              <Pressable
+                key={option.label}
+                accessibilityRole="button"
+                onPress={() => choose(option.label)}
+                style={({ pressed }) => [
+                  styles.cardOption,
+                  i > 0 && styles.cardOptionLine,
+                  recommended && { backgroundColor: colors.warnSoft },
+                  pressed && { backgroundColor: colors.hover },
+                ]}
+              >
+                <View style={styles.row}>
+                  <View style={[styles.cardDot, recommended && { backgroundColor: colors.warn }]} />
+                  <Text style={[styles.cardOptionLabel, { flex: 1 }]}>{option.label}</Text>
+                  {recommended && <Text style={styles.cardRecommended}>{t("decision.recommended")}</Text>}
+                </View>
+                {!!option.consequence && (
+                  <Text style={styles.cardConsequence} numberOfLines={2}>
+                    {option.consequence}
+                  </Text>
+                )}
+              </Pressable>
+            );
+          })}
+        </View>
+      )}
     </View>
   );
 }
@@ -1076,6 +1179,21 @@ const useStyles = makeStyles((colors) =>
       paddingVertical: 5,
     },
     statusItem: { flexDirection: "row", alignItems: "center", gap: 6 },
+    statusIcon: { paddingHorizontal: 8 },
+    cardsTitle: { color: colors.muted, fontSize: 13.5 },
+    card: { borderWidth: 1, borderRadius: radius.md, backgroundColor: colors.raised, overflow: "hidden" },
+    cardHead: { flexDirection: "row", alignItems: "flex-start", gap: 8, paddingHorizontal: 12, paddingTop: 10 },
+    cardProject: { color: colors.fg, fontSize: 13, fontWeight: "600", flexShrink: 1 },
+    cardThread: { color: colors.muted, fontSize: 13 },
+    cardQuestion: { flexDirection: "row", gap: 6, paddingHorizontal: 12, paddingTop: 6, paddingBottom: 10 },
+    cardQuestionText: { color: colors.fg, fontSize: 15, fontWeight: "600", lineHeight: 21, flex: 1 },
+    cardOptions: { borderTopWidth: 1, borderTopColor: colors.line },
+    cardOption: { paddingHorizontal: 12, paddingVertical: 9, gap: 2 },
+    cardOptionLine: { borderTopWidth: 1, borderTopColor: colors.line },
+    cardDot: { width: 6, height: 6, borderRadius: 3 },
+    cardOptionLabel: { color: colors.fg, fontSize: 14, fontWeight: "600" },
+    cardRecommended: { color: colors.warn, fontSize: 12 },
+    cardConsequence: { color: colors.muted, fontSize: 13, lineHeight: 18, paddingLeft: 14 },
     statusText: { color: colors.muted, fontSize: 12.5 },
     dot: { width: 6, height: 6, borderRadius: 3 },
     picker: { borderWidth: 1, borderColor: colors.edge, backgroundColor: colors.option, borderRadius: radius.md, padding: 6 },

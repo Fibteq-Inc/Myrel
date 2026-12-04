@@ -3,17 +3,16 @@ import { type HomeCard, type HomeChat, MAX_ATTACHMENTS, type ProjectFile, type H
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { awaitingHomeAnswer, followingHomeTracks, HOME_TRACK_POLL, homeActivity, homeAnswerFor, homeAnswers, homePlace, mergeHomePage, prependHomePage, type LiveThreadRow, matchProjects, recentThreads, typedTag, withoutTag } from "@myrel/client";
 import { Link, useRouter } from "@tanstack/react-router";
-import { ArrowUp, ArrowUpRight, Check, Paperclip, ChevronUp, CircleAlert, CircleCheck, CircleDashed, CirclePause, CloudCog, LoaderCircle, MonitorOff, RotateCw, Send, Sunrise, X } from "lucide-react";
-import { type FormEvent, type KeyboardEvent, memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ArrowUp, ArrowUpRight, Check, Paperclip, ChevronUp, CircleAlert, CircleCheck, CircleDashed, CirclePause, ChevronLeft, CloudCog, History, LoaderCircle, MonitorOff, RotateCw, Send, Sunrise, TriangleAlert, X } from "lucide-react";
+import { type FormEvent, type KeyboardEvent, memo, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api, homeCardsQuery, homeChatQuery, notificationsQuery, projectsQuery } from "../lib/api";
 import { Button, cn, errorMessage, GhostButton, MyrelMark, useRelativeTime } from "../lib/ui";
-import { DecisionCard } from "./chat/decision-card";
 import { EarlierMessages, useHistoryWindow } from "./chat/history";
 import { MessageStatsLine } from "./chat/message-stats";
 import { AttachmentList, PendingAttachments } from "./files";
-import { LiveThreadList, liveThreadCount } from "./live-threads";
+import { ClosedThreadList, LiveThreadList, liveThreadCount, RecentlyClosed, useClosedThreads } from "./live-threads";
 import { ProjectBadge } from "./project-badge";
 
 /** While a turn runs the chat is asked again this often; while it waits for a computer, less often. */
@@ -189,6 +188,9 @@ function OngoingPanel({ projects, selected, onPick }: { projects: Project[]; sel
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
         <LiveThreadList projects={projects} selected={selected} onPick={onPick} />
       </div>
+      <div className="flex flex-none items-center border-t border-line px-2 py-1.5 empty:hidden">
+        <RecentlyClosed projects={projects} />
+      </div>
     </aside>
   );
 }
@@ -227,8 +229,16 @@ function StatusLine({
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
+  // What the list shows: the ongoing threads, or the recently closed ones its foot opens.
+  const [closedView, setClosedView] = useState(false);
+  const closed = useClosedThreads(projects);
   const { working, waiting } = homeActivity(projects);
-  if (!working && !waiting) return null;
+  const idle = !working && !waiting;
+  if (idle && closed.length === 0) return null;
+  const toggle = () => {
+    setClosedView(idle);
+    setOpen((o) => !o);
+  };
   return (
     <div className="relative self-start xl:hidden" onKeyDown={(e) => e.key === "Escape" && setOpen(false)}>
       {open && (
@@ -237,38 +247,85 @@ function StatusLine({
           <div
             id="home-ongoing-list"
             role="dialog"
-            aria-label={t("home.ongoing.title")}
+            aria-label={closedView ? t("home.closed.title") : t("home.ongoing.title")}
             className="absolute bottom-full left-0 z-20 mb-2 flex max-h-[min(26rem,60vh)] w-[min(24rem,calc(100vw-2rem))] flex-col overflow-y-auto rounded-xl border border-edge bg-menu p-1.5 shadow-[0_12px_40px_var(--color-shadow)]"
           >
-            <LiveThreadList
-              projects={projects}
-              selected={selected}
-              onPick={(row) => {
-                setOpen(false);
-                onPick(row);
-              }}
-            />
-            {cards > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  setOpen(false);
-                  onCards();
-                }}
-                className="mx-1 mt-1 rounded-md border-t border-line px-1.5 pb-1 pt-2 text-left text-xs text-link hover:underline"
-              >
-                {t("home.ongoing.cards", { count: cards })}
-              </button>
+            {closedView ? (
+              <>
+                <div className="flex items-center gap-1 px-1 pb-1">
+                  {!idle && (
+                    <button
+                      type="button"
+                      aria-label={t("home.closed.back")}
+                      onClick={() => setClosedView(false)}
+                      className="flex size-7 items-center justify-center rounded-md text-muted outline-none hover:bg-hover hover:text-fg focus-visible:ring-1 focus-visible:ring-accent"
+                    >
+                      <ChevronLeft size={16} aria-hidden="true" />
+                    </button>
+                  )}
+                  <h3 className={cn("text-xs font-medium text-subtle", idle && "px-1.5 pt-1")}>{t("home.closed.title")}</h3>
+                </div>
+                <ClosedThreadList rows={closed} onOpen={() => setOpen(false)} />
+              </>
+            ) : (
+              <>
+                <LiveThreadList
+                  projects={projects}
+                  selected={selected}
+                  onPick={(row) => {
+                    setOpen(false);
+                    onPick(row);
+                  }}
+                />
+                {cards > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpen(false);
+                      onCards();
+                    }}
+                    className="mx-1 mt-1 rounded-md border-t border-line px-1.5 pb-1 pt-2 text-left text-xs text-link hover:underline"
+                  >
+                    {t("home.ongoing.cards", { count: cards })}
+                  </button>
+                )}
+                {closed.length > 0 && (
+                  <div className="mt-1 border-t border-line px-1 pt-1">
+                    <button
+                      type="button"
+                      aria-label={t("home.closed.title")}
+                      title={t("home.closed.title")}
+                      onClick={() => setClosedView(true)}
+                      className="flex size-8 items-center justify-center rounded-lg text-subtle outline-none hover:bg-hover hover:text-fg focus-visible:ring-1 focus-visible:ring-accent"
+                    >
+                      <History size={16} aria-hidden="true" />
+                    </button>
+                  </div>
+                )}
+              </>
             )}
           </div>
         </>
       )}
+      {idle ? (
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={open ? "home-ongoing-list" : undefined}
+          aria-label={t("home.closed.title")}
+          title={t("home.closed.title")}
+          onClick={toggle}
+          className="flex size-7 items-center justify-center rounded-full border border-line bg-raised text-muted transition-colors hover:text-fg aria-expanded:text-fg"
+        >
+          <History size={14} aria-hidden="true" />
+        </button>
+      ) : (
       <button
         type="button"
         aria-expanded={open}
         aria-controls={open ? "home-ongoing-list" : undefined}
         title={t("home.ongoing.show")}
-        onClick={() => setOpen((o) => !o)}
+        onClick={toggle}
         className="flex items-center gap-2 rounded-full border border-line bg-raised px-3 py-1 text-xs text-muted transition-colors hover:text-fg aria-expanded:text-fg"
       >
         {working > 0 && (
@@ -290,6 +347,7 @@ function StatusLine({
         )}
         <ChevronUp size={12} className={cn("text-subtle transition-transform", !open && "rotate-180")} aria-hidden="true" />
       </button>
+      )}
     </div>
   );
 }
@@ -1055,45 +1113,113 @@ function HomeCards({ projects, onCount }: { projects: Project[]; onCount: (count
   useEffect(() => onCount(count), [count, onCount]);
   if (count === 0) return null;
   return (
-    <section id="home-cards" aria-labelledby="home-cards-title" className="flex scroll-mt-4 gap-2.5">
-      <span className="mt-0.5 flex-none">
-        <MyrelMark size={24} />
-      </span>
-      <div className="flex min-w-0 flex-1 flex-col gap-3">
-        <h2 id="home-cards-title" className="text-[14px] text-body">
-          {t("home.cards.title", { count })}
-        </h2>
-        <ul className="flex flex-col gap-3">
-          {cards.map((card) => {
-            const project = projects.find((p) => p.id === card.projectId);
+    <section id="home-cards" aria-labelledby="home-cards-title" className="flex scroll-mt-4 flex-col gap-2.5">
+      <h2 id="home-cards-title" className="flex items-center gap-2 text-[13px] text-muted">
+        <span className="size-1.5 rounded-full bg-warn" aria-hidden="true" />
+        {t("home.cards.title", { count })}
+      </h2>
+      <ul className="flex flex-col gap-2.5">
+        {cards.map((card) => (
+          <HomeCardView
+            key={`${card.messageId}-${card.card}`}
+            card={card}
+            project={projects.find((p) => p.id === card.projectId)}
+            onPick={(label) => pick.mutateAsync({ card, label })}
+          />
+        ))}
+      </ul>
+      {pick.error && <p className="text-xs text-bad">{errorMessage(pick.error, t)}</p>}
+    </section>
+  );
+}
+
+/**
+ * One card waiting on the person, compact: where it comes from (project › thread) on top, the question,
+ * then one row per option with its consequence. A tap answers this card alone; it shows as sent at once
+ * and leaves the list once the projects say it no longer waits.
+ */
+function HomeCardView({ card, project, onPick }: { card: HomeCard; project: Project | undefined; onPick: (label: string) => Promise<unknown> }) {
+  const t = useT();
+  const relativeTime = useRelativeTime();
+  const titleId = useId();
+  const [sent, setSent] = useState<string | null>(null);
+  const { decision } = card;
+  const danger = !!decision.danger;
+  const choose = (label: string) => {
+    if (sent !== null) return;
+    setSent(label);
+    // A refused answer opens the card again; the error shows under the list.
+    onPick(label).catch(() => setSent(null));
+  };
+  return (
+    <li
+      role="group"
+      aria-labelledby={titleId}
+      className={cn("overflow-hidden rounded-xl border bg-raised", sent !== null ? "border-line" : danger ? "border-bad-line" : "border-warn-line")}
+    >
+      {/* On narrow screens the thread takes its own line under the project, so its name is not cut short. */}
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 px-3 pt-2.5 text-[12.5px] sm:flex-nowrap">
+        {project && <ProjectBadge name={project.name} icon={project.icon} color={project.color} size={18} />}
+        <span className="min-w-0 max-w-[60%] truncate font-semibold text-fg sm:max-w-[40%] sm:flex-none">{card.projectName}</span>
+        <span className="hidden flex-none text-subtle sm:inline" aria-hidden="true">
+          ›
+        </span>
+        <span className="order-last min-w-0 basis-full pl-[26px] sm:order-none sm:basis-auto sm:truncate sm:pl-0">
+          {card.threadId ? (
+            <Link
+              to="/projects/$projectId/threads/$threadId"
+              params={{ projectId: card.projectId, threadId: card.threadId }}
+              title={card.threadTitle ?? undefined}
+              className="line-clamp-2 break-words text-muted hover:text-link hover:underline sm:line-clamp-none"
+            >
+              {card.threadTitle}
+            </Link>
+          ) : (
+            <Link to="/projects/$projectId" params={{ projectId: card.projectId }} className="text-muted hover:text-link hover:underline">
+              {t("home.cards.inChat")}
+            </Link>
+          )}
+        </span>
+        <time dateTime={card.createdAt} className="ml-auto flex-none pl-2 text-xs text-subtle">
+          {relativeTime(card.createdAt)}
+        </time>
+      </div>
+      <div id={titleId} className={cn("flex gap-2 px-3 pt-1.5 text-[14.5px] font-semibold leading-snug text-fg", sent !== null ? "pb-1" : "pb-2.5")}>
+        {danger && <TriangleAlert size={15} className="mt-0.5 flex-none text-bad" aria-label={t("decision.danger")} />}
+        <span className="min-w-0 break-words">{decision.question}</span>
+      </div>
+      {sent !== null ? (
+        <p className="flex items-center gap-2 px-3 pb-2.5 text-[13px] text-muted">
+          <CircleCheck size={14} className="flex-none text-accent" aria-label={t("decision.answered")} />
+          <span className="min-w-0 truncate font-medium text-fg">{sent}</span>
+        </p>
+      ) : (
+        <div className="flex flex-col border-t border-line">
+          {decision.options.map((option, i) => {
+            const recommended = i === decision.recommended;
             return (
-              <li key={`${card.messageId}-${card.card}`} className="flex flex-col gap-1.5">
-                <span className="flex min-w-0 items-center gap-2 text-xs text-subtle">
-                  {project && <ProjectBadge name={project.name} icon={project.icon} color={project.color} size={18} />}
-                  <span className="max-w-[45%] flex-none truncate">{card.projectName}</span>
-                  <span aria-hidden="true">›</span>
-                  {card.threadId ? (
-                    <Link
-                      to="/projects/$projectId/threads/$threadId"
-                      params={{ projectId: card.projectId, threadId: card.threadId }}
-                      className="min-w-0 truncate hover:text-fg hover:underline"
-                    >
-                      {card.threadTitle}
-                    </Link>
-                  ) : (
-                    <Link to="/projects/$projectId" params={{ projectId: card.projectId }} className="min-w-0 truncate hover:text-fg hover:underline">
-                      {t("home.cards.inChat")}
-                    </Link>
-                  )}
+              <button
+                key={option.label}
+                type="button"
+                onClick={() => choose(option.label)}
+                title={option.consequence || undefined}
+                className={cn(
+                  "flex flex-col gap-0.5 border-b border-line px-3 py-2 text-left outline-none transition-colors last:border-b-0 hover:bg-hover focus-visible:bg-hover sm:flex-row sm:items-start sm:gap-2.5",
+                  recommended && "bg-warn-soft",
+                )}
+              >
+                <span className="flex items-center gap-1.5 text-[13.5px] font-semibold leading-snug text-fg sm:w-44 sm:flex-none">
+                  <span className={cn("size-1.5 flex-none rounded-full", recommended ? "bg-warn" : "bg-transparent")} aria-hidden="true" />
+                  <span className="min-w-0 break-words">{option.label}</span>
+                  {recommended && <span className="ml-auto flex-none pl-2 text-[11.5px] font-normal text-warn sm:hidden">{t("decision.recommended")}</span>}
                 </span>
-                {/* Only the card's options answer from here; the agent's own words, if it takes them, go in the thread. */}
-                <DecisionCard decision={{ ...card.decision, fromAgent: false }} onChoose={(label) => pick.mutate({ card, label })} />
-              </li>
+                {option.consequence && <span className="line-clamp-2 min-w-0 flex-1 pl-3 text-[13px] leading-snug text-muted sm:pl-0">{option.consequence}</span>}
+                {recommended && <span className="hidden flex-none pl-2 text-[11.5px] leading-[1.6] text-warn sm:block">{t("decision.recommended")}</span>}
+              </button>
             );
           })}
-        </ul>
-        {pick.error && <p className="text-xs text-bad">{errorMessage(pick.error, t)}</p>}
-      </div>
-    </section>
+        </div>
+      )}
+    </li>
   );
 }

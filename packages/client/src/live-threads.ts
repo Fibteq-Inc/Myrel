@@ -35,3 +35,25 @@ export function recentThreads(notifications: Notification[], projects: Project[]
   }
   return rows;
 }
+
+/** How many closed threads the ongoing list's "recently closed" holds. */
+const CLOSED_THREADS = 10;
+
+/**
+ * The threads that were last closed, newest first, from the person's notifications (which come newest
+ * first): each thread once, by its latest news, so one reopened and at work again, or one whose latest
+ * news is not its closing, is left out.
+ */
+export function closedThreads(notifications: Notification[], projects: Project[]): RecentThread[] {
+  const byId = new Map(projects.map((p) => [p.id, p]));
+  const seen = new Set(projects.flatMap((p) => (p.live ?? []).map((t) => t.id as string)));
+  const rows: RecentThread[] = [];
+  for (const notification of notifications) {
+    const project = byId.get(notification.projectId);
+    if (!project || !notification.threadId || seen.has(notification.threadId)) continue;
+    seen.add(notification.threadId);
+    if (notification.kind === "done") rows.push({ project, notification });
+    if (rows.length === CLOSED_THREADS) break;
+  }
+  return rows;
+}
