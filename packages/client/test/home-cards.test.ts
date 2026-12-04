@@ -44,6 +44,16 @@ describe("contextParts", () => {
     expect(parts[1]).toEqual({ kind: "code", text: Array.from({ length: 6 }, (_, i) => `line ${i}`).join("\n"), more: true });
   });
 
+  it("keeps a link's text, drops images, and leaves broken brackets alone", () => {
+    expect(contextParts("a [b [c](u) d ![i](x.png)e [f] g](h) [k](l")).toEqual([{ kind: "text", text: "a [b c d e [f] g](h) [k](l" }]);
+  });
+
+  it("stays fast on many unclosed brackets", () => {
+    const started = performance.now();
+    contextParts("![".repeat(50_000) + "[](".repeat(50_000));
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+
   it("has nothing for empty text", () => {
     expect(contextParts("")).toEqual([]);
   });

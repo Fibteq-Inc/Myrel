@@ -70,13 +70,46 @@ export function contextParts(context: string): ContextPart[] {
 
 /** Markdown prose as plain words on one run: links keep their text, marks and headings go. */
 function plainText(markdown: string): string {
-  return markdown
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+  return withoutLinks(markdown)
     .replace(/^\s{0,3}(#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)/gm, "")
     .replace(/(\*\*|__)(.+?)\1/g, "$2")
     .replace(/(^|[^\w*])[*_]([^*_\n]+)[*_](?=[^\w*]|$)/g, "$1$2")
     .replace(/`([^`]+)`/g, "$1")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+/**
+ * Markdown links as their text and images dropped: `[text](url)` → `text`, `![alt](url)` → nothing.
+ * A scan, not a regular expression, so text with many unclosed `[` or `](` stays fast.
+ */
+function withoutLinks(markdown: string): string {
+  let out = "";
+  let at = 0;
+  while (at < markdown.length) {
+    const open = markdown.indexOf("[", at);
+    if (open < 0) break;
+    const close = markdown.indexOf("]", open + 1);
+    if (close < 0) break;
+    const inner = markdown.lastIndexOf("[", close);
+    if (inner !== open) {
+      // `[a [b](c)`: only the innermost `[` before the `]` can start the link.
+      out += markdown.slice(at, inner);
+      at = inner;
+      continue;
+    }
+    const end = markdown[close + 1] === "(" ? markdown.indexOf(")", close + 2) : -1;
+    if (end < 0) {
+      if (markdown[close + 1] === "(") break;
+      out += markdown.slice(at, close + 1);
+      at = close + 1;
+      continue;
+    }
+    out += markdown.slice(at, open);
+    // An image drops whole; its `!` is the last character written.
+    if (markdown[open - 1] === "!") out = out.slice(0, -1);
+    else out += markdown.slice(open + 1, close);
+    at = end + 1;
+  }
+  return out + markdown.slice(at);
 }
