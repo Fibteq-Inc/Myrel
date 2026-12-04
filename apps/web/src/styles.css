@@ -435,3 +435,21 @@ html {
   background-color: var(--color-warn);
   color: var(--color-ground);
 }
+
+/* A message just sent from home lights up for a moment, then fades (home-coordinator.tsx). */
+@keyframes sent-glow {
+  0%,
+  30% {
+    box-shadow:
+      0 0 0 2px var(--color-accent-line),
+      0 0 18px 2px color-mix(in srgb, var(--color-accent) 35%, transparent);
+  }
+  100% {
+    box-shadow:
+      0 0 0 2px transparent,
+      0 0 18px 2px transparent;
+  }
+}
+.sent-glow [data-bubble] {
+  animation: sent-glow 1.8s ease-out;
+}
