@@ -27,7 +27,7 @@ function manifest(origin, name, isPublic) {
     setup_on_update: true,
     public: isPublic,
     default_permissions: { contents: "write", pull_requests: "write", issues: "write", checks: "read", statuses: "read", metadata: "read" },
-    default_events: ["pull_request", "pull_request_review", "pull_request_review_comment", "issue_comment", "push", "check_run", "repository"],
+    default_events: ["pull_request", "pull_request_review", "pull_request_review_comment", "issue_comment", "issues", "push", "check_run", "repository"],
   };
 }
 

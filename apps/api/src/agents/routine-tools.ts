@@ -1,5 +1,10 @@
 import {
   CronExpression,
+  type EventSchedule,
+  GithubEventKind,
+  IssueAction,
+  RepoFullName,
+  ROUTINE_EVENTS_PER_HOUR,
   type Routine,
   type RoutineSchedule,
   type RoutineTarget,
@@ -28,7 +33,43 @@ export type RoutineHost = {
   threadId: string | null;
 };
 
-export const ROUTINE_GUIDE = `Routines are scheduled wake-ups. Use create_routine when someone asks for something recurring ("every morning", "each Monday") or for later ("tomorrow at 10", "in two hours"). Pass a five-field cron with an IANA time zone for repeats, or an ISO time for a single run. Use the time zone the person mentioned or implied; otherwise the default. When a routine runs, its prompt reaches its target as a new task. Tell the person in one line what you scheduled and when it first runs. To change one, use update_routine rather than deleting and recreating it. Once the work a routine waking your own thread was checking on is done, delete it yourself; delete other routines only when a person asks.`;
+export const ROUTINE_GUIDE = `Routines are scheduled wake-ups. Use create_routine when someone asks for something recurring ("every morning", "each Monday") or for later ("tomorrow at 10", "in two hours"). Pass a five-field cron with an IANA time zone for repeats, or an ISO time for a single run. Use the time zone the person mentioned or implied; otherwise the default. A routine can also run on a GitHub event in a connected repository (on_github): CI failing on a branch, a person opening a pull request, a comment containing a phrase such as /myrel, or an issue opened, assigned or labelled; only people with a hand in the repository set one off, never bots or Myrel's own pull requests. When a routine runs, its prompt reaches its target as a new task. Tell the person in one line what you scheduled and when it first runs. To change one, use update_routine rather than deleting and recreating it. Once the work a routine waking your own thread was checking on is done, delete it yourself; delete other routines only when a person asks.`;
+
+const OnGithub = z
+  .object({
+    repo: RepoFullName.describe("owner/name of a repository connected to the project."),
+    event: GithubEventKind.describe(
+      "ci_failed: a check run failed on a commit of the branch. pull_opened: a person opened a pull request. comment_mention: a comment on an issue or pull request contains phrase. issue: an issue was opened, assigned or labelled.",
+    ),
+    branch: z.string().min(1).max(255).optional().describe("ci_failed: the branch to watch (default: the repository's default branch). pull_opened: only pull requests into it."),
+    phrase: z.string().min(1).max(100).optional().describe("comment_mention (required): the words to look for, e.g. '/myrel'."),
+    issue_actions: z.array(IssueAction).min(1).max(3).optional().describe("issue: which changes count. Default ['opened']."),
+    label: z.string().min(1).max(100).optional().describe("issue: only issues with this label (for labeled: when this label is added)."),
+    assignee: z.string().min(1).max(39).optional().describe("issue: only issues assigned to this GitHub login."),
+    only_if: z
+      .string()
+      .min(1)
+      .max(500)
+      .optional()
+      .describe("A condition in plain words; the server's model reads each event and the routine runs only when it holds."),
+  })
+  .describe(`Run on a GitHub event instead of a time. At most ${ROUTINE_EVENTS_PER_HOUR} runs an hour; past that the routine pauses.`);
+
+function eventSchedule(on: z.infer<typeof OnGithub>): EventSchedule {
+  if (on.event === "comment_mention" && !on.phrase) throw new Error("A comment_mention routine needs phrase, e.g. '/myrel'.");
+  return {
+    kind: "event",
+    source: "github",
+    repo: on.repo,
+    event: on.event,
+    ...(on.branch && { branch: on.branch }),
+    ...(on.phrase && { phrase: on.phrase }),
+    ...(on.issue_actions && { issueActions: on.issue_actions }),
+    ...(on.label && { label: on.label }),
+    ...(on.assignee && { assignee: on.assignee }),
+    ...(on.only_if && { onlyIf: on.only_if }),
+  };
+}
 
 export function routineTools(host: RoutineHost): Tool[] {
   const targetChoices = host.threadId ? (["this_thread", "project_chat"] as const) : (["project_chat"] as const);
@@ -38,7 +79,7 @@ export function routineTools(host: RoutineHost): Tool[] {
     tool({
       name: "create_routine",
       description:
-        "Schedule a routine: a prompt that wakes an agent on a cron schedule or once at a given time." +
+        "Schedule a routine: a prompt that wakes an agent on a cron schedule, once at a given time, or on a GitHub event (on_github)." +
         (host.threadId
           ? " By default it wakes you in this thread; project_chat makes each run a new ask the coordinator routes."
           : " Each run posts its prompt in the project chat as a new ask for you to route."),
@@ -48,21 +89,28 @@ export function routineTools(host: RoutineHost): Tool[] {
         cron: CronExpression.optional().describe("Five-field cron for repeats, e.g. '0 9 * * 1-5'."),
         timezone: TimeZone.optional().describe(`IANA time zone for cron. Default ${host.defaultTimezone}.`),
         at: Timestamp.optional().describe("ISO-8601 time for a one-off run, instead of cron."),
+        on_github: OnGithub.optional(),
         target: z.enum(targetChoices).optional(),
       }),
-      run: async ({ name, prompt, cron, timezone, at, target }) => {
-        if (!cron === !at) throw new Error("Give exactly one of cron (repeating) or at (one-off).");
-        const schedule: RoutineSchedule = cron
-          ? { kind: "cron", cron, timezone: timezone ?? host.defaultTimezone }
-          : { kind: "once", at: at! };
+      run: async ({ name, prompt, cron, timezone, at, on_github, target }) => {
+        if ([cron, at, on_github].filter(Boolean).length !== 1) {
+          throw new Error("Give exactly one of cron (repeating), at (one-off) or on_github (a GitHub event).");
+        }
+        const schedule: RoutineSchedule = on_github
+          ? eventSchedule(on_github)
+          : cron
+            ? { kind: "cron", cron, timezone: timezone ?? host.defaultTimezone }
+            : { kind: "once", at: at! };
         const r = await host.createRoutine({ name, prompt, target: targetFor(target ?? "this_thread"), schedule });
-        return `Created routine ${r.id}. Next run: ${r.nextRunAt ?? "none"}.`;
+        return r.schedule.kind === "event"
+          ? `Created routine ${r.id}. It runs ${describeEvent(r.schedule)}.`
+          : `Created routine ${r.id}. Next run: ${r.nextRunAt ?? "none"}.`;
       },
     }),
     tool({
       name: "update_routine",
       description:
-        "Change a routine: its name, prompt, target or schedule. Pass only what changes. A new cron or at replaces the schedule, so a repeating routine can become a one-off and back; the next run follows the new schedule.",
+        "Change a routine: its name, prompt, target or schedule. Pass only what changes. A new cron, at or on_github replaces the whole schedule, so a routine can switch between repeating, one-off and GitHub event; the next run follows the new schedule.",
       input: z.object({
         routine_id: z.string(),
         name: z.string().min(1).max(120).optional(),
@@ -70,16 +118,18 @@ export function routineTools(host: RoutineHost): Tool[] {
         cron: CronExpression.optional().describe("New five-field cron; makes the routine repeating."),
         timezone: TimeZone.optional().describe("IANA time zone for the cron; alone, it moves the current cron."),
         at: Timestamp.optional().describe("New ISO-8601 time; makes the routine a one-off."),
+        on_github: OnGithub.optional().describe("A whole new GitHub event schedule; makes the routine run on that event."),
         target: z.enum(targetChoices).optional(),
       }),
-      run: async ({ routine_id, name, prompt, cron, timezone, at, target }) => {
-        if (cron && at) throw new Error("Give cron (repeating) or at (one-off), not both.");
+      run: async ({ routine_id, name, prompt, cron, timezone, at, on_github, target }) => {
+        if ([cron, at, on_github].filter(Boolean).length > 1) throw new Error("Give one of cron, at or on_github, not several.");
         const current = (await host.listRoutines()).find((r) => r.id === routine_id);
         if (!current) throw new Error(`No routine ${routine_id}.`);
         const patch: UpdateRoutineInput = {};
         if (name !== undefined) patch.name = name;
         if (prompt !== undefined) patch.prompt = prompt;
-        if (at) patch.schedule = { kind: "once", at };
+        if (on_github) patch.schedule = eventSchedule(on_github);
+        else if (at) patch.schedule = { kind: "once", at };
         else if (cron || timezone) {
           const base = current.schedule.kind === "cron" ? current.schedule : null;
           const expr = cron ?? base?.cron;
@@ -124,10 +174,23 @@ export function routineTools(host: RoutineHost): Tool[] {
   ];
 }
 
+/** An event routine's schedule in words, for agents. */
+export function describeEvent(s: EventSchedule): string {
+  const what =
+    s.event === "ci_failed"
+      ? `when CI fails on ${s.branch ?? "the default branch"}`
+      : s.event === "pull_opened"
+        ? `when a person opens a pull request${s.branch ? ` into ${s.branch}` : ""}`
+        : s.event === "comment_mention"
+          ? `when a comment says "${s.phrase}"`
+          : `when an issue is ${(s.issueActions ?? ["opened"]).join("/")}${s.label ? ` with label "${s.label}"` : ""}${s.assignee ? ` for ${s.assignee}` : ""}`;
+  return `on GitHub ${s.repo} ${what}${s.onlyIf ? `, only if: ${s.onlyIf}` : ""}`;
+}
+
 export function renderRoutine(r: Routine): string {
-  const when =
-    r.schedule.kind === "cron" ? `cron "${r.schedule.cron}" (${r.schedule.timezone})` : `once at ${r.schedule.at}`;
+  const s = r.schedule;
+  const when = s.kind === "cron" ? `cron "${s.cron}" (${s.timezone})` : s.kind === "once" ? `once at ${s.at}` : describeEvent(s);
   const target = r.target.kind === "thread" ? `thread [${r.target.threadId}]` : "project chat";
-  const state = r.paused ? "paused" : r.nextRunAt ? `next ${r.nextRunAt}` : "finished";
+  const state = r.paused ? "paused" : s.kind === "event" ? `ran ${r.runCount} times` : r.nextRunAt ? `next ${r.nextRunAt}` : "finished";
   return `- [${r.id}] "${r.name}" · ${when} · wakes ${target} · ${state}`;
 }

@@ -28,11 +28,65 @@ export const TimeZone = z
     }
   }, "Unknown time zone");
 
-/** When a routine runs: on a cron schedule in a time zone, or once at a moment. */
-export const RoutineSchedule = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("cron"), cron: CronExpression, timezone: TimeZone.default("UTC") }),
-  z.object({ kind: z.literal("once"), at: Timestamp }),
-]);
+/**
+ * The GitHub events a routine can run on:
+ * - ci_failed: a check run failed on a commit of a branch (the repository's default branch unless
+ *   `branch` says otherwise), once per commit.
+ * - pull_opened: a person opened a pull request (or marked a draft ready), optionally only into `branch`.
+ * - comment_mention: a comment on an issue or pull request contains `phrase` (e.g. "/myrel").
+ * - issue: an issue was opened, assigned or labelled (`issueActions`), optionally only with `label`
+ *   or for `assignee`.
+ * Only people with a hand in the repository (owner, member, collaborator) trigger one; bots and
+ * events on pull requests Myrel's own threads opened never do.
+ */
+export const GithubEventKind = z.enum(["ci_failed", "pull_opened", "comment_mention", "issue"]);
+export type GithubEventKind = z.infer<typeof GithubEventKind>;
+
+export const IssueAction = z.enum(["opened", "assigned", "labeled"]);
+export type IssueAction = z.infer<typeof IssueAction>;
+
+/** owner/name of a GitHub repository. */
+export const RepoFullName = z
+  .string()
+  .trim()
+  .regex(/^[\w.-]+\/[\w.-]+$/, "Expected owner/name");
+
+/** A routine runs at most this many times an hour on events; past it, it pauses and says so. */
+export const ROUTINE_EVENTS_PER_HOUR = 6;
+
+export const EventSchedule = z.object({
+  kind: z.literal("event"),
+  source: z.literal("github").default("github"),
+  repo: RepoFullName,
+  event: GithubEventKind,
+  /** ci_failed: the branch CI is watched on (default: the repository's default branch). pull_opened: only pull requests into it. */
+  branch: z.string().trim().min(1).max(255).optional(),
+  /** comment_mention: the words a comment has to contain, matched without regard to case. */
+  phrase: z.string().trim().min(1).max(100).optional(),
+  /** issue: which changes count (default: opened). */
+  issueActions: z.array(IssueAction).min(1).max(3).optional(),
+  /** issue: only issues with this label (labeled: only when this label is added). */
+  label: z.string().trim().min(1).max(100).optional(),
+  /** issue: only issues assigned to this GitHub login (assigned: only when they are). */
+  assignee: z.string().trim().min(1).max(39).optional(),
+  /** "Only if": the server's model reads the event and the routine runs only when it says this holds. */
+  onlyIf: z.string().trim().min(1).max(500).optional(),
+});
+export type EventSchedule = z.infer<typeof EventSchedule>;
+
+/** When a routine runs: on a cron schedule in a time zone, once at a moment, or on a GitHub event. */
+export const RoutineSchedule = z
+  .discriminatedUnion("kind", [
+    z.object({ kind: z.literal("cron"), cron: CronExpression, timezone: TimeZone.default("UTC") }),
+    z.object({ kind: z.literal("once"), at: Timestamp }),
+    EventSchedule,
+  ])
+  .superRefine((s, ctx) => {
+    if (s.kind !== "event") return;
+    if (s.event === "comment_mention" && !s.phrase) {
+      ctx.addIssue({ code: "custom", path: ["phrase"], message: "A mention routine needs the words to look for, e.g. /myrel" });
+    }
+  });
 export type RoutineSchedule = z.infer<typeof RoutineSchedule>;
 export type RoutineScheduleInput = z.input<typeof RoutineSchedule>;
 
