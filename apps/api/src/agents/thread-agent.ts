@@ -55,7 +55,8 @@ import { createDb, schema } from "@myrel/db";
 import { Agent, getAgentByName } from "agents";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
-import { type ConnectorRow, readSecrets, refreshStaleTools, remoteTarget, type TurnConnector, turnConnectors } from "../connectors/store";
+import { type Refusal, signedOutMessage } from "../connectors/gateway";
+import { type ConnectorRow, readSecrets, refreshStaleTools, refusedCredentials, remoteTarget, type TurnConnector, turnConnectors } from "../connectors/store";
 import { findOffers, knownConnectors, searchOffers, signInOffer } from "../connectors/suggest";
 import { type GivenSkill, type TurnSkill, turnSkills } from "../skills/store";
 import { BUILTIN_ID_PREFIX, type BuiltinSkillName } from "../skills/builtin";
@@ -1454,6 +1455,23 @@ export class ThreadAgent extends Agent<Env> {
       return { ok: false, error: "signed_out", title: row.name };
     }
     return { ok: false, error: "not_found" };
+  }
+
+  /**
+   * A remote connector answered 401 to the running turn's call (see proxyMcp's onRefused): new
+   * credentials to send it again with, or the reason the agent carries on without it. A sign-in
+   * that ended puts the card to sign in again in the thread. Callable over RPC.
+   */
+  async connectorRefused(token: string, name: string, sent: Record<string, string>, again: boolean): Promise<Refusal> {
+    const hash = this.getMeta("agent_token");
+    if (!hash || !this.runningTask() || !sameHash(hash, await hashAgentToken(token))) return { error: "This turn has ended." };
+    const given = JSON.parse(this.getMeta("agent_connectors") ?? "[]") as { id: string; name: string; transport: string }[];
+    const connector = given.find((c) => c.name === name && c.transport === "http");
+    if (!connector) return { error: "This connector is not part of this turn." };
+    const answer = await refusedCredentials(this.env, connector.id, sent, again);
+    if (!("signedOut" in answer)) return answer;
+    this.ctx.waitUntil(this.askToSignIn([answer.signedOut]).catch((err) => console.error("sign-in card", err)));
+    return { error: signedOutMessage(answer.signedOut.name) };
   }
 
   /**

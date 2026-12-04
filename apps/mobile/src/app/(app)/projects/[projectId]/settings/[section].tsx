@@ -47,8 +47,8 @@ export default function ProjectSettingsSectionScreen() {
           {known === "model" && (
             <>
               <CoordinatorSettingsSection projectId={projectId} canManage={canManage} />
-              <ModelSettings projectId={projectId} canManage={canManage} />
               <CliModelSettings projectId={projectId} canManage={canManage} />
+              <ModelSettings projectId={projectId} canManage={canManage} />
             </>
           )}
           {known === "folders" && (

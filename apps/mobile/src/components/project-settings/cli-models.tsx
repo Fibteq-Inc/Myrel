@@ -15,8 +15,10 @@ import { useProjectSettings } from "./general";
 type Listing = RunnerCli & { models: NonNullable<RunnerCli["models"]> };
 
 /**
- * The project's default model and effort for each CLI on its folder's computer, as on the web.
- * Only the computer's owner sees them (only their own computers are listed). Each pick saves.
+ * "Threads on the computer" of the Models page: the project's default model and effort for each CLI
+ * on its folder's computer, as on the web, one row per CLI; its sheet also holds the login and, under
+ * Advanced, the model that approves commands. Only the computer's owner sees them (only their own
+ * computers are listed). Each pick saves.
  */
 export function CliModelSettings({ projectId, canManage }: { projectId: string; canManage: boolean }) {
   const t = useT();
@@ -46,8 +48,7 @@ export function CliModelSettings({ projectId, canManage }: { projectId: string; 
     save.mutate({ cliModels: { ...value, [cli.id]: { model: null, effort: null, ...value[cli.id], reviewModel } } });
     setOpenReview(null);
   };
-  const reviewers = listing.filter((c) => (REVIEW_CLIS as readonly CliId[]).includes(c.id));
-  const reviewCli = openReview && reviewers.find((c) => c.id === openReview);
+  const reviewCli = openReview && listing.find((c) => c.id === openReview);
   const openCli = open && listing.find((c) => c.id === open);
   const current = openCli ? (value[openCli.id] ?? { model: null, effort: null }) : null;
 
@@ -61,10 +62,8 @@ export function CliModelSettings({ projectId, canManage }: { projectId: string; 
           const efforts = effortsFor(c.models, own.model);
           const modelName = own.model ? (c.models.find((m) => m.id === own.model)?.name ?? own.model) : t("modelPicker.cliDefault");
           const effort = own.effort ? effortName(own.effort, t) : t("modelPicker.effortDefault");
-          // The login it runs with, when the computer has several (`myrel-runner claude add`).
-          const logins = cliLogins(c);
-          const login = logins.length > 1 ? logins.find((l) => l.account === (own.account ?? null)) : undefined;
-          const loginLabel = login ? (login.name ?? t("cliPicker.ownLogin")) : logins.length > 1 && own.account ? own.account : null;
+          // The login it runs with, when it is another than the CLI's own (`myrel-runner claude add`).
+          const loginLabel = own.account ? (c.accounts?.find((a) => a.id === own.account)?.name ?? own.account) : null;
           return (
             <ValueRow
               key={c.id}
@@ -75,18 +74,6 @@ export function CliModelSettings({ projectId, canManage }: { projectId: string; 
           );
         })
       )}
-      {reviewers.map((c) => {
-        const picked = value[c.id]?.reviewModel;
-        return (
-          <ReviewModelRow
-            key={c.id}
-            cli={c.id}
-            hint={t("reviewModel.projectHint")}
-            value={picked ? (c.models.find((m) => m.id === picked)?.name ?? picked) : t("reviewModel.projectDefault")}
-            onPress={canManage ? () => setOpenReview(c.id) : undefined}
-          />
-        );
-      })}
       {save.error && <Notice tone="bad">{errorMessage(save.error, t("common.error"))}</Notice>}
 
       {reviewCli && (
@@ -140,6 +127,25 @@ export function CliModelSettings({ projectId, canManage }: { projectId: string; 
             ))
           ) : (
             <Text style={styles.empty}>{t("modelPicker.noEffort")}</Text>
+          )}
+          {/* The model that approves commands is rarely changed: under Advanced, in a sheet of its own. */}
+          {(REVIEW_CLIS as readonly CliId[]).includes(openCli.id) && (
+            <>
+              <Text style={styles.part}>{t("projectSettings.advanced")}</Text>
+              <ReviewModelRow
+                cli={openCli.id}
+                hint={t("reviewModel.projectHint")}
+                value={
+                  current.reviewModel
+                    ? (openCli.models.find((m) => m.id === current.reviewModel)?.name ?? current.reviewModel)
+                    : t("reviewModel.projectDefault")
+                }
+                onPress={() => {
+                  setOpen(null);
+                  setOpenReview(openCli.id);
+                }}
+              />
+            </>
           )}
         </Sheet>
       )}

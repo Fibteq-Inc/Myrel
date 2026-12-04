@@ -17,29 +17,42 @@ export async function proxyMcp(
   fetcher: typeof fetch = fetch,
   /** Told before a tool call goes out: its answer is about to enter the agent's context. */
   onToolCall?: () => Promise<void>,
+  /**
+   * Told when the server answers 401 to the credentials sent (`again` once a retry was refused too):
+   * new credentials to send the call once more with, or why the agent has to carry on without it.
+   */
+  onRefused?: (headers: Record<string, string>, again: boolean) => Promise<Refusal>,
 ): Promise<Response> {
   const blocked = blockedUrl(target.url);
-  if (blocked) return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32000, message: blocked } }, { status: 502 });
+  if (blocked) return gatewayError(blocked);
   // Read here to see whether it calls a tool; sent on as the same text.
   const body = request.method === "POST" ? await request.text() : undefined;
   const calls = body !== undefined && callsTool(body);
   if (calls && onToolCall) await onToolCall().catch((err) => console.warn("marking the connector call failed", err));
-  const headers = new Headers(target.headers);
-  for (const name of FORWARD_REQUEST) {
-    const value = request.headers.get(name);
-    if (value) headers.set(name, value);
-  }
+  const send = (credentials: Record<string, string>) => {
+    const headers = new Headers(credentials);
+    for (const name of FORWARD_REQUEST) {
+      const value = request.headers.get(name);
+      if (value) headers.set(name, value);
+    }
+    return fetcher(target.url, { method: request.method, headers, body, redirect: "manual" });
+  };
   let upstream: Response;
   try {
-    upstream = await fetcher(target.url, {
-      method: request.method,
-      headers,
-      body,
-      redirect: "manual",
-    });
+    upstream = await send(target.headers);
+    // A refused token is Myrel's to renew (or to ask the person about), never the agent's CLI's: a
+    // 401 passed on would have it start a sign-in of its own against Myrel's gateway.
+    let sent = target.headers;
+    for (const again of [false, true]) {
+      if (upstream.status !== 401 || !onRefused) break;
+      await upstream.body?.cancel();
+      const next = await onRefused(sent, again).catch((err: unknown) => ({ error: `Could not renew the connector's sign-in: ${String(err)}` }));
+      if ("error" in next) return gatewayError(next.error);
+      sent = next.retry;
+      upstream = await send(sent);
+    }
   } catch (err) {
-    const message = `Could not reach the connector: ${err instanceof Error ? err.message : String(err)}`;
-    return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32000, message } }, { status: 502 });
+    return gatewayError(`Could not reach the connector: ${err instanceof Error ? err.message : String(err)}`);
   }
   const out = new Headers();
   for (const name of FORWARD_RESPONSE) {
@@ -58,6 +71,22 @@ export async function proxyMcp(
     return new Response(wrapJson(text, source), { status, headers: out });
   }
   return new Response(upstream.body, { status, headers: out });
+}
+
+/** What the gateway does about a 401: send the call again with these credentials, or tell the agent why not. */
+export type Refusal = { retry: Record<string, string> } | { error: string };
+
+/**
+ * A JSON-RPC error the agent can read, as a 502: a 401 would have its CLI start a sign-in of its
+ * own, and a sign-in that ended is the person's to renew from a card in the thread.
+ */
+export function gatewayError(message: string, code = -32000): Response {
+  return Response.json({ jsonrpc: "2.0", id: null, error: { code, message } }, { status: 502 });
+}
+
+/** What the agent is told when a connector's sign-in has ended and the person was asked to sign in again. */
+export function signedOutMessage(title: string): string {
+  return `The sign-in to ${title} has ended. Myrel put a card in the thread asking the person to sign in again; carry on without it until they do.`;
 }
 
 /** Whether a JSON-RPC message (or batch) calls a tool. */

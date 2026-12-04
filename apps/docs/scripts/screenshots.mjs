@@ -344,6 +344,7 @@ await byName("Connect a computer").click();
 await step("computer", byName("Copy command"));
 await page.keyboard.press("Escape");
 await page.goto(`${WEB}/devices`);
+await page.getByRole("tab", { name: /^Folders/ }).click();
 await step("computer", byName("Add folder"));
 await page.goto(`${WEB}/projects/${projectId}`);
 await step("computer", page.getByRole("button", { name: /acme-web/ }).first());
@@ -351,7 +352,7 @@ await step("computer", page.getByRole("button", { name: /acme-web/ }).first());
 await page.goto(`${WEB}/devices`);
 await page.waitForLoadState("networkidle");
 await shot("devices");
-await page.getByRole("button", { name: /^Settings of / }).click();
+await page.getByRole("tab", { name: /^Settings/ }).click();
 await page.getByText("What the CLI may do on its own").waitFor();
 await shot("runner-settings");
 

@@ -1,9 +1,10 @@
 import type { Translate } from "@myrel/i18n";
 import { useT } from "@myrel/i18n/react";
-import { CLI_NAMES, type CliLimitWindow, cliLogins, type Runner, type RunnerCli, type RunnerPairingCode, type RunnerStats, VISUAL_CHECK_DEPS_COMMAND } from "@myrel/protocol";
+import { CLI_NAMES, type CliLimits, type CliLimitWindow, cliLogins, isNewerRunner, type Runner, type RunnerCli, type RunnerPairingCode, type RunnerStats, VISUAL_CHECK_DEPS_COMMAND } from "@myrel/protocol";
 import { Check, Copy, Laptop, Monitor } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useFormat } from "../lib/format";
+import { CliMark } from "../lib/ui";
 
 /** Green when connected, grey when not. */
 export function OnlineDot({ online, className = "" }: { online: boolean; className?: string }) {
@@ -32,23 +33,36 @@ export function lastSeen(runner: Runner, t: Translate): string {
   return t("runners.offlineSince", { date: new Date(runner.lastSeenAt).toLocaleDateString() });
 }
 
-export function CliChips({ runner }: { runner: Runner }) {
+/** The CLIs the runner found, one row each with its logins and version; or why there are none. */
+export function CliList({ runner }: { runner: Runner }) {
   const t = useT();
   if (runner.clis.length === 0) {
-    return (
-      <span className="text-xs text-subtle">{runner.version ? t("runners.noCli") : t("runners.notConnectedYet")}</span>
-    );
+    return <p className="text-[13px] text-subtle">{runner.version ? t("runners.noCli") : t("runners.notConnectedYet")}</p>;
   }
   return (
-    <span className="flex flex-wrap gap-1.5">
-      {runner.clis.map((c) => (
-        <span key={c.id} className="rounded-md border border-edge bg-panel px-1.5 py-0.5 text-[11px] text-muted" title={c.version ?? undefined}>
-          {CLI_NAMES[c.id]}
-          {cliVersion(c) && <span className="ml-1 text-subtle">{cliVersion(c)}</span>}
-          {!!c.accounts?.length && <span className="ml-1 text-subtle">· {t("runners.accounts", { count: c.accounts.length + 1 })}</span>}
-        </span>
-      ))}
-    </span>
+    <ul className="flex flex-col divide-y divide-line">
+      {runner.clis.map((c) => {
+        const logins = cliLogins(c);
+        return (
+          <li key={c.id} className="flex items-center gap-3 py-2.5 first:pt-0 last:pb-0">
+            <CliMark cli={c.id} size={26} tile />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[13px] font-medium">{CLI_NAMES[c.id]}</span>
+              {logins.length > 1 && (
+                <span className="block truncate text-xs text-subtle">
+                  {t("runners.accounts", { count: logins.length })}: {logins.map((l) => l.name ?? t("cliPicker.ownLogin")).join(", ")}
+                </span>
+              )}
+            </span>
+            {cliVersion(c) && (
+              <span className="flex-none font-mono text-xs text-subtle" title={c.version ?? undefined}>
+                {cliVersion(c)}
+              </span>
+            )}
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
@@ -66,15 +80,16 @@ const isKnown = (w: CliLimitWindow): w is CliLimitWindow & { kind: LimitKind } =
 /** CLIs that report subscription limits (Antigravity CLI does not). */
 const LIMITED_CLIS = new Set<RunnerCli["id"]>(["claude", "codex"]);
 
-/**
- * The subscription limits of the computer's CLIs, as each CLI last reported them: Claude Code
- * during runs from Myrel, Codex whenever it is used. A CLI with several logins on the computer
- * (`myrel-runner claude add`) shows each login's own.
- */
-export function CliLimitsList({ runner }: { runner: Runner }) {
-  const t = useT();
-  const format = useFormat();
-  const rows = runner.clis
+/** A window's use now: one that has reset since the CLI reported it starts again from zero. */
+function usedNow(w: CliLimitWindow): number | null {
+  return w.resetsAt !== null && Date.parse(w.resetsAt) <= Date.now() ? 0 : w.usedPercent;
+}
+
+type LimitRow = { key: string; name: string; limits: CliLimits | undefined };
+
+/** One row per login of each CLI that reports limits; a CLI with several logins names each one. */
+function limitRows(runner: Runner, t: Translate): LimitRow[] {
+  return runner.clis
     .filter((c) => LIMITED_CLIS.has(c.id))
     .flatMap((c) => {
       const logins = cliLogins(c);
@@ -84,37 +99,54 @@ export function CliLimitsList({ runner }: { runner: Runner }) {
         limits: l.limits,
       }));
     });
+}
+
+/**
+ * The subscription limits of the computer's CLIs, as each CLI last reported them (Claude Code during
+ * runs from Myrel, Codex whenever it is used): one row per login, its windows side by side, when each
+ * resets on hover. A CLI with several logins on the computer (`myrel-runner claude add`) shows each one's.
+ */
+export function CliLimitsList({ runner }: { runner: Runner }) {
+  const t = useT();
+  const format = useFormat();
+  const rows = limitRows(runner, t);
   if (rows.length === 0) return null;
   return (
-    <div className="flex flex-col gap-2.5 border-t border-line pt-3">
+    <section className="flex flex-col gap-2" aria-label={t("runners.limitsTitle")}>
       <h3 className="text-xs text-subtle">{t("runners.limitsTitle")}</h3>
-      {rows.map((c) => {
-        const windows = (c.limits?.windows ?? []).filter(isKnown);
-        return (
-          <div key={c.key} className="flex flex-col gap-1.5">
-            <div className="flex items-center gap-2 text-[13px]">
-              <span className="min-w-0 truncate font-medium">{c.name}</span>
-              {c.limits?.status === "limited" && <span className="flex-none text-xs text-bad">{t("runners.limitReached")}</span>}
-              {c.limits?.status === "warning" && <span className="flex-none text-xs text-warn">{t("runners.limitWarning")}</span>}
-              {c.limits && (
-                <span className="ml-auto flex-none text-[11px] text-subtle" title={format.dateTime(c.limits.at)}>
-                  {t("runners.limitsUpdated", { time: format.relative(c.limits.at) })}
+      <ul className="flex flex-col divide-y divide-line rounded-lg border border-line bg-panel">
+        {rows.map((c) => {
+          const windows = (c.limits?.windows ?? []).filter(isKnown);
+          return (
+            <li key={c.key} className="grid gap-x-4 gap-y-2 px-3 py-2.5 sm:grid-cols-[minmax(0,11rem)_minmax(0,1fr)] sm:items-center">
+              <span className="min-w-0">
+                <span className="block truncate text-[13px] font-medium" title={c.name}>
+                  {c.name}
                 </span>
+                <span className="block truncate text-[11px] text-subtle">
+                  {c.limits?.status === "limited" ? (
+                    <span className="text-bad">{t("runners.limitReached")}</span>
+                  ) : c.limits?.status === "warning" ? (
+                    <span className="text-warn">{t("runners.limitWarning")}</span>
+                  ) : c.limits ? (
+                    <span title={format.dateTime(c.limits.at)}>{t("runners.limitsUpdated", { time: format.relative(c.limits.at) })}</span>
+                  ) : null}
+                </span>
+              </span>
+              {windows.length === 0 ? (
+                <span className="text-xs text-subtle">{t("runners.limitsPending")}</span>
+              ) : (
+                <ul className="grid grid-cols-[repeat(auto-fill,minmax(7.5rem,1fr))] gap-x-4 gap-y-2">
+                  {windows.map((w) => (
+                    <LimitCell key={w.kind} window={w} label={t(`runners.limit.${w.kind}`)} />
+                  ))}
+                </ul>
               )}
-            </div>
-            {windows.length === 0 ? (
-              <p className="text-xs text-subtle">{t("runners.limitsPending")}</p>
-            ) : (
-              <ul className="flex flex-col gap-1.5">
-                {windows.map((w) => (
-                  <LimitBar key={w.kind} window={w} label={t(`runners.limit.${w.kind}`)} />
-                ))}
-              </ul>
-            )}
-          </div>
-        );
-      })}
-    </div>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }
 
@@ -139,7 +171,8 @@ export function memoryLow(stats: RunnerStats): boolean {
 
 /**
  * How busy the computer is, as its runner measured it with its last ping (feature "stats", runner
- * 0.29.0): only while it is online, since a figure from before it went away would mislead.
+ * 0.29.0): CPU, memory, swap and disk side by side, only while it is online, since a figure from
+ * before it went away would mislead.
  */
 export function RunnerUsage({ runner }: { runner: Runner }) {
   const t = useT();
@@ -150,35 +183,36 @@ export function RunnerUsage({ runner }: { runner: Runner }) {
   const memoryPercent = percentOf(memoryUsed, stats.memory.total);
   const noSwap = stats.swap?.total === 0;
   return (
-    <div className="flex flex-col gap-1.5 border-t border-line pt-3">
-      <div className="flex items-center gap-2 text-xs">
-        <h3 className="text-subtle">{t("runners.usageTitle")}</h3>
+    <section className="flex flex-col gap-2" aria-label={t("runners.usageTitle")}>
+      <h3 className="flex flex-wrap items-center gap-x-1.5 text-xs text-subtle">
+        {t("runners.usageTitle")}
+        <span aria-hidden="true">·</span>
         <span className="text-muted">{stats.tasks > 0 ? t("runners.usage.tasks", { count: stats.tasks }) : t("runners.usage.idle")}</span>
-        <span className="ml-auto text-[11px] text-subtle" title={format.dateTime(stats.at)}>
+        <span className="ml-auto font-normal" title={format.dateTime(stats.at)}>
           {t("runners.usage.updated", { time: format.relative(stats.at) })}
         </span>
-      </div>
-      <ul className="flex flex-col gap-1.5">
-        <UsageBar
-          label={t("runners.usage.cpu", { count: stats.cpu.cores })}
-          value={stats.cpu.percent === undefined ? "–" : t("runners.usage.percent", { percent: Math.round(stats.cpu.percent) })}
+      </h3>
+      <ul className="grid grid-cols-[repeat(auto-fit,minmax(9.5rem,1fr))] gap-2.5">
+        <UsageTile
+          label={t("runners.usage.cpu")}
+          value={t("runners.usage.cores", { count: stats.cpu.cores })}
           percent={stats.cpu.percent ?? null}
         />
-        <UsageBar
+        <UsageTile
           label={t("runners.usage.memory")}
           value={t("runners.usage.ofTotal", { used: format.bytes(memoryUsed), total: format.bytes(stats.memory.total) })}
           percent={memoryPercent}
           note={memoryPercent !== null && memoryPercent >= MEMORY_LOW_PERCENT ? t("runners.usage.memoryLow") : noSwap && memoryPercent !== null && memoryPercent >= 70 ? t("runners.usage.noSwap") : undefined}
         />
         {stats.swap && stats.swap.total > 0 && (
-          <UsageBar
+          <UsageTile
             label={t("runners.usage.swap")}
             value={t("runners.usage.ofTotal", { used: format.bytes(stats.swap.used), total: format.bytes(stats.swap.total) })}
             percent={percentOf(stats.swap.used, stats.swap.total)}
           />
         )}
         {stats.disk && (
-          <UsageBar
+          <UsageTile
             label={t("runners.usage.disk")}
             value={t("runners.usage.free", { amount: format.bytes(stats.disk.free) })}
             percent={percentOf(stats.disk.total - stats.disk.free, stats.disk.total)}
@@ -188,7 +222,7 @@ export function RunnerUsage({ runner }: { runner: Runner }) {
           />
         )}
       </ul>
-    </div>
+    </section>
   );
 }
 
@@ -196,53 +230,91 @@ function percentOf(part: number, whole: number): number | null {
   return whole > 0 ? Math.min(100, Math.max(0, (part / whole) * 100)) : null;
 }
 
-function UsageBar({ label, value, percent, note, warnAt = 70, badAt = 90 }: { label: string; value: string; percent: number | null; note?: string; warnAt?: number; badAt?: number }) {
-  const tone = percent === null ? "bg-edge" : percent >= badAt ? "bg-bad" : percent >= warnAt ? "bg-warn" : "bg-ok";
+function barTone(percent: number | null, warnAt = 70, badAt = 90) {
+  return percent === null ? "bg-edge" : percent >= badAt ? "bg-bad" : percent >= warnAt ? "bg-warn" : "bg-ok";
+}
+
+function Meter({ label, percent, tone }: { label: string; percent: number | null; tone: string }) {
   return (
-    <li className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 text-xs">
-      <span className="truncate text-muted">{label}</span>
-      <span className="text-right tabular-nums text-muted">{value}</span>
-      <span className="col-span-2 h-1.5 overflow-hidden rounded-full bg-panel" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent ?? undefined}>
-        <span className={`block h-full rounded-full ${tone}`} style={{ width: `${percent ?? 0}%` }} />
+    <span className="block h-1.5 overflow-hidden rounded-full bg-line" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent ?? undefined}>
+      <span className={`block h-full rounded-full ${tone}`} style={{ width: `${Math.min(100, percent ?? 0)}%` }} />
+    </span>
+  );
+}
+
+function UsageTile({ label, value, percent, note, warnAt = 70, badAt = 90 }: { label: string; value: string; percent: number | null; note?: string; warnAt?: number; badAt?: number }) {
+  const t = useT();
+  return (
+    <li className="flex flex-col gap-1.5 rounded-lg border border-line bg-panel px-3 py-2.5 text-xs">
+      <span className="flex items-baseline justify-between gap-2">
+        <span className="truncate text-muted">{label}</span>
+        <span className="flex-none tabular-nums text-fg">{percent === null ? "–" : t("runners.usage.percent", { percent: Math.round(percent) })}</span>
       </span>
-      {note && <span className={`col-span-2 text-[11px] ${percent !== null && percent >= badAt ? "text-bad" : "text-subtle"}`}>{note}</span>}
+      <Meter label={label} percent={percent} tone={barTone(percent, warnAt, badAt)} />
+      <span className="truncate tabular-nums text-subtle">{value}</span>
+      {note && <span className={`text-[11px] ${percent !== null && percent >= badAt ? "text-bad" : "text-warn"}`}>{note}</span>}
     </li>
   );
 }
 
-function LimitBar({ window: w, label }: { window: CliLimitWindow; label: string }) {
+function LimitCell({ window: w, label }: { window: CliLimitWindow; label: string }) {
   const t = useT();
   const format = useFormat();
-  // A window that has reset since the CLI reported it starts again from zero.
-  const reset = w.resetsAt !== null && Date.parse(w.resetsAt) <= Date.now();
-  const used = reset ? 0 : w.usedPercent;
-  const tone = used === null ? "bg-edge" : used >= 90 ? "bg-bad" : used >= 70 ? "bg-warn" : "bg-ok";
+  const used = usedNow(w);
+  const resets = w.resetsAt && Date.parse(w.resetsAt) > Date.now() ? t("runners.limitResets", { time: format.relative(w.resetsAt) }) : undefined;
   return (
-    <li className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 text-xs">
-      <span className="truncate text-muted">{label}</span>
-      <span className="text-right tabular-nums text-muted">
-        {used === null ? "–" : t("runners.limitUsed", { percent: Math.round(used) })}
+    <li className="flex min-w-0 flex-col gap-1 text-xs" title={resets ? `${label} · ${resets}` : label}>
+      <span className="flex items-baseline justify-between gap-2">
+        <span className="truncate text-muted">{label}</span>
+        <span className="flex-none tabular-nums text-fg">{used === null ? "–" : t("runners.usage.percent", { percent: Math.round(used) })}</span>
       </span>
-      <span
-        className="col-span-2 h-1.5 overflow-hidden rounded-full bg-panel"
-        role="meter"
-        aria-label={label}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={used ?? undefined}
-      >
-        <span className={`block h-full rounded-full ${tone}`} style={{ width: `${Math.min(100, used ?? 0)}%` }} />
-      </span>
-      {w.resetsAt && !reset && (
-        <span className="col-span-2 text-[11px] text-subtle" title={format.dateTime(w.resetsAt)}>
-          {t("runners.limitResets", { time: format.relative(w.resetsAt) })}
-        </span>
-      )}
+      <Meter label={label} percent={used} tone={barTone(used)} />
     </li>
   );
 }
 
-/** A shell command with a copy button. */
+/** Something about a computer worth a look, as a short label for the computer list. */
+export type RunnerFlag = { key: string; tone: "accent" | "warn" | "bad"; text: string };
+
+/**
+ * What needs a look on this computer, worst first: a CLI login out of (or close to) its limit, memory
+ * nearly full, a visual check's browser that cannot start, a newer myrel-runner.
+ */
+export function runnerFlags(runner: Runner, latest: string | null, t: Translate): RunnerFlag[] {
+  const flags: RunnerFlag[] = [];
+  if (runner.online) {
+    for (const row of limitRows(runner, t)) {
+      const top = Math.max(-1, ...(row.limits?.windows ?? []).filter(isKnown).map((w) => usedNow(w) ?? -1));
+      if (row.limits?.status === "limited") flags.push({ key: row.key, tone: "bad", text: t("devices.flag.limitReached", { name: row.name }) });
+      else if (top >= 90 || row.limits?.status === "warning") flags.push({ key: row.key, tone: "warn", text: t("devices.flag.limitNear", { name: row.name, percent: Math.round(Math.max(top, 0)) }) });
+    }
+    if (runner.stats && memoryLow(runner.stats)) {
+      const used = percentOf(runner.stats.memory.total - runner.stats.memory.available, runner.stats.memory.total) ?? 0;
+      flags.push({ key: "memory", tone: "bad", text: t("devices.flag.memory", { percent: Math.round(used) }) });
+    }
+  }
+  if (runner.browser?.status === "missing-libs") flags.push({ key: "browser", tone: "warn", text: t("devices.flag.browser") });
+  const state = runner.update?.state;
+  if (state === "waiting" || state === "downloading" || state === "restarting") {
+    flags.push({ key: "update", tone: "accent", text: t("devices.flag.updating") });
+  } else if (latest && runner.version && isNewerRunner(latest, runner.version)) {
+    flags.push({ key: "update", tone: state === "failed" || state === "rolled-back" ? "bad" : "accent", text: t("devices.flag.update", { version: latest }) });
+  }
+  return flags;
+}
+
+const FLAG_TONES: Record<RunnerFlag["tone"], string> = {
+  accent: "border-accent-line bg-accent-soft text-accent",
+  warn: "border-warn-line bg-warn-soft text-warn",
+  bad: "border-bad-line bg-bad-soft text-bad",
+};
+
+export function FlagPill({ flag }: { flag: RunnerFlag }) {
+  return (
+    <span className={`inline-flex h-5 max-w-full items-center truncate rounded-full border px-2 text-[11px] ${FLAG_TONES[flag.tone]}`}>{flag.text}</span>
+  );
+}
+
 /**
  * A computer whose runner said a visual check's browser cannot start there (Linux without
  * Chromium's system libraries): the one command its owner runs, with sudo, once.
@@ -258,6 +330,7 @@ export function BrowserNotice({ runner }: { runner: Runner }) {
   );
 }
 
+/** A shell command with a copy button. */
 export function Command({ children }: { children: string }) {
   const t = useT();
   const [copied, setCopied] = useState(false);

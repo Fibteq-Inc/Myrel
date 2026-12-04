@@ -76,6 +76,8 @@ function connectorRoutes(scope: (c: Context<AppEnv>) => Promise<Scope | null>) {
         status: "unknown",
         lastError: null,
         tools: [],
+        tokenExpiresAt: null,
+        renewingUntil: null,
         createdBy: c.get("user").id,
         createdAt: now,
         updatedAt: now,

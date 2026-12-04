@@ -152,7 +152,7 @@ export function RunnerSettingsPanel({ runner }: { runner: Runner }) {
   const renamed = name.trim() && name.trim() !== runner.name;
 
   return (
-    <div className="flex flex-col gap-5 border-y border-line py-4">
+    <div className="flex flex-col gap-5">
       <form
         className="flex flex-col gap-1.5"
         onSubmit={(e) => {

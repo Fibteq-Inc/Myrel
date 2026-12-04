@@ -3,13 +3,13 @@ title: Update and configure the runner
 description: Keep myrel-runner up to date and choose what it may do on its own.
 ---
 
-Everything about your computer is on the **Devices** page.
+Everything about your computers is on the **Devices** page. Your computers are listed on the left, each with a line on how busy it is and labels for what needs a look: a CLI account near its limit, memory nearly full, a new myrel-runner. Choose a computer to see its tabs on the right: **Overview** (usage and CLI limits), **CLIs**, **Folders** and **Settings**. On a phone, the list comes first and a computer opens in its place.
 
 ![The Devices page with a connected computer](../../../assets/screenshots/devices.png)
 
 ## Update
 
-When a new myrel-runner is out, your computer's card shows it with an **Update** button.
+When a new myrel-runner is out, the computer's label in the list says so, and its page shows an **Update** button.
 
 - The update waits for running tasks to finish; **Update now** restarts right away, and stopped tasks continue by themselves afterwards.
 - If the new version doesn't start, the computer goes back to the previous one and tells you why.
@@ -18,7 +18,7 @@ The **Update** button works for a runner installed with `npx myrel-runner servic
 
 ## Settings
 
-Choose **Settings** on your computer's card.
+Choose your computer, then the **Settings** tab. Removing a computer from Myrel is at the bottom of the same tab.
 
 ![Runner settings on the Devices page](../../../assets/screenshots/runner-settings.png)
 
@@ -39,7 +39,7 @@ The computer has to be online to change these. To allow changes only at the comp
 
 ## Usage
 
-While the computer is online, its card shows how busy it is: CPU, memory used of the total, swap on Linux, free space on the disk the runner is on, and how many CLIs it is running for Myrel. The bars turn yellow at 70% and red at 90% (a disk only when it is nearly full); with memory nearly full, or no swap at all, a note says a CLI may be stopped by the system when memory runs out.
+While the computer is online, its **Overview** tab shows how busy it is, side by side: CPU, memory used of the total, swap on Linux, free space on the disk the runner is on, and how many CLIs it is running for Myrel. The bars turn yellow at 70% and red at 90% (a disk only when it is nearly full); with memory nearly full, or no swap at all, a note says a CLI may be stopped by the system when memory runs out.
 
 The same figures appear in one line next to each of your computers where you pick one: the thread settings panel, the project's folder popover and Project settings › Folders. Other members of the project never see them.
 
@@ -47,4 +47,4 @@ The runner measures every 25 seconds and sends numbers only, never process names
 
 ## Usage limits
 
-For Claude Code and Codex, the card shows the 5-hour and weekly limits, how much you used and when they reset.
+For Claude Code and Codex, the **Overview** tab shows the 5-hour and weekly limits in one row per account and how much you used; hover a limit to see when it resets.

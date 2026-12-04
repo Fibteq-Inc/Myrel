@@ -1,6 +1,6 @@
 import type { MessageKey } from "@myrel/i18n";
 import { useT } from "@myrel/i18n/react";
-import { type CheckModels, CloudCli, ProjectColor, ProjectIcon, TaskTarget, type UpdateProjectSettingsInput } from "@myrel/protocol";
+import { type CheckModels, ProjectColor, ProjectIcon, TaskTarget, type UpdateProjectSettingsInput } from "@myrel/protocol";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type Href, useRouter } from "expo-router";
 import { Check } from "lucide-react-native";
@@ -33,12 +33,12 @@ export function useProjectSettings(projectId: string) {
   return { settings, save };
 }
 
-/** Name, where tasks run and the CLI in the cloud, as in the web's General tab. */
+/** Name, look, where tasks run and checks, as in the web's General tab. */
 export function GeneralSettings({ projectId, canManage }: { projectId: string; canManage: boolean }) {
   const t = useT();
   const { settings, save } = useProjectSettings(projectId);
   const [name, setName] = useState("");
-  const [open, setOpen] = useState<"target" | "cloudCli" | null>(null);
+  const [open, setOpen] = useState<"target" | null>(null);
   const saved = settings.data?.name ?? "";
   useEffect(() => setName(saved), [saved]);
   if (!settings.data) return null;
@@ -78,11 +78,6 @@ export function GeneralSettings({ projectId, canManage }: { projectId: string; c
           value={t(`projectSettings.taskTarget.${s.taskTarget}` as MessageKey)}
           onPress={canManage ? () => setOpen("target") : undefined}
         />
-        <ValueRow
-          label={t("projectSettings.cloudCli")}
-          value={t(`projectSettings.cloudCli.${s.cloudCli}` as MessageKey)}
-          onPress={canManage ? () => setOpen("cloudCli") : undefined}
-        />
         {save.error && <Notice tone="bad">{errorMessage(save.error, t("common.error"))}</Notice>}
       </Section>
 
@@ -107,20 +102,6 @@ export function GeneralSettings({ projectId, canManage }: { projectId: string; c
             title={t(`projectSettings.taskTarget.${target}` as MessageKey)}
             onPress={() => {
               if (target !== s.taskTarget) save.mutate({ taskTarget: target });
-              setOpen(null);
-            }}
-          />
-        ))}
-      </Sheet>
-      <Sheet open={open === "cloudCli"} onClose={() => setOpen(null)} title={t("projectSettings.cloudCli")} hint={t("projectSettings.cloudCliHint")}>
-        {CloudCli.options.map((cli) => (
-          <Option
-            key={cli}
-            kind="radio"
-            checked={s.cloudCli === cli}
-            title={t(`projectSettings.cloudCli.${cli}` as MessageKey)}
-            onPress={() => {
-              if (cli !== s.cloudCli) save.mutate({ cloudCli: cli });
               setOpen(null);
             }}
           />

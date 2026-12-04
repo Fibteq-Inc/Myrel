@@ -2,14 +2,16 @@ import { env as testEnv } from "cloudflare:test";
 import { createDb, schema } from "@myrel/db";
 import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
-import { accessToken, type OAuthState, readOAuth, startAuthorization } from "../src/connectors/oauth";
+import { proxyMcp } from "../src/connectors/gateway";
+import { accessToken, type OAuthState, readOAuth, RENEW_AHEAD_MS, renewExpiringConnectors, startAuthorization } from "../src/connectors/oauth";
+import { refusedCredentials } from "../src/connectors/store";
 import { encryptSecret } from "../src/crypto";
 
 const env = testEnv as unknown as Env;
 const db = createDb(env.DB);
 
-/** An OAuth connector whose access token has just expired. */
-async function expiredConnector() {
+/** An OAuth connector whose access token has just expired (or expires at `expiresAt`). */
+async function expiredConnector(expiresAt = Date.now() - 1000) {
   const id = `con_${crypto.randomUUID()}`;
   const state: OAuthState = {
     clientId: "client-1",
@@ -19,7 +21,7 @@ async function expiredConnector() {
     redirectUri: "https://myrel.test/api/connectors/oauth/callback",
     accessToken: "old",
     refreshToken: "r1",
-    expiresAt: Date.now() - 1000,
+    expiresAt,
   };
   const now = new Date();
   await db.insert(schema.connectors).values({
@@ -31,6 +33,7 @@ async function expiredConnector() {
     auth: "oauth",
     status: "ok",
     secret: await encryptSecret(env, JSON.stringify(state), id),
+    tokenExpiresAt: new Date(expiresAt),
     createdAt: now,
     updatedAt: now,
   });
@@ -106,7 +109,7 @@ describe("OAuth connector renewal", () => {
       id, ownerId: null, projectId: null, name: "Example", slug: `ex-${id.slice(-8)}`, transport: "http" as const,
       url: "https://as.example.com/mcp", auth: "oauth" as const, command: null, args: [], runsOn: "both" as const,
       secret: null, secretNames: [], enabled: true, status: "needs_auth" as const, lastError: null, tools: [],
-      createdBy: null, createdAt: now, updatedAt: now,
+      createdBy: null, tokenExpiresAt: null, renewingUntil: null, createdAt: now, updatedAt: now,
     };
     await db.insert(schema.connectors).values(row);
     const fetcher = (async (input: string) => {
@@ -127,5 +130,115 @@ describe("OAuth connector renewal", () => {
     }) as unknown as typeof fetch;
     const link = new URL(await startAuthorization(env, row, "https://myrel.test", "usr_1", fetcher));
     expect(link.searchParams.get("scope")).toBe("read offline_access");
+  });
+});
+
+describe("OAuth connector renewal across threads", () => {
+  it("waits for the renewal another caller holds instead of sending the same refresh token", async () => {
+    const c = await expiredConnector();
+    // Another thread holds the lease; it saves its new token a moment later and lets go.
+    await db.update(schema.connectors).set({ renewingUntil: new Date(Date.now() + 10_000) }).where(eq(schema.connectors.id, c.id));
+    setTimeout(async () => {
+      const state = { ...c.state, accessToken: "theirs", refreshToken: "r2", expiresAt: Date.now() + 3_600_000 };
+      await db
+        .update(schema.connectors)
+        .set({ secret: await encryptSecret(env, JSON.stringify(state), c.id), renewingUntil: null })
+        .where(eq(schema.connectors.id, c.id));
+    }, 300);
+    const server = rotatingServer();
+    expect(await accessToken(env, await c.row(), server.fetcher)).toBe("theirs");
+    expect(server.calls()).toBe(0);
+  });
+
+  it("takes over a lease whose holder went away, and lets go of it", async () => {
+    const c = await expiredConnector();
+    await db.update(schema.connectors).set({ renewingUntil: new Date(Date.now() - 1) }).where(eq(schema.connectors.id, c.id));
+    const server = rotatingServer();
+    expect(await accessToken(env, await c.row(), server.fetcher)).toBe("token-1");
+    const after = await c.row();
+    expect(after.renewingUntil).toBeNull();
+    expect(after.tokenExpiresAt!.getTime()).toBeGreaterThan(Date.now() + 3_000_000);
+  });
+
+  it("renews a token the server refused although it had not expired", async () => {
+    const c = await expiredConnector(Date.now() + 3_600_000);
+    const server = rotatingServer();
+    expect(await accessToken(env, await c.row(), server.fetcher)).toBe("old");
+    expect(await accessToken(env, await c.row(), server.fetcher, { rejected: "old" })).toBe("token-1");
+    // Someone already renewed it: the newer token, no second renewal.
+    expect(await accessToken(env, await c.row(), server.fetcher, { rejected: "old" })).toBe("token-1");
+    expect(server.calls()).toBe(1);
+  });
+
+  it("keeps the sign-in when the token endpoint asks to wait", async () => {
+    const c = await expiredConnector();
+    const fetcher = (async () => Response.json({ error: "slow_down" }, { status: 429 })) as unknown as typeof fetch;
+    expect(await accessToken(env, await c.row(), fetcher)).toBeNull();
+    expect(await c.row()).toMatchObject({ status: "ok", renewingUntil: null });
+  });
+});
+
+describe("hourly connector renewal", () => {
+  it("renews tokens that expire before the next run and leaves the others", async () => {
+    const soon = await expiredConnector(Date.now() + 10 * 60_000);
+    const later = await expiredConnector(Date.now() + RENEW_AHEAD_MS + 3_600_000);
+    // Saved before the expiry was copied out of the secret: the cron copies it.
+    await db.update(schema.connectors).set({ tokenExpiresAt: null }).where(eq(schema.connectors.id, later.id));
+    const fetcher = (async () => Response.json({ access_token: "fresh", refresh_token: "r9", expires_in: 3600 })) as unknown as typeof fetch;
+    await renewExpiringConnectors(env, fetcher);
+    expect((await readOAuth(env, await soon.row()))?.accessToken).toBe("fresh");
+    expect((await readOAuth(env, await later.row()))?.accessToken).toBe("old");
+    expect((await later.row()).tokenExpiresAt).not.toBeNull();
+  });
+});
+
+describe("a connector that refuses its credentials", () => {
+  function upstream(good: string) {
+    const sent: string[] = [];
+    const fetcher = (async (_url: string, init: RequestInit) => {
+      const auth = new Headers(init.headers).get("authorization") ?? "";
+      sent.push(auth);
+      return auth === `Bearer ${good}`
+        ? Response.json({ jsonrpc: "2.0", id: 1, result: { tools: [] } })
+        : new Response("unauthorized", { status: 401, headers: { "www-authenticate": "Bearer" } });
+    }) as unknown as typeof fetch;
+    return { fetcher, sent };
+  }
+  const call = () =>
+    new Request("https://myrel.test/api/agent-mcp/thr_x/c/ex", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+
+  it("renews the token and sends the call once more", async () => {
+    const c = await expiredConnector(Date.now() + 3_600_000);
+    const server = rotatingServer();
+    const up = upstream("token-1");
+    const res = await proxyMcp(call(), { url: c.state.resource, headers: { Authorization: "Bearer old" } }, up.fetcher, undefined, (sent, again) =>
+      refusedCredentials(env, c.id, sent, again, server.fetcher).then((a) => ("signedOut" in a ? { error: "signed out" } : a)),
+    );
+    expect(res.status).toBe(200);
+    expect(up.sent).toEqual(["Bearer old", "Bearer token-1"]);
+  });
+
+  it("asks to sign in again when the renewed token is refused too, and never passes the 401 on", async () => {
+    const c = await expiredConnector(Date.now() + 3_600_000);
+    const server = rotatingServer();
+    const up = upstream("nothing works");
+    const res = await proxyMcp(call(), { url: c.state.resource, headers: { Authorization: "Bearer old" } }, up.fetcher, undefined, (sent, again) =>
+      refusedCredentials(env, c.id, sent, again, server.fetcher).then((a) => ("signedOut" in a ? { error: "signed out" } : a)),
+    );
+    expect(res.status).toBe(502);
+    expect(await res.json()).toMatchObject({ error: { message: "signed out" } });
+    expect(await c.row()).toMatchObject({ status: "needs_auth" });
+  });
+
+  it("marks a connector with a stored key whose key is refused", async () => {
+    const c = await expiredConnector();
+    await db.update(schema.connectors).set({ auth: "headers" }).where(eq(schema.connectors.id, c.id));
+    const answer = await refusedCredentials(env, c.id, { Authorization: "Bearer key" }, false);
+    expect(answer).toMatchObject({ error: expect.stringContaining("refused the credentials") });
+    expect(await c.row()).toMatchObject({ status: "error" });
   });
 });
