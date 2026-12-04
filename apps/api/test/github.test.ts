@@ -1,4 +1,4 @@
-import { type GithubRepo, type GithubStatus, type Project, type ProjectRepo, type PullFile, type PullFiles, type PullMergeState, type PullRequest, RUNNER_PROTOCOL_VERSION, type ServerEvent, ServerToRunner } from "@myrel/protocol";
+import { type GithubRepo, type GithubStatus, type Project, type ProjectRepo, type PullFile, type PullFiles, type PullMergeState, type PullRequest, type RepoInstructionFile, RUNNER_PROTOCOL_VERSION, type ServerEvent, ServerToRunner } from "@myrel/protocol";
 import { getAgentByName } from "agents";
 import { runInDurableObject, env as testEnv } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
@@ -295,6 +295,38 @@ describe("project repositories", () => {
 
     const tokenRequest = fakeGithub.requests.findLast((r) => r.url.endsWith("/access_tokens"));
     expect(tokenRequest?.body).toEqual({ repository_ids: [7], permissions: { contents: "read", metadata: "read" } });
+  });
+
+  it("shows members a connected repository's AGENTS.md and CLAUDE.md, leaving out one that only imports the other", async () => {
+    const token = await signUp();
+    await connect(token);
+    const project = await createProject(token);
+    const base = `/api/projects/${project.id}/repo-instructions`;
+    const files = fakeGithub.files["acme/app"]!;
+    try {
+      expect(((await (await api(base, { token })).json()) as { files: unknown[] }).files).toEqual([]);
+      await api(`/api/projects/${project.id}/repos`, { method: "POST", token, body: JSON.stringify({ installationId: 42, repoId: 7 }) });
+      files["AGENTS.md"] = "# Notes for agents\n\nRun `pnpm check:changed`.\n";
+      files["CLAUDE.md"] = "@AGENTS.md\n";
+      let res = await api(base, { token });
+      expect(res.status).toBe(200);
+      expect(((await res.json()) as { files: RepoInstructionFile[] }).files).toEqual([
+        {
+          repo: "acme/app",
+          path: "AGENTS.md",
+          text: "# Notes for agents\n\nRun `pnpm check:changed`.\n",
+          truncated: false,
+          url: "https://github.com/acme/app/blob/main/AGENTS.md",
+        },
+      ]);
+      files["CLAUDE.md"] = "@AGENTS.md\n\nAnswer in Turkish.\n";
+      res = await api(base, { token });
+      expect(((await res.json()) as { files: RepoInstructionFile[] }).files.map((f) => f.path)).toEqual(["AGENTS.md", "CLAUDE.md"]);
+      expect((await api(base, { token: await signUp() })).status).toBe(404);
+    } finally {
+      delete files["AGENTS.md"];
+      delete files["CLAUDE.md"];
+    }
   });
 
   it("connects and writes to repositories the person can push to, never ones they can only read", async () => {

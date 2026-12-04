@@ -6,6 +6,8 @@ import {
   RepoFullName,
   ROUTINE_EVENTS_PER_HOUR,
   type Routine,
+  SecurityAlertSeverity,
+  SecurityAlertSource,
   type RoutineSchedule,
   type RoutineTarget,
   TimeZone,
@@ -33,19 +35,21 @@ export type RoutineHost = {
   threadId: string | null;
 };
 
-export const ROUTINE_GUIDE = `Routines are scheduled wake-ups. Use create_routine when someone asks for something recurring ("every morning", "each Monday") or for later ("tomorrow at 10", "in two hours"). Pass a five-field cron with an IANA time zone for repeats, or an ISO time for a single run. Use the time zone the person mentioned or implied; otherwise the default. A routine can also run on a GitHub event in a connected repository (on_github): CI failing on a branch, a person opening a pull request, a comment containing a phrase such as /myrel, or an issue opened, assigned or labelled; only people with a hand in the repository set one off, never bots or Myrel's own pull requests. When a routine runs, its prompt reaches its target as a new task. Tell the person in one line what you scheduled and when it first runs. To change one, use update_routine rather than deleting and recreating it. Once the work a routine waking your own thread was checking on is done, delete it yourself; delete other routines only when a person asks.`;
+export const ROUTINE_GUIDE = `Routines are scheduled wake-ups. Use create_routine when someone asks for something recurring ("every morning", "each Monday") or for later ("tomorrow at 10", "in two hours"). Pass a five-field cron with an IANA time zone for repeats, or an ISO time for a single run. Use the time zone the person mentioned or implied; otherwise the default. A routine can also run on a GitHub event in a connected repository (on_github): CI failing on a branch, a person opening a pull request, a comment containing a phrase such as /myrel, an issue opened, assigned or labelled, or a new security alert (Dependabot or code scanning, from GitHub itself); only people with a hand in the repository set one off, never bots or Myrel's own pull requests. When a routine runs, its prompt reaches its target as a new task. Tell the person in one line what you scheduled and when it first runs. To change one, use update_routine rather than deleting and recreating it. Once the work a routine waking your own thread was checking on is done, delete it yourself; delete other routines only when a person asks.`;
 
 const OnGithub = z
   .object({
     repo: RepoFullName.describe("owner/name of a repository connected to the project."),
     event: GithubEventKind.describe(
-      "ci_failed: a check run failed on a commit of the branch. pull_opened: a person opened a pull request. comment_mention: a comment on an issue or pull request contains phrase. issue: an issue was opened, assigned or labelled.",
+      "ci_failed: a check run failed on a commit of the branch. pull_opened: a person opened a pull request. comment_mention: a comment on an issue or pull request contains phrase. issue: an issue was opened, assigned or labelled. security_alert: GitHub opened a Dependabot alert, or a code scanning alert on the default branch; alerts arriving together run it once, after ten minutes.",
     ),
     branch: z.string().min(1).max(255).optional().describe("ci_failed: the branch to watch (default: the repository's default branch). pull_opened: only pull requests into it."),
     phrase: z.string().min(1).max(100).optional().describe("comment_mention (required): the words to look for, e.g. '/myrel'."),
     issue_actions: z.array(IssueAction).min(1).max(3).optional().describe("issue: which changes count. Default ['opened']."),
     label: z.string().min(1).max(100).optional().describe("issue: only issues with this label (for labeled: when this label is added)."),
     assignee: z.string().min(1).max(39).optional().describe("issue: only issues assigned to this GitHub login."),
+    min_severity: SecurityAlertSeverity.optional().describe("security_alert: only alerts at this severity or above (default: all)."),
+    alert_sources: z.array(SecurityAlertSource).min(1).max(2).optional().describe("security_alert: which alerts count (default: both)."),
     only_if: z
       .string()
       .min(1)
@@ -67,6 +71,8 @@ function eventSchedule(on: z.infer<typeof OnGithub>): EventSchedule {
     ...(on.issue_actions && { issueActions: on.issue_actions }),
     ...(on.label && { label: on.label }),
     ...(on.assignee && { assignee: on.assignee }),
+    ...(on.min_severity && { minSeverity: on.min_severity }),
+    ...(on.alert_sources && { alertSources: on.alert_sources }),
     ...(on.only_if && { onlyIf: on.only_if }),
   };
 }
@@ -183,7 +189,9 @@ export function describeEvent(s: EventSchedule): string {
         ? `when a person opens a pull request${s.branch ? ` into ${s.branch}` : ""}`
         : s.event === "comment_mention"
           ? `when a comment says "${s.phrase}"`
-          : `when an issue is ${(s.issueActions ?? ["opened"]).join("/")}${s.label ? ` with label "${s.label}"` : ""}${s.assignee ? ` for ${s.assignee}` : ""}`;
+          : s.event === "security_alert"
+            ? `when a new ${(s.alertSources ?? ["dependabot", "code_scanning"]).join(" or ").replace("_", " ")} alert${s.minSeverity ? ` at ${s.minSeverity} or above` : ""} opens`
+            : `when an issue is ${(s.issueActions ?? ["opened"]).join("/")}${s.label ? ` with label "${s.label}"` : ""}${s.assignee ? ` for ${s.assignee}` : ""}`;
   return `on GitHub ${s.repo} ${what}${s.onlyIf ? `, only if: ${s.onlyIf}` : ""}`;
 }
 

@@ -26,8 +26,17 @@ function manifest(origin, name, isPublic) {
     request_oauth_on_install: true,
     setup_on_update: true,
     public: isPublic,
-    default_permissions: { contents: "write", pull_requests: "write", issues: "write", checks: "read", statuses: "read", metadata: "read" },
-    default_events: ["pull_request", "pull_request_review", "pull_request_review_comment", "issue_comment", "issues", "push", "check_run", "repository"],
+    default_permissions: {
+      contents: "write",
+      pull_requests: "write",
+      issues: "write",
+      checks: "read",
+      statuses: "read",
+      metadata: "read",
+      vulnerability_alerts: "read",
+      security_events: "read",
+    },
+    default_events: ["pull_request", "pull_request_review", "pull_request_review_comment", "issue_comment", "issues", "push", "check_run", "repository", "dependabot_alert", "code_scanning_alert"],
   };
 }
 

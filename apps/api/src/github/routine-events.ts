@@ -1,11 +1,12 @@
 import { createDb, schema } from "@myrel/db";
-import type { EventSchedule, GithubEventKind, IssueAction } from "@myrel/protocol";
+import { type EventSchedule, type GithubEventKind, type IssueAction, SecurityAlertSeverity, type SecurityAlertSource } from "@myrel/protocol";
 import { getAgentByName } from "agents";
 import { and, eq } from "drizzle-orm";
 import { wrapExternal } from "../agents/external";
 import type { ModelProvider } from "../llm";
 import { githubFetch, installationToken } from "./app";
 import { hasAttribution } from "./attribution";
+import { type CodeScanningAlert, type DependabotAlert, atLeast, codeScanningLine, codeScanningSeverity, dependabotLine, dependabotSeverity } from "./security-alerts";
 
 const { projectRepos, pullRequests } = schema;
 
@@ -44,6 +45,10 @@ export type RoutineGithubEvent = {
   bodyTrusted: boolean;
   /** One line on what happened, without anything people wrote other than a title. */
   summary: string;
+  /** security_alert: which kind of alert, how severe, and the alert as the repo_security_alerts tool shows it. */
+  alertSource?: SecurityAlertSource;
+  severity?: SecurityAlertSeverity;
+  alertLine?: string;
 };
 
 type Sender = { login: string; type?: string };
@@ -86,7 +91,14 @@ export type RoutineWebhookPayload = {
   comment?: { id: number; body: string; user: Sender; html_url: string; author_association?: string };
   label?: { name: string };
   assignee?: Sender | null;
+  /** dependabot_alert and code_scanning_alert: the alert (see security-alerts.ts for its fields). */
+  alert?: SecurityAlertPayload;
 };
+
+type SecurityAlertPayload = DependabotAlert & CodeScanningAlert;
+
+/** Dependabot actions that mean an alert is open (again). */
+const DEPENDABOT_OPENED = new Set(["created", "reopened", "auto_reopened"]);
 
 /** Failed check runs an agent can do something about; cancelled and action_required ones wait on a person. */
 const BROKEN = new Set(["failure", "timed_out", "startup_failure"]);
@@ -111,6 +123,49 @@ export function routineEventFrom(event: string, p: RoutineWebhookPayload): Routi
   const installationId = p.installation?.id;
   if (!repo || !installationId) return null;
   const base = { repoId: repo.id, repo: repo.full_name, installationId, defaultBranch: repo.default_branch, labels: [], assignees: [] };
+
+  // Security alerts come from GitHub itself, never from what someone wrote: no sender check. A code
+  // scanning alert counts only on the default branch, where only people who can push put code; one on
+  // a fork's pull request would carry text about code a stranger wrote.
+  if (event === "dependabot_alert" && p.alert && DEPENDABOT_OPENED.has(p.action ?? "")) {
+    const a = p.alert;
+    const severity = dependabotSeverity(a);
+    const name = a.dependency?.package?.name ?? "?";
+    return {
+      ...base,
+      kind: "security_alert",
+      key: `dependabot:${a.number}:${p.action}`,
+      number: a.number,
+      url: a.html_url,
+      title: a.security_advisory?.summary,
+      actor: "",
+      bodyTrusted: true,
+      alertSource: "dependabot",
+      severity,
+      alertLine: dependabotLine(a),
+      summary: `New ${severity} Dependabot alert #${a.number} in ${repo.full_name}: ${name} "${oneLine(a.security_advisory?.summary ?? "")}" (${a.html_url}).`,
+    };
+  }
+
+  if (event === "code_scanning_alert" && p.alert && (p.action === "created" || p.action === "reopened")) {
+    const a = p.alert;
+    if (!repo.default_branch || a.most_recent_instance?.ref !== `refs/heads/${repo.default_branch}`) return null;
+    const severity = codeScanningSeverity(a);
+    return {
+      ...base,
+      kind: "security_alert",
+      key: `code_scanning:${a.number}:${p.action}`,
+      number: a.number,
+      url: a.html_url,
+      title: a.rule?.description,
+      actor: "",
+      bodyTrusted: true,
+      alertSource: "code_scanning",
+      severity,
+      alertLine: codeScanningLine(a),
+      summary: `New ${severity} code scanning alert #${a.number} in ${repo.full_name}: ${a.rule?.id ?? "?"} "${oneLine(a.rule?.description ?? "")}" (${a.html_url}).`,
+    };
+  }
 
   if (event === "check_run" && p.action === "completed" && p.check_run) {
     const run = p.check_run;
@@ -225,7 +280,32 @@ export function matchRoutineEvent(s: EventSchedule, e: RoutineGithubEvent): bool
       if (s.assignee && !(e.action === "assigned" ? same(s.assignee, e.changed) : e.assignees.some((a) => same(a, s.assignee)))) return false;
       return true;
     }
+    case "security_alert":
+      return (s.alertSources ?? ["dependabot", "code_scanning"]).includes(e.alertSource!) && atLeast(e.severity!, s.minSeverity);
   }
+}
+
+const SEVERITY_ORDER = SecurityAlertSeverity.options;
+
+/**
+ * What the woken agent reads about security alerts that arrived together: one line each as GitHub's
+ * data (an <external trust="github"> block), and where to read them all. The project chat gets only
+ * the counts.
+ */
+export function securityAlertsTrigger(repo: string, events: RoutineGithubEvent[]): { summary: string; text: string; external?: string } {
+  const sorted = [...events].sort((a, b) => SEVERITY_ORDER.indexOf(b.severity!) - SEVERITY_ORDER.indexOf(a.severity!));
+  const bySeverity = [...SEVERITY_ORDER].reverse()
+    .map((sev) => [sev, sorted.filter((e) => e.severity === sev).length] as const)
+    .filter(([, n]) => n > 0)
+    .map(([sev, n]) => `${n} ${sev}`)
+    .join(", ");
+  const summary = `${events.length} new security alert${events.length === 1 ? "" : "s"} in ${repo} (${bySeverity}): https://github.com/${repo}/security`;
+  const wrapped = wrapExternal({ source: "github-security-alerts", ref: repo, trust: "github" }, sorted.map((e) => e.alertLine ?? e.summary).join("\n"));
+  return {
+    summary,
+    text: `${summary}\n${wrapped.text}\nRead every open alert with repo_security_alerts before fixing them.`,
+    ...(wrapped.taints && { external: `github-security-alerts:${repo}` }),
+  };
 }
 
 /**
@@ -251,7 +331,8 @@ export async function handleRoutineEvent(env: Env, event: string, payload: Routi
   const e = routineEventFrom(event, payload);
   if (!e) return;
   const d = createDb(env.DB);
-  if (e.number !== undefined && e.kind !== "issue") {
+  // An alert's number is not a pull request's.
+  if (e.number !== undefined && e.kind !== "issue" && e.kind !== "security_alert") {
     const [own] = await d
       .select({ number: pullRequests.number })
       .from(pullRequests)

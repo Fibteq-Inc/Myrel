@@ -7,6 +7,8 @@ import {
   type RoutineScheduleInput,
   type RoutineTarget,
   routineFinished,
+  type SecurityAlertSeverity,
+  type SecurityAlertSource,
   type UpdateRoutineInputRaw,
 } from "@myrel/protocol";
 
@@ -20,8 +22,11 @@ export type RoutineRepeat = "daily" | "weekdays" | "weekly" | "hourly" | "custom
 
 /** The choices of the form's Repeat field, in the order it lists them. */
 export const ROUTINE_REPEATS: readonly RoutineRepeat[] = ["weekdays", "daily", "weekly", "hourly", "once", "custom", "github"];
-export const ROUTINE_EVENT_KINDS: readonly GithubEventKind[] = ["ci_failed", "pull_opened", "comment_mention", "issue"];
+export const ROUTINE_EVENT_KINDS: readonly GithubEventKind[] = ["ci_failed", "pull_opened", "comment_mention", "issue", "security_alert"];
 export const ROUTINE_ISSUE_ACTIONS: readonly IssueAction[] = ["opened", "assigned", "labeled"];
+/** A security alert's severities, lowest first; the form's "and above" filter offers all but the lowest. */
+export const ROUTINE_SEVERITIES: readonly SecurityAlertSeverity[] = ["low", "medium", "high", "critical"];
+export const ROUTINE_ALERT_SOURCES: readonly SecurityAlertSource[] = ["dependabot", "code_scanning"];
 /** The weekdays a weekly routine picks from, Monday first (0 = Sunday, as in cron). */
 export const ROUTINE_WEEKDAYS: readonly number[] = [1, 2, 3, 4, 5, 6, 0];
 
@@ -34,8 +39,11 @@ export type RoutineScheduleKey =
   | "routines.everyHour"
   | "routines.cronSchedule"
   | "routines.onlyIfShort"
+  | "routines.severityFrom"
   | `routines.event.${GithubEventKind}`
-  | `routines.issue.${IssueAction}`;
+  | `routines.issue.${IssueAction}`
+  | `routines.severity.${SecurityAlertSeverity}`
+  | `routines.alertSource.${SecurityAlertSource}`;
 export type RoutineTranslate = (key: RoutineScheduleKey, params?: Record<string, string | number>) => string;
 
 /** The event fields of the form; empty strings for what is not set. */
@@ -47,6 +55,9 @@ export type RoutineEventFields = {
   issueActions: IssueAction[];
   label: string;
   assignee: string;
+  /** security_alert: "" for any severity. */
+  minSeverity: SecurityAlertSeverity | "";
+  alertSources: SecurityAlertSource[];
   onlyIf: string;
 };
 
@@ -87,7 +98,18 @@ function cronClock(cron: string): { at: string; dow: string } | null {
 
 /** The form fields a schedule maps to: presets when the cron is one of them, else the raw cron. Without a schedule, a new routine's defaults. */
 export function routineScheduleFields(s: Routine["schedule"] | undefined, localZone = localTimeZone()): RoutineScheduleFields {
-  const event: RoutineEventFields = { repo: "", event: "ci_failed", branch: "", phrase: "", issueActions: ["opened"], label: "", assignee: "", onlyIf: "" };
+  const event: RoutineEventFields = {
+    repo: "",
+    event: "ci_failed",
+    branch: "",
+    phrase: "",
+    issueActions: ["opened"],
+    label: "",
+    assignee: "",
+    minSeverity: "",
+    alertSources: [...ROUTINE_ALERT_SOURCES],
+    onlyIf: "",
+  };
   const fields: RoutineScheduleFields = { repeat: "weekdays", time: "09:00", weekday: 1, cron: "0 9 * * 1-5", at: "", timezone: localZone, event };
   if (!s) return fields;
   if (s.kind === "event") {
@@ -102,6 +124,8 @@ export function routineScheduleFields(s: Routine["schedule"] | undefined, localZ
         issueActions: s.issueActions ?? ["opened"],
         label: s.label ?? "",
         assignee: s.assignee ?? "",
+        minSeverity: s.minSeverity ?? "",
+        alertSources: s.alertSources ?? [...ROUTINE_ALERT_SOURCES],
         onlyIf: s.onlyIf ?? "",
       },
     };
@@ -173,10 +197,14 @@ export function buildRoutineSchedule(f: Omit<RoutineScheduleFields, "event">): R
   }
 }
 
-/** The event schedule the event fields make; null until a repository and the event's required fields are set. */
+/**
+ * The event schedule the event fields make; null until a repository and the event's required fields are
+ * set (a mention's words, an issue action, an alert source). Filters left at "all" are left out.
+ */
 export function buildRoutineEventSchedule(f: RoutineEventFields): EventSchedule | null {
   const phrase = f.phrase.trim();
   if (!f.repo || (f.event === "comment_mention" && !phrase) || (f.event === "issue" && !f.issueActions.length)) return null;
+  if (f.event === "security_alert" && !f.alertSources.length) return null;
   const branch = f.branch.trim();
   const label = f.label.trim();
   const assignee = f.assignee.trim().replace(/^@/, "");
@@ -191,6 +219,8 @@ export function buildRoutineEventSchedule(f: RoutineEventFields): EventSchedule 
     ...(f.event === "issue" && { issueActions: f.issueActions }),
     ...(f.event === "issue" && label && { label }),
     ...(f.event === "issue" && assignee && { assignee }),
+    ...(f.event === "security_alert" && f.minSeverity && { minSeverity: f.minSeverity }),
+    ...(f.event === "security_alert" && f.alertSources.length < ROUTINE_ALERT_SOURCES.length && { alertSources: f.alertSources }),
     ...(onlyIf && { onlyIf }),
   };
 }
@@ -198,6 +228,11 @@ export function buildRoutineEventSchedule(f: RoutineEventFields): EventSchedule 
 /** Turns one issue action on or off, keeping the actions in their usual order. */
 export function toggleIssueAction(actions: readonly IssueAction[], action: IssueAction, on: boolean): IssueAction[] {
   return on ? ROUTINE_ISSUE_ACTIONS.filter((a) => a === action || actions.includes(a)) : actions.filter((a) => a !== action);
+}
+
+/** Turns one security alert source on or off, keeping the sources in their usual order. */
+export function toggleAlertSource(sources: readonly SecurityAlertSource[], source: SecurityAlertSource, on: boolean): SecurityAlertSource[] {
+  return on ? ROUTINE_ALERT_SOURCES.filter((a) => a === source || sources.includes(a)) : sources.filter((a) => a !== source);
 }
 
 /** When a time schedule runs next after `now`, as an ISO time; null for event schedules and for times that never come. */
@@ -255,6 +290,10 @@ export function describeRoutineEventSchedule(s: EventSchedule, t: RoutineTransla
   if (s.event === "issue") parts.push((s.issueActions ?? ["opened"]).map((a) => t(`routines.issue.${a}`)).join("/"));
   if (s.label) parts.push(`#${s.label}`);
   if (s.assignee) parts.push(`@${s.assignee}`);
+  if (s.event === "security_alert") {
+    if (s.alertSources?.length === 1) parts.push(t(`routines.alertSource.${s.alertSources[0]!}`));
+    if (s.minSeverity) parts.push(t("routines.severityFrom", { severity: t(`routines.severity.${s.minSeverity}`) }));
+  }
   const line = `${parts.join(" · ")} · ${s.repo}`;
   return s.onlyIf ? `${line} · ${t("routines.onlyIfShort")}` : line;
 }

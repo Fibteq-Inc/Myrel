@@ -7,7 +7,7 @@ With the visual check on, work that changes what people see (a page, a component
 
 ## Turn it on
 
-**Project settings** → **General** → **Checks** → **Visual check**, then **Save**. It is off by default. Nothing else needs setting up: the agents call the check themselves when a change affects the screen, not for backend, test or docs changes.
+**Project settings** → **Checks** → **Visual check**, then **Save**. It is off by default. Nothing else needs setting up: the agents call the check themselves when a change affects the screen, not for backend, test or docs changes.
 
 Each check is an extra agent run on your computer, so it uses your CLI's usage like any other task.
 
@@ -48,7 +48,7 @@ Each finding in **Must fix** is framed and numbered in red on its screenshot; wi
 
 By default Myrel picks another CLI than the one that made the change, and one that is not at its usage limit. To choose yourself, tick the CLIs that may judge, each with its model and effort:
 
-- for one project: **Project settings** → **General** → **Checks**, under the switch once it is on
+- for one project: **Project settings** → **Checks**, under the switch once it is on
 - for all your projects that tick none: **Settings** → **Visual check evaluator**
 
 For one check only, say so in the thread ("check it with Codex"). A CLI, model or effort the computer does not have is skipped, and the agent is told.

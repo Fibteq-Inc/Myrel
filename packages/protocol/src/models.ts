@@ -568,6 +568,25 @@ export const ProjectRepo = z.object({
 });
 export type ProjectRepo = z.infer<typeof ProjectRepo>;
 
+/**
+ * A connected repository's own instructions for coding agents (AGENTS.md, CLAUDE.md at its root, on
+ * its default branch), shown read-only next to the project's instructions. CLIs read them from the
+ * checkout themselves; Myrel only shows them.
+ */
+export const RepoInstructionFile = z.object({
+  repo: z.string(),
+  path: z.string(),
+  text: z.string(),
+  /** The text was cut at MAX_REPO_INSTRUCTION_CHARS. */
+  truncated: z.boolean(),
+  /** The file on github.com. */
+  url: z.string(),
+});
+export type RepoInstructionFile = z.infer<typeof RepoInstructionFile>;
+
+/** Longest repository instruction file shown in full. */
+export const MAX_REPO_INSTRUCTION_CHARS = 60_000;
+
 /** An issue of a connected repository, as the project's Issues tab lists it. The list carries no text (ProjectIssueDetail does). */
 export const ProjectIssue = z.object({
   /** owner/name. */

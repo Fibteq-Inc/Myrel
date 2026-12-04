@@ -30,13 +30,13 @@ export default defineConfig({
         { label: "Projects", items: ["projects/create", "projects/members", "projects/knowledge"] },
         {
           label: "Working with Myrel",
-          items: ["work/asking", "work/threads", "work/decisions", "work/artifacts", "work/visual-check", "work/code-review", "work/finishing"],
+          items: ["work/asking", "work/threads", "work/decisions", "work/artifacts", "work/visual-check", "work/code-review", "work/budgets", "work/finishing"],
         },
         {
           label: "Your computer",
           items: ["computer/connect", "computer/folders", "computer/clis", "computer/approvals", "computer/runner"],
         },
-        { label: "GitHub", items: ["github/connect", "github/pull-requests", "github/issues"] },
+        { label: "GitHub", items: ["github/connect", "github/pull-requests", "github/issues", "github/security-alerts"] },
         {
           label: "Automate and extend",
           items: ["automate/routines", "automate/skills", "automate/connectors", "automate/notifications"],

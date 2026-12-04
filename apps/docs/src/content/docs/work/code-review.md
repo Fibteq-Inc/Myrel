@@ -7,7 +7,7 @@ With the automatic code review on, every new commit of a thread's pull request i
 
 ## Turn it on
 
-**Project settings** → **General** → **Checks** → **Automatic code review**, then **Save**. It is off by default.
+**Project settings** → **Checks** → **Automatic code review**, then **Save**. It is off by default.
 
 Each review is an extra agent run, on the computer the thread worked on (using your CLI's usage like any other task) or in the cloud when the thread worked there.
 

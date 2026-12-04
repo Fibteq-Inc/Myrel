@@ -30,6 +30,7 @@ Instead of a time, a routine can run when something happens in a GitHub reposito
 | **A pull request is opened** | A person opens a pull request or marks a draft ready | Only pull requests into a branch |
 | **A comment mentions** | A comment on an issue or pull request contains your words, for example `/myrel` | The words (required) |
 | **Issue** | An issue is opened, assigned or labelled | Which of the three, a label, an assignee |
+| **New security alert** | GitHub opens a Dependabot alert, or a code scanning alert on the default branch. Alerts that arrive together run it once, ten minutes after the first | The lowest severity, Dependabot or code scanning |
 
 **Only if** is optional: write a condition in plain words, such as "it is about the mobile app". Myrel's model reads each event and the routine runs only when the condition holds.
 
@@ -37,11 +38,11 @@ Each run gets the prompt and what happened: a link, who did it, and the text of 
 
 Some limits keep event routines safe and calm:
 
-- Only people with a hand in the repository (owner, member, collaborator) set one off. Bots never do, and neither do pull requests Myrel's own threads opened: those threads already hear about their CI, reviews and comments.
+- Only people with a hand in the repository (owner, member, collaborator) set one off; security alerts come from GitHub itself. Bots never do, and neither do pull requests Myrel's own threads opened: those threads already hear about their CI, reviews and comments.
 - A routine runs at most 6 times an hour on events. Past that it pauses and the project chat says so; resume it from the list.
 - A routine set up by a person works for them, the same as a scheduled one.
 
-Issue events need the GitHub app to receive them. If issue routines never run on a self-hosted server, see the GitHub setup notes in the repository (`apps/api/src/github/README.md`).
+Issue and security alert events need the GitHub app to receive them ([security alerts](/github/security-alerts/)). If they never run on a self-hosted server, see the GitHub setup notes in the repository (`apps/api/src/github/README.md`).
 
 ## Or just ask
 

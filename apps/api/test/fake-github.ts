@@ -64,6 +64,11 @@ export const fakeGithub = {
   issuesOff: [] as string[],
   /** Whether installation 42 accepted the app's issues permission. */
   issuesGranted: true,
+  /** Open security alerts by "owner/name" (GitHub's REST shape); a repository missing from codeScanning has it turned off. */
+  dependabotAlerts: {} as Record<string, unknown[]>,
+  codeScanningAlerts: {} as Record<string, unknown[]>,
+  /** The security permissions installation 42 accepted. */
+  securityGranted: { vulnerability_alerts: true, security_events: true },
   /** Whether sign-ins hand out refresh tokens (the app's user tokens expire), and the one GitHub honours now. */
   issueRefresh: false,
   refreshToken: null as string | null,
@@ -121,6 +126,11 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (ids?.some((id) => !fakeGithub.repos.some((r) => r.id === id))) return new Response("{}", { status: 422 });
     if (body?.permissions?.issues && !fakeGithub.issuesGranted) {
       return Response.json({ message: "The permissions requested are not granted to this installation." }, { status: 422 });
+    }
+    for (const key of ["vulnerability_alerts", "security_events"] as const) {
+      if (body?.permissions?.[key] && !fakeGithub.securityGranted[key]) {
+        return Response.json({ message: "The permissions requested are not granted to this installation." }, { status: 422 });
+      }
     }
     if (body?.permissions?.workflows && !fakeGithub.workflowsGranted) {
       return Response.json({ message: "The permissions requested are not granted to this installation." }, { status: 422 });
@@ -287,6 +297,12 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const perPage = Number(url.searchParams.get("per_page") ?? 30);
     const from = (Number(url.searchParams.get("page") ?? 1) - 1) * perPage;
     return Response.json((issue.comment_list ?? []).slice(from, from + perPage));
+  }
+  const alerts = url.pathname.match(/^\/repos\/([^/]+\/[^/]+)\/(dependabot|code-scanning)\/alerts$/);
+  if (alerts && method === "GET") {
+    const list = (alerts[2] === "dependabot" ? fakeGithub.dependabotAlerts : fakeGithub.codeScanningAlerts)[alerts[1]!];
+    if (!list) return Response.json({ message: "no analysis found" }, { status: 404 });
+    return Response.json(list.slice(0, Number(url.searchParams.get("per_page") ?? 30)));
   }
   const compare = url.pathname.match(/^\/repos\/([^/]+\/[^/]+)\/compare\/(.+)\.\.\.(.+)$/);
   if (compare) {

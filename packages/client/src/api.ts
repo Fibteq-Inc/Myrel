@@ -28,6 +28,7 @@ import type {
   CreateProjectInput,
   CreateReportInput,
   Instructions,
+  RepoInstructionFile,
   GiftOffer,
   GithubRepo,
   GithubStatus,
@@ -672,6 +673,11 @@ export class ApiClient {
   async setInstructions(projectId: string, text: string) {
     const path = `${projectPath(projectId)}/instructions`;
     return (await this.request<{ instructions: Instructions }>(path, { method: "PUT", body: { text } })).instructions;
+  }
+
+  /** The connected repositories' own AGENTS.md and CLAUDE.md, read-only. */
+  async repoInstructions(projectId: string) {
+    return (await this.request<{ files: RepoInstructionFile[] }>(`${projectPath(projectId)}/repo-instructions`)).files;
   }
 
   async listMemory(projectId: string) {

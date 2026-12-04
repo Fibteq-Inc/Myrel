@@ -3,9 +3,11 @@ import {
   buildRoutineSchedule,
   describeRoutineSchedule,
   previewNextRun,
+  ROUTINE_ALERT_SOURCES,
   ROUTINE_EVENT_KINDS,
   ROUTINE_ISSUE_ACTIONS,
   ROUTINE_REPEATS,
+  ROUTINE_SEVERITIES,
   ROUTINE_WEEKDAYS,
   type RoutineDraft,
   type RoutineEventFields,
@@ -13,6 +15,7 @@ import {
   routinePatch,
   routineScheduleFields,
   splitRoutines,
+  toggleAlertSource,
   toggleIssueAction,
 } from "@myrel/client";
 import { useT } from "@myrel/i18n/react";
@@ -428,7 +431,7 @@ function RoutineForm({
       <ThreadPicker threads={threads} value={target} onChange={setTarget} label={t("routines.where")} />
       <p className="text-[11px] text-subtle">
         {repeat === "github"
-          ? t("routines.eventHint", { count: ROUTINE_EVENTS_PER_HOUR })
+          ? `${t("routines.eventHint", { count: ROUTINE_EVENTS_PER_HOUR })}${ev.event === "security_alert" ? ` ${t("routines.securityHint")}` : ""}`
           : routine && !scheduleTouched
           ? routine.paused
             ? t("routines.paused")
@@ -531,6 +534,35 @@ function EventFieldsEditor({
             />
           </div>
         </>
+      )}
+      {fields.event === "security_alert" && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <Select
+            aria-label={t("routines.severityAll")}
+            className="w-auto"
+            value={fields.minSeverity}
+            onChange={(e) => onChange({ minSeverity: e.target.value as RoutineEventFields["minSeverity"] })}
+          >
+            <option value="">{t("routines.severityAll")}</option>
+            {ROUTINE_SEVERITIES.slice(1).map((s) => (
+              <option key={s} value={s}>
+                {t("routines.severityFrom", { severity: t(`routines.severity.${s}`) })}
+              </option>
+            ))}
+          </Select>
+          <fieldset className="flex flex-wrap gap-x-4 gap-y-1">
+            <legend className="sr-only">{t("routines.alertSources")}</legend>
+            {ROUTINE_ALERT_SOURCES.map((a) => (
+              <label key={a} className="flex items-center gap-1.5 text-xs text-muted">
+                <Checkbox
+                  checked={fields.alertSources.includes(a)}
+                  onChange={(e) => onChange({ alertSources: toggleAlertSource(fields.alertSources, a, e.target.checked) })}
+                />
+                {t(`routines.alertSource.${a}`)}
+              </label>
+            ))}
+          </fieldset>
+        </div>
       )}
       <Input
         aria-label={t("routines.onlyIf")}
