@@ -1,10 +1,9 @@
 import { useT } from "@myrel/i18n/react";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link, Outlet, useRouterState } from "@tanstack/react-router";
-import { BookMarked, ChevronLeft, CreditCard, KeyRound, Mail, Plug, Server, UserRound } from "lucide-react";
+import { BookMarked, ChevronLeft, CreditCard, KeyRound, Mail, Plug, Server, Sparkles, UserRound } from "lucide-react";
 import type { ReactNode } from "react";
-import { ProjectBadge } from "../../components/project-badge";
-import { meQuery, myInvitesQuery, projectsQuery, serverInfoQuery } from "../../lib/api";
+import { meQuery, myInvitesQuery, serverInfoQuery } from "../../lib/api";
 import { openedFromApp } from "../../lib/app-tab";
 import { cn } from "../../lib/ui";
 
@@ -13,14 +12,18 @@ export const Route = createFileRoute("/_app/settings")({
   component: SettingsLayout,
 });
 
+/**
+ * The person's own settings, one page per entry. Project settings are not here: they open from the
+ * project itself (older /settings/projects links redirect there). Invites show only while one waits.
+ */
 function SettingsLayout() {
   const t = useT();
   const { data: me } = useQuery(meQuery);
-  const { data: projects = [] } = useQuery(projectsQuery);
   const { data: invites = [] } = useQuery(myInvitesQuery);
   const { data: info } = useQuery(serverInfoQuery);
+  const pathname = useRouterState({ select: (s) => s.location.pathname });
   // The connector catalog is a grid of cards; it gets more room than the forms.
-  const wide = useRouterState({ select: (s) => s.location.pathname.startsWith("/settings/connectors") });
+  const wide = pathname.startsWith("/settings/connectors");
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col md:flex-row">
@@ -36,12 +39,9 @@ function SettingsLayout() {
           <NavItem to="/settings" icon={<UserRound size={15} />} exact>
             {t("settings.account")}
           </NavItem>
-          {/* A tab an app opened sells nothing: the store apps sell plans in the app. */}
-          {info?.billing && !openedFromApp() && (
-            <NavItem to="/settings/billing" icon={<CreditCard size={15} />}>
-              {t("settings.billing")}
-            </NavItem>
-          )}
+          <NavItem to="/settings/agents" icon={<Sparkles size={15} />}>
+            {t("settings.agents")}
+          </NavItem>
           <NavItem to="/settings/keys" icon={<KeyRound size={15} />}>
             {t("settings.keys")}
           </NavItem>
@@ -51,40 +51,29 @@ function SettingsLayout() {
           <NavItem to="/settings/skills" icon={<BookMarked size={15} />}>
             {t("settings.skills")}
           </NavItem>
-          <NavItem to="/settings/invites" icon={<Mail size={15} />}>
-            {t("settings.invites")}
-            {invites.length > 0 && (
-              <span className="ml-auto rounded-full bg-accent px-1.5 text-[11px] font-semibold text-ground">
-                {invites.length}
-              </span>
-            )}
-          </NavItem>
+          {/* A tab an app opened sells nothing: the store apps sell plans in the app. */}
+          {info?.billing && !openedFromApp() && (
+            <NavItem to="/settings/billing" icon={<CreditCard size={15} />}>
+              {t("settings.billing")}
+            </NavItem>
+          )}
+          {(invites.length > 0 || pathname.startsWith("/settings/invites")) && (
+            <NavItem to="/settings/invites" icon={<Mail size={15} />}>
+              {t("settings.invites")}
+              {invites.length > 0 && (
+                <span className="ml-auto rounded-full bg-accent px-1.5 text-[11px] font-semibold text-ground">
+                  {invites.length}
+                </span>
+              )}
+            </NavItem>
+          )}
           {me?.role === "admin" && (
             <NavItem to="/settings/server" icon={<Server size={15} />}>
               {t("settings.server")}
             </NavItem>
           )}
         </ul>
-        {projects.length > 0 && (
-          <>
-            <div className="mb-1 mt-5 hidden px-2 text-xs text-subtle md:block">{t("settings.projects")}</div>
-            <ul className="hidden space-y-0.5 md:block">
-              {projects.map((p) => (
-                <li key={p.id}>
-                  <Link
-                    to="/settings/projects/$projectId"
-                    params={{ projectId: p.id }}
-                    className="flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-[13px] text-muted hover:bg-hover hover:text-fg"
-                    activeProps={{ className: "bg-hover text-fg" }}
-                  >
-                    <ProjectBadge name={p.name} icon={p.icon} color={p.color} size={18} />
-                    <span className="truncate">{p.name}</span>
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          </>
-        )}
+        <p className="mt-5 hidden px-2 text-xs text-subtle md:block">{t("settings.projectSettingsTip")}</p>
       </nav>
       <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
         <div className={cn("mx-auto w-full space-y-10 px-4 py-6 sm:px-8 sm:py-8", wide ? "max-w-5xl" : "max-w-2xl")}>
@@ -101,7 +90,7 @@ function NavItem({
   exact,
   children,
 }: {
-  to: "/settings" | "/settings/billing" | "/settings/keys" | "/settings/connectors" | "/settings/skills" | "/settings/invites" | "/settings/server";
+  to: "/settings" | "/settings/agents" | "/settings/billing" | "/settings/keys" | "/settings/connectors" | "/settings/skills" | "/settings/invites" | "/settings/server";
   icon: ReactNode;
   exact?: boolean;
   children: ReactNode;

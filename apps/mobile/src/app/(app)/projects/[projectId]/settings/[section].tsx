@@ -6,18 +6,21 @@ import { CliModelSettings } from "../../../../../components/project-settings/cli
 import { CoordinatorSettingsSection } from "../../../../../components/project-settings/coordinator";
 import { ConnectorSettings } from "../../../../../components/project-settings/connectors";
 import { FolderSettings } from "../../../../../components/project-settings/folders";
-import { DeleteProject, GeneralSettings, WorktreeSettings } from "../../../../../components/project-settings/general";
+import { ChecksSettings, DeleteProject, GeneralSettings, WhereSettings, WorktreeSettings } from "../../../../../components/project-settings/general";
 import { GithubSettings } from "../../../../../components/project-settings/github";
 import { InviteSettings, MemberSettings } from "../../../../../components/project-settings/members";
 import { ModelSettings } from "../../../../../components/project-settings/model";
-import { isSection, SECTION_INFO } from "../../../../../components/project-settings/sections";
+import { SECTION_INFO, sectionOf } from "../../../../../components/project-settings/sections";
 import { SkillSettings } from "../../../../../components/project-settings/skills";
 import { Spinner } from "../../../../../components/ui";
 import { useProject } from "../../../../../lib/project";
 import { useSession } from "../../../../../lib/session";
 import { makeStyles } from "../../../../../theme";
 
-/** One section of a project's settings, as one tab of the web's project settings. */
+/**
+ * One section of a project's settings, as one tab of the web's project settings. SSH servers are set
+ * up on the web (the key setup needs the computer), so Tools here has GitHub, connectors and skills.
+ */
 export default function ProjectSettingsSectionScreen() {
   const t = useT();
   const styles = useStyles();
@@ -26,7 +29,7 @@ export default function ProjectSettingsSectionScreen() {
   const { projectId } = useProject();
   const project = useQuery({ queryKey: ["projects", server, projectId], queryFn: () => api.getProject(projectId) });
   const p = project.data;
-  const known = isSection(section) ? section : "general";
+  const known = sectionOf(section);
   const canManage = p?.role === "owner" || p?.role === "admin";
 
   return (
@@ -51,15 +54,21 @@ export default function ProjectSettingsSectionScreen() {
               <ModelSettings projectId={projectId} canManage={canManage} />
             </>
           )}
-          {known === "folders" && (
+          {known === "work" && (
             <>
+              <WhereSettings projectId={projectId} canManage={canManage} />
               <FolderSettings project={p} canManage={canManage} />
               <WorktreeSettings projectId={projectId} canManage={canManage} />
             </>
           )}
-          {known === "github" && <GithubSettings projectId={projectId} canManage={canManage} />}
-          {known === "connectors" && <ConnectorSettings projectId={projectId} canManage={canManage} />}
-          {known === "skills" && <SkillSettings projectId={projectId} canManage={canManage} />}
+          {known === "checks" && <ChecksSettings projectId={projectId} canManage={canManage} />}
+          {known === "tools" && (
+            <>
+              <GithubSettings projectId={projectId} canManage={canManage} />
+              <ConnectorSettings projectId={projectId} canManage={canManage} />
+              <SkillSettings projectId={projectId} canManage={canManage} />
+            </>
+          )}
           {known === "members" && (
             <>
               <MemberSettings projectId={projectId} myRole={p.role} />

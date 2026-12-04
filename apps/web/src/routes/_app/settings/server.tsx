@@ -1,6 +1,6 @@
 import { useT } from "@myrel/i18n/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 import { Check, Copy, Trash2 } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { Badge, List, Notice, Row, Section } from "../../../components/settings";
@@ -44,18 +44,6 @@ function ServerSettings() {
         </label>
         {update.error && <Notice>{errorMessage(update.error, t)}</Notice>}
       </Section>
-      <Section
-        title={t("server.sharedKeys")}
-        description={
-          <>
-            {t("server.sharedKeysBefore")}{" "}
-            <Link to="/settings/keys" className="text-accent hover:underline">
-              {t("settings.keys")}
-            </Link>
-            {t("server.sharedKeysAfter")}
-          </>
-        }
-      />
       <Funnel />
       <ServerErrors />
       {info?.billing && <GiftLinks />}

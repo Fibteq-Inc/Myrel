@@ -1,21 +1,17 @@
 import { isThemePreference, THEME_PREFERENCES } from "@myrel/client";
 import { LOCALE_NAMES, LOCALES, isLocale } from "@myrel/i18n";
 import { useI18n, useT } from "@myrel/i18n/react";
-import { type CheckModels, modelsOf, REVIEW_CLIS, type ReviewModels } from "@myrel/protocol";
 import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
 import { type FormEvent, useState } from "react";
 import { AppUpdateSection } from "../../../components/app-update";
-import { cliName } from "../../../components/chat/cli-picker";
-import { EvaluatorPicker, mergeClis } from "../../../components/evaluator-picker";
-import { HomeSettingsSections } from "../../../components/home-settings";
 import { Field, Notice, Section, Select } from "../../../components/settings";
 import { ConfirmDialog } from "../../../components/ui/confirm-dialog";
-import { api, billingQuery, meQuery, platform, runnersQuery, serverInfoQuery, sessionQuery } from "../../../lib/api";
+import { api, billingQuery, meQuery, platform, serverInfoQuery, sessionQuery } from "../../../lib/api";
 import { drafts } from "../../../lib/drafts";
 import { currentPushSubscription } from "../../../lib/push";
 import { setThemePreference, useThemePreference } from "../../../lib/theme";
-import { Button, errorMessage, Input } from "../../../lib/ui";
+import { Button, errorMessage, GhostButton, Input } from "../../../lib/ui";
 
 type SettingsSearch = { section?: string; connector?: string; result?: string; project?: string };
 
@@ -32,15 +28,24 @@ export const Route = createFileRoute("/_app/settings/")({
     if (search.section !== "connectors") return;
     const back = { connector: search.connector, result: search.result };
     if (search.project) {
-      throw redirect({ to: "/settings/projects/$projectId", params: { projectId: search.project }, search: back });
+      // A project's connector: back to the project, with its settings open on Tools.
+      throw redirect({
+        to: "/projects/$projectId",
+        params: { projectId: search.project },
+        search: { settings: "tools", connectorId: search.connector, connectorResult: search.result },
+      });
     }
     throw redirect({ to: "/settings/connectors", search: back });
   },
   component: AccountSettings,
 });
 
+/**
+ * The account: profile (name, and the password behind its button), language and theme, the desktop
+ * app's version and deleting the account. What agents do across projects is under Agents.
+ */
 function AccountSettings() {
-  const { t, locale, setLocale } = useI18n();
+  const t = useT();
   const { data: me } = useSuspenseQuery(meQuery);
   const queryClient = useQueryClient();
   const [name, setName] = useState(me.name);
@@ -55,11 +60,14 @@ function AccountSettings() {
 
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
+  // The password form opens from its button; most visits here are not for it.
+  const [changing, setChanging] = useState(false);
   const password = useMutation({
     mutationFn: () => api.changePassword({ currentPassword: current, newPassword: next }),
     onSuccess: () => {
       setCurrent("");
       setNext("");
+      setChanging(false);
     },
   });
 
@@ -90,54 +98,43 @@ function AccountSettings() {
           </Button>
         </form>
         {rename.error && <Notice>{errorMessage(rename.error, t)}</Notice>}
+        {changing ? (
+          <form onSubmit={onPassword} className="space-y-3 rounded-xl border border-line bg-panel p-4">
+            <p className="text-xs text-subtle">{t("settings.passwordHint")}</p>
+            <Field label={t("settings.currentPassword")}>
+              <Input type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} required />
+            </Field>
+            <Field label={t("settings.newPassword")} hint={t("settings.newPasswordHint")}>
+              <Input
+                type="password"
+                autoComplete="new-password"
+                minLength={8}
+                value={next}
+                onChange={(e) => setNext(e.target.value)}
+                required
+              />
+            </Field>
+            <div className="flex gap-2">
+              <Button type="submit" disabled={password.isPending}>
+                {t("settings.changePassword")}
+              </Button>
+              <GhostButton type="button" onClick={() => setChanging(false)}>
+                {t("settings.cancel")}
+              </GhostButton>
+            </div>
+            {password.error && <Notice>{errorMessage(password.error, t)}</Notice>}
+          </form>
+        ) : (
+          <div className="flex items-center gap-3">
+            <GhostButton type="button" onClick={() => setChanging(true)}>
+              {t("settings.changePassword")}
+            </GhostButton>
+            {password.isSuccess && <Notice tone="ok">{t("settings.passwordChanged")}</Notice>}
+          </div>
+        )}
       </Section>
 
-      <Section title={t("settings.password")} description={t("settings.passwordHint")}>
-        <form onSubmit={onPassword} className="space-y-3">
-          <Field label={t("settings.currentPassword")}>
-            <Input type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} required />
-          </Field>
-          <Field label={t("settings.newPassword")} hint={t("settings.newPasswordHint")}>
-            <Input
-              type="password"
-              autoComplete="new-password"
-              minLength={8}
-              value={next}
-              onChange={(e) => setNext(e.target.value)}
-              required
-            />
-          </Field>
-          <Button type="submit" disabled={password.isPending}>
-            {t("settings.changePassword")}
-          </Button>
-          {password.error && <Notice>{errorMessage(password.error, t)}</Notice>}
-          {password.isSuccess && <Notice tone="ok">{t("settings.passwordChanged")}</Notice>}
-        </form>
-      </Section>
-
-      <Section title={t("settings.language")} description={t("settings.languageHint")}>
-        <div className="max-w-60">
-          <Select
-            aria-label={t("settings.language")}
-            value={locale}
-            onChange={(e) => isLocale(e.target.value) && setLocale(e.target.value)}
-          >
-            {LOCALES.map((l) => (
-              <option key={l} value={l} lang={l}>
-                {LOCALE_NAMES[l]}
-              </option>
-            ))}
-          </Select>
-        </div>
-      </Section>
-
-      <ThemeSection />
-
-      <EvaluatorSection value={me.checkModels ?? {}} />
-
-      <ReviewModelSection value={me.reviewModels ?? {}} />
-
-      <HomeSettingsSections />
+      <LanguageAndTheme />
 
       {platform.updater && <AppUpdateSection updater={platform.updater} />}
 
@@ -146,94 +143,33 @@ function AccountSettings() {
   );
 }
 
-/**
- * The CLIs that may judge the visual checks of this person's projects that list none (CheckModels),
- * from the CLIs of their computers; each change saves.
- */
-function EvaluatorSection({ value }: { value: CheckModels }) {
-  const t = useT();
-  const queryClient = useQueryClient();
-  const { data: runners = [] } = useQuery(runnersQuery);
-  const save = useMutation({
-    mutationFn: (next: CheckModels) => api.setCheckModels(next),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: meQuery.queryKey }),
-  });
-  return (
-    <Section title={t("evaluator.title")} description={t("evaluator.accountHint")}>
-      <EvaluatorPicker
-        clis={mergeClis(runners.map((r) => r.clis))}
-        value={save.isPending ? (save.variables ?? value) : value}
-        onChange={(next) => save.mutate(next)}
-        disabled={save.isPending}
-      />
-      {save.error && <Notice>{errorMessage(save.error, t)}</Notice>}
-    </Section>
-  );
-}
+const THEME_LABELS = { system: "settings.themeSystem", light: "settings.themeLight", dark: "settings.themeDark" } as const;
 
-/** The models that judge CLIs' commands at auto access in this person's projects that pick none; each change saves. */
-function ReviewModelSection({ value }: { value: ReviewModels }) {
-  const t = useT();
-  const queryClient = useQueryClient();
-  const { data: runners = [] } = useQuery(runnersQuery);
-  const save = useMutation({
-    mutationFn: (next: ReviewModels) => api.setReviewModels(next),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: meQuery.queryKey }),
-  });
-  const saved = save.isPending ? (save.variables ?? value) : value;
-  return REVIEW_CLIS.map((cli) => {
-    const models = modelsOf(cli, runners);
-    const picked = saved[cli];
-    if (models.length === 0 && !picked) return null;
-    const title = t("reviewModel.title", { cli: cliName(cli) });
-    return (
-      <Section key={cli} title={title} description={t("reviewModel.accountHint")}>
-        <div className="max-w-80">
-          <Select
-            aria-label={title}
-            value={picked ?? ""}
-            disabled={save.isPending}
-            onChange={(e) => {
-              const { [cli]: _, ...rest } = saved;
-              save.mutate(e.target.value ? { ...rest, [cli]: e.target.value } : rest);
-            }}
-          >
-            <option value="">{t("reviewModel.accountDefault")}</option>
-            {/* A pick no computer lists any more stays visible until it is changed. */}
-            {picked && !models.some((m) => m.id === picked) && <option value={picked}>{picked}</option>}
-            {models.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.name}
+/** The language and the theme, both kept on this device. */
+function LanguageAndTheme() {
+  const { t, locale, setLocale } = useI18n();
+  const preference = useThemePreference();
+  return (
+    <Section title={t("settings.languageAndTheme")} description={t("settings.languageAndThemeHint")}>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label={t("settings.language")}>
+          <Select value={locale} onChange={(e) => isLocale(e.target.value) && setLocale(e.target.value)}>
+            {LOCALES.map((l) => (
+              <option key={l} value={l} lang={l}>
+                {LOCALE_NAMES[l]}
               </option>
             ))}
           </Select>
-        </div>
-        {save.error && <Notice>{errorMessage(save.error, t)}</Notice>}
-      </Section>
-    );
-  });
-}
-
-const THEME_LABELS = { system: "settings.themeSystem", light: "settings.themeLight", dark: "settings.themeDark" } as const;
-
-/** Light, dark or the device's theme; kept on this device like the language. */
-function ThemeSection() {
-  const t = useT();
-  const preference = useThemePreference();
-  return (
-    <Section title={t("settings.theme")} description={t("settings.themeHint")}>
-      <div className="max-w-60">
-        <Select
-          aria-label={t("settings.theme")}
-          value={preference}
-          onChange={(e) => isThemePreference(e.target.value) && setThemePreference(e.target.value)}
-        >
-          {THEME_PREFERENCES.map((p) => (
-            <option key={p} value={p}>
-              {t(THEME_LABELS[p])}
-            </option>
-          ))}
-        </Select>
+        </Field>
+        <Field label={t("settings.theme")}>
+          <Select value={preference} onChange={(e) => isThemePreference(e.target.value) && setThemePreference(e.target.value)}>
+            {THEME_PREFERENCES.map((p) => (
+              <option key={p} value={p}>
+                {t(THEME_LABELS[p])}
+              </option>
+            ))}
+          </Select>
+        </Field>
       </div>
     </Section>
   );

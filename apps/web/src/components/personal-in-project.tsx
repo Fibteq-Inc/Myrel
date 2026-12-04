@@ -4,14 +4,15 @@ import { Link } from "@tanstack/react-router";
 import { BookMarked, Globe, LoaderCircle, SquareTerminal } from "lucide-react";
 import { api, personalInProjectQuery } from "../lib/api";
 import { errorMessage } from "../lib/ui";
-import { Notice, Section } from "./settings";
+import { Notice } from "./settings";
 import { Switch } from "./ui/controls";
 
 type Item = { id: string; name: string; description: string; icon: "skill" | "http" | "stdio"; inProject: boolean; enabled: boolean };
 
 /**
- * The person's own skills or connectors, each with a switch for this project. They start off in
- * every project, and only work in threads that work for this person.
+ * The person's own skills or connectors, each with a switch for this project, drawn under the
+ * project's own list in the same section. They start off in every project, and only work in threads
+ * that work for this person.
  */
 export function PersonalInProject({ projectId, kind }: { projectId: string; kind: "skills" | "connectors" }) {
   const t = useT();
@@ -44,10 +45,11 @@ export function PersonalInProject({ projectId, kind }: { projectId: string; kind
         }));
 
   return (
-    <Section
-      title={kind === "skills" ? t("personalInProject.skillsTitle") : t("personalInProject.connectorsTitle")}
-      description={kind === "skills" ? t("personalInProject.skillsDescription") : t("personalInProject.connectorsDescription")}
-    >
+    <div className="space-y-2">
+      <div>
+        <h3 className="text-[13px] font-medium">{kind === "skills" ? t("personalInProject.skillsTitle") : t("personalInProject.connectorsTitle")}</h3>
+        <p className="text-xs text-subtle">{t("personalInProject.description")}</p>
+      </div>
       {query.isPending ? (
         <LoaderCircle size={15} className="animate-spin text-subtle" aria-hidden="true" />
       ) : query.error ? (
@@ -83,6 +85,6 @@ export function PersonalInProject({ projectId, kind }: { projectId: string; kind
         </ul>
       )}
       {toggle.error && <Notice tone="bad">{errorMessage(toggle.error, t)}</Notice>}
-    </Section>
+    </div>
   );
 }

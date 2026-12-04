@@ -1,12 +1,26 @@
 import type { ReactNode, SelectHTMLAttributes } from "react";
 
 /** A titled block on a settings page. */
-export function Section({ title, description, children }: { title: string; description?: ReactNode; children?: ReactNode }) {
+export function Section({
+  title,
+  description,
+  action,
+  children,
+}: {
+  title: string;
+  description?: ReactNode;
+  /** A button on the title's right, such as "Invite people". */
+  action?: ReactNode;
+  children?: ReactNode;
+}) {
   return (
     <section className="space-y-3">
-      <div>
-        <h2 className="text-[15px] font-semibold">{title}</h2>
-        {description && <p className="mt-0.5 text-[13px] text-subtle">{description}</p>}
+      <div className="flex items-start gap-3">
+        <div className="min-w-0 flex-1">
+          <h2 className="text-[15px] font-semibold">{title}</h2>
+          {description && <p className="mt-0.5 text-[13px] text-subtle">{description}</p>}
+        </div>
+        {action}
       </div>
       {children}
     </section>

@@ -2,7 +2,7 @@ import { THEME_PREFERENCES } from "@myrel/client";
 import { LOCALE_NAMES, LOCALES } from "@myrel/i18n";
 import { type BillingSummary, type CheckModels, type CliId, modelsOf, REVIEW_CLIS, type ReviewModels } from "@myrel/protocol";
 import { useI18n } from "@myrel/i18n/react";
-import { Check, ExternalLink } from "lucide-react-native";
+import { ExternalLink } from "lucide-react-native";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Constants from "expo-constants";
 import * as Updates from "expo-updates";
@@ -10,30 +10,36 @@ import * as WebBrowser from "expo-web-browser";
 import { useState } from "react";
 import { Alert, Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { PurchasesPackage } from "react-native-purchases";
-import { cliName } from "../../components/cli-picker";
+import { cliName, Option, Sheet } from "../../components/cli-picker";
 import { EvaluatorList, mergeClis } from "../../components/evaluator-picker";
 import { ReviewModelRow, ReviewModelSheet } from "../../components/review-model";
-import { Notice, Section } from "../../components/settings-section";
+import { Notice, Section, ValueRow } from "../../components/settings-section";
 import { Button, errorMessage } from "../../components/ui";
 import { appPage } from "../../lib/app-page";
 import * as purchases from "../../lib/purchases";
 import { runnersQueryKey } from "../../lib/queries";
 import { useSession } from "../../lib/session";
 import { useThemePreference } from "../../lib/theme";
-import { makeStyles, useColors } from "../../theme";
+import { makeStyles, radius, useColors } from "../../theme";
 
 // The app's own policies, published by Fibteq; a self-hosted server's operator sets that server's terms.
 const LEGAL_SITE = "https://myrel.fibteq.io";
 
 const THEME_LABELS = { system: "settings.themeSystem", light: "settings.themeLight", dark: "settings.themeDark" } as const;
 
-/** Account, language, appearance and server, like the web settings' Account page. */
+/**
+ * The person's settings as one grouped list: profile, plan, language and theme (each a row with its
+ * value, a sheet to change it), the agent defaults folded under Advanced, then about (server, version,
+ * legal), signing out and deleting the account. Like the web's Account and Agents pages.
+ */
 export default function SettingsScreen() {
   const { t, locale, setLocale } = useI18n();
   const colors = useColors();
   const styles = useStyles();
   const { preference, setPreference } = useThemePreference();
   const { user, server, info, signOut, deleteAccount } = useSession();
+  const [sheet, setSheet] = useState<"language" | "theme" | null>(null);
+  const [advanced, setAdvanced] = useState(false);
 
   function confirmSignOut() {
     Alert.alert(t("mobile.signOutConfirm", { email: user?.email ?? "" }), undefined, [
@@ -58,66 +64,71 @@ export default function SettingsScreen() {
     <ScrollView contentContainerStyle={styles.page}>
       <Section title={t("settings.profile")}>
         <Text style={styles.value}>{user?.name}</Text>
-        <Text style={styles.hint}>{t("settings.signedInAs", { email: user?.email ?? "" })}</Text>
+        <Text style={styles.hint}>{user?.email}</Text>
       </Section>
 
       {/* Only once this build can sell in the stores: until then the app says nothing about plans. */}
       {info?.billing && purchases.canSell && <PlanSection />}
 
-      <Section title={t("settings.language")} hint={t("settings.languageHint")}>
-        {LOCALES.map((l) => (
-          <Pressable
-            key={l}
-            accessibilityRole="radio"
-            accessibilityState={{ selected: l === locale }}
-            onPress={() => setLocale(l)}
-            style={styles.option}
-          >
-            <Text style={styles.value}>{LOCALE_NAMES[l]}</Text>
-            {l === locale && <Check size={18} color={colors.accent} />}
-          </Pressable>
-        ))}
+      <Section title={t("settings.languageAndTheme")} hint={t("settings.languageAndThemeHint")}>
+        <ValueRow label={t("settings.language")} value={LOCALE_NAMES[locale]} onPress={() => setSheet("language")} />
+        <ValueRow label={t("settings.theme")} value={t(THEME_LABELS[preference])} onPress={() => setSheet("theme")} />
       </Section>
 
-      <Section title={t("settings.theme")} hint={t("settings.themeHint")}>
-        {THEME_PREFERENCES.map((p) => (
-          <Pressable
-            key={p}
-            accessibilityRole="radio"
-            accessibilityState={{ selected: p === preference }}
-            onPress={() => setPreference(p)}
-            style={styles.option}
-          >
-            <Text style={styles.value}>{t(THEME_LABELS[p])}</Text>
-            {p === preference && <Check size={18} color={colors.accent} />}
-          </Pressable>
-        ))}
-      </Section>
+      <Pressable accessibilityRole="button" accessibilityState={{ expanded: advanced }} onPress={() => setAdvanced(!advanced)} hitSlop={8}>
+        <Text style={[styles.value, { color: colors.accent }]}>{t("settings.advanced")}</Text>
+      </Pressable>
+      {advanced && (
+        <>
+          <EvaluatorSection />
+          <ReviewModelSection />
+        </>
+      )}
 
-      <EvaluatorSection />
-      <ReviewModelSection />
-
-      <Section title={t("settings.server")}>
-        <Text style={styles.value}>{info?.name ?? ""}</Text>
-        <Text style={styles.hint}>{t("server.current", { host: server.replace(/^https?:\/\//, "") })}</Text>
-      </Section>
-
-      <Section title={t("settings.legal")}>
+      <Section title={t("settings.about")}>
+        <ValueRow label={t("settings.server")} value={`${info?.name ?? ""} · ${server.replace(/^https?:\/\//, "")}`} />
+        <AppVersion />
         <LegalLink label={t("legal.privacy")} url={`${LEGAL_SITE}/privacy/`} />
         <LegalLink label={t("legal.terms")} url={`${LEGAL_SITE}/terms/`} />
       </Section>
 
-      <AppVersion />
-
-      <Button variant="ghost" onPress={confirmSignOut}>
-        {t("rail.signOut")}
-      </Button>
-
-      <Section title={t("deleteAccount.title")} hint={t("deleteAccount.description")}>
-        <Pressable onPress={confirmDelete} accessibilityRole="button" style={styles.option}>
+      <View style={styles.card}>
+        <Pressable onPress={confirmSignOut} accessibilityRole="button" style={styles.option}>
+          <Text style={styles.value}>{t("rail.signOut")}</Text>
+        </Pressable>
+        <Pressable onPress={confirmDelete} accessibilityRole="button" accessibilityHint={t("deleteAccount.description")} style={styles.option}>
           <Text style={[styles.value, { color: colors.bad }]}>{t("deleteAccount.button")}</Text>
         </Pressable>
-      </Section>
+      </View>
+
+      <Sheet open={sheet === "language"} onClose={() => setSheet(null)} title={t("settings.language")} hint={t("settings.languageHint")}>
+        {LOCALES.map((l) => (
+          <Option
+            key={l}
+            kind="radio"
+            checked={l === locale}
+            title={LOCALE_NAMES[l]}
+            onPress={() => {
+              setLocale(l);
+              setSheet(null);
+            }}
+          />
+        ))}
+      </Sheet>
+      <Sheet open={sheet === "theme"} onClose={() => setSheet(null)} title={t("settings.theme")} hint={t("settings.themeHint")}>
+        {THEME_PREFERENCES.map((p) => (
+          <Option
+            key={p}
+            kind="radio"
+            checked={p === preference}
+            title={t(THEME_LABELS[p])}
+            onPress={() => {
+              setPreference(p);
+              setSheet(null);
+            }}
+          />
+        ))}
+      </Sheet>
     </ScrollView>
   );
 }
@@ -266,18 +277,15 @@ function AppVersion() {
   }
 
   return (
-    <Section title={t("mobile.version")}>
-      <Text style={styles.value}>
-        Myrel {version}
-        {Updates.channel ? ` · ${Updates.channel}` : ""}
-      </Text>
+    <View>
+      <ValueRow label={t("mobile.version")} value={`Myrel ${version}${Updates.channel ? ` · ${Updates.channel}` : ""}`} />
       <Text style={styles.hint}>{running}</Text>
       <Pressable onPress={() => void check()} disabled={checking} accessibilityRole="button" style={styles.option}>
         <Text style={[styles.value, { color: colors.accent }]}>
           {checking ? t("mobile.checkingUpdates") : t("mobile.checkUpdates")}
         </Text>
       </Pressable>
-    </Section>
+    </View>
   );
 }
 
@@ -371,5 +379,6 @@ const useStyles = makeStyles((colors) =>
     option: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingVertical: 8 },
     value: { color: colors.fg, fontSize: 15 },
     hint: { color: colors.subtle, fontSize: 13, lineHeight: 18 },
+    card: { borderRadius: radius.md, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.raised, paddingHorizontal: 14, paddingVertical: 4 },
   }),
 );

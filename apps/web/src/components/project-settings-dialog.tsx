@@ -1,22 +1,41 @@
 import { useT } from "@myrel/i18n/react";
 import { useQuery } from "@tanstack/react-query";
+import { useNavigate, useSearch } from "@tanstack/react-router";
 import { LoaderCircle, X } from "lucide-react";
 import { createContext, type ReactNode, Suspense, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { projectQuery } from "../lib/api";
 import { IconButton } from "../lib/ui";
 import { ProjectSettings, type ProjectSettingsTab, roleKey } from "./project-settings";
+import type { ProjectSearch } from "./project-view";
+
+/** What the dialog opens on: a tab, and the result of a GitHub or connector sign-in that came back to it. */
+type Opening = { tab: ProjectSettingsTab; github?: string; connectorId?: string; connectorResult?: string };
 
 const SettingsDialogContext = createContext<((tab?: ProjectSettingsTab) => void) | null>(null);
 
-/** Lets anything inside a project open its settings in a dialog over the page. */
+/**
+ * Lets anything inside a project open its settings in a dialog over the page. A link with `?settings=`
+ * (older settings pages, GitHub and connector sign-ins) opens it too, once: the param is then dropped.
+ */
 export function ProjectSettingsDialogProvider({ projectId, children }: { projectId: string; children: ReactNode }) {
-  // The tab it opens on, or null while closed.
-  const [open, setOpen] = useState<ProjectSettingsTab | null>(null);
-  const show = useCallback((tab: ProjectSettingsTab = "general") => setOpen(tab), []);
+  const search = useSearch({ strict: false }) as ProjectSearch;
+  const navigate = useNavigate();
+  // What it opens on, or null while closed.
+  const [open, setOpen] = useState<Opening | null>(null);
+  const show = useCallback((tab: ProjectSettingsTab = "general") => setOpen({ tab }), []);
+  useEffect(() => {
+    if (!search.settings) return;
+    setOpen({ tab: search.settings, github: search.github, connectorId: search.connectorId, connectorResult: search.connectorResult });
+    void navigate({
+      to: ".",
+      search: ((prev: Record<string, unknown>) => ({ ...prev, settings: undefined, github: undefined, connectorId: undefined, connectorResult: undefined })) as never,
+      replace: true,
+    });
+  }, [search.settings, search.github, search.connectorId, search.connectorResult, navigate]);
   return (
     <SettingsDialogContext.Provider value={show}>
       {children}
-      {open && <ProjectSettingsDialog projectId={projectId} tab={open} onClose={() => setOpen(null)} />}
+      {open && <ProjectSettingsDialog projectId={projectId} opening={open} onClose={() => setOpen(null)} />}
     </SettingsDialogContext.Provider>
   );
 }
@@ -30,11 +49,11 @@ export function useOpenProjectSettings() {
 
 function ProjectSettingsDialog({
   projectId,
-  tab,
+  opening,
   onClose,
 }: {
   projectId: string;
-  tab: ProjectSettingsTab;
+  opening: Opening;
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -53,7 +72,8 @@ function ProjectSettingsDialog({
       ref={ref}
       {...{ closedby: "any" }}
       aria-labelledby="project-settings-title"
-      onClose={onClose}
+      // StrictMode runs the effect twice in development: the first close() fires its event after showModal() reopened it.
+      onClose={(e) => !e.currentTarget.open && onClose()}
       // A click on the backdrop lands on the dialog itself (for browsers without closedby).
       onClick={(e) => e.target === e.currentTarget && onClose()}
       className="m-auto max-h-[min(860px,calc(100dvh-48px))] h-[min(720px,calc(100dvh-48px))] w-[min(880px,calc(100vw-32px))] flex-col overflow-hidden rounded-2xl border border-line bg-ground p-0 text-fg shadow-2xl backdrop:bg-black/60 max-sm:h-dvh max-sm:max-h-none max-sm:w-screen max-sm:max-w-none max-sm:rounded-none open:flex"
@@ -80,7 +100,13 @@ function ProjectSettingsDialog({
           </div>
         }
       >
-        <ProjectSettings projectId={projectId} layout="dialog" initialTab={tab} />
+        <ProjectSettings
+          projectId={projectId}
+          initialTab={opening.tab}
+          github={opening.github}
+          connectorId={opening.connectorId}
+          connectorResult={opening.connectorResult}
+        />
       </Suspense>
     </dialog>
   );

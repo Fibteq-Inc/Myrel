@@ -20,6 +20,7 @@ import { Route as AppUsageRouteImport } from './routes/_app/usage'
 import { Route as GiftTokenRouteImport } from './routes/gift.$token'
 import { Route as AppProjectsProjectIdRouteImport } from './routes/_app/projects/$projectId'
 import { Route as AppSettingsIndexRouteImport } from './routes/_app/settings/index'
+import { Route as AppSettingsAgentsRouteImport } from './routes/_app/settings/agents'
 import { Route as AppSettingsBillingRouteImport } from './routes/_app/settings/billing'
 import { Route as AppSettingsConnectorsRouteImport } from './routes/_app/settings/connectors'
 import { Route as AppSettingsInvitesRouteImport } from './routes/_app/settings/invites'
@@ -85,6 +86,11 @@ const AppProjectsProjectIdRoute = AppProjectsProjectIdRouteImport.update({
 const AppSettingsIndexRoute = AppSettingsIndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => AppSettingsRoute,
+} as any)
+const AppSettingsAgentsRoute = AppSettingsAgentsRouteImport.update({
+  id: '/agents',
+  path: '/agents',
   getParentRoute: () => AppSettingsRoute,
 } as any)
 const AppSettingsBillingRoute = AppSettingsBillingRouteImport.update({
@@ -164,6 +170,7 @@ export interface FileRoutesByFullPath {
   '/usage': typeof AppUsageRoute
   '/gift/$token': typeof GiftTokenRoute
   '/projects/$projectId': typeof AppProjectsProjectIdRouteWithChildren
+  '/settings/agents': typeof AppSettingsAgentsRoute
   '/settings/billing': typeof AppSettingsBillingRoute
   '/settings/connectors': typeof AppSettingsConnectorsRoute
   '/settings/invites': typeof AppSettingsInvitesRoute
@@ -186,6 +193,7 @@ export interface FileRoutesByTo {
   '/usage': typeof AppUsageRoute
   '/gift/$token': typeof GiftTokenRoute
   '/': typeof AppIndexRoute
+  '/settings/agents': typeof AppSettingsAgentsRoute
   '/settings/billing': typeof AppSettingsBillingRoute
   '/settings/connectors': typeof AppSettingsConnectorsRoute
   '/settings/invites': typeof AppSettingsInvitesRoute
@@ -212,6 +220,7 @@ export interface FileRoutesById {
   '/gift/$token': typeof GiftTokenRoute
   '/_app/': typeof AppIndexRoute
   '/_app/projects/$projectId': typeof AppProjectsProjectIdRouteWithChildren
+  '/_app/settings/agents': typeof AppSettingsAgentsRoute
   '/_app/settings/billing': typeof AppSettingsBillingRoute
   '/_app/settings/connectors': typeof AppSettingsConnectorsRoute
   '/_app/settings/invites': typeof AppSettingsInvitesRoute
@@ -238,6 +247,7 @@ export interface FileRouteTypes {
     | '/usage'
     | '/gift/$token'
     | '/projects/$projectId'
+    | '/settings/agents'
     | '/settings/billing'
     | '/settings/connectors'
     | '/settings/invites'
@@ -260,6 +270,7 @@ export interface FileRouteTypes {
     | '/usage'
     | '/gift/$token'
     | '/'
+    | '/settings/agents'
     | '/settings/billing'
     | '/settings/connectors'
     | '/settings/invites'
@@ -285,6 +296,7 @@ export interface FileRouteTypes {
     | '/gift/$token'
     | '/_app/'
     | '/_app/projects/$projectId'
+    | '/_app/settings/agents'
     | '/_app/settings/billing'
     | '/_app/settings/connectors'
     | '/_app/settings/invites'
@@ -386,6 +398,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppSettingsIndexRouteImport
       parentRoute: typeof AppSettingsRoute
     }
+    '/_app/settings/agents': {
+      id: '/_app/settings/agents'
+      path: '/agents'
+      fullPath: '/settings/agents'
+      preLoaderRoute: typeof AppSettingsAgentsRouteImport
+      parentRoute: typeof AppSettingsRoute
+    }
     '/_app/settings/billing': {
       id: '/_app/settings/billing'
       path: '/billing'
@@ -474,6 +493,7 @@ declare module '@tanstack/react-router' {
 }
 
 interface AppSettingsRouteChildren {
+  AppSettingsAgentsRoute: typeof AppSettingsAgentsRoute
   AppSettingsBillingRoute: typeof AppSettingsBillingRoute
   AppSettingsConnectorsRoute: typeof AppSettingsConnectorsRoute
   AppSettingsInvitesRoute: typeof AppSettingsInvitesRoute
@@ -485,6 +505,7 @@ interface AppSettingsRouteChildren {
 }
 
 const AppSettingsRouteChildren: AppSettingsRouteChildren = {
+  AppSettingsAgentsRoute: AppSettingsAgentsRoute,
   AppSettingsBillingRoute: AppSettingsBillingRoute,
   AppSettingsConnectorsRoute: AppSettingsConnectorsRoute,
   AppSettingsInvitesRoute: AppSettingsInvitesRoute,

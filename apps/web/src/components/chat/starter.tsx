@@ -141,7 +141,7 @@ function StepRow({ step }: { step: StarterStep }) {
       {t("starter.connect")}
     </Link>
   ) : step.id === "github" ? (
-    <GhostButton type="button" onClick={() => openSettings("github")} className="h-7 flex-none text-xs">
+    <GhostButton type="button" onClick={() => openSettings("tools")} className="h-7 flex-none text-xs">
       {t("starter.connect")}
     </GhostButton>
   ) : null;
