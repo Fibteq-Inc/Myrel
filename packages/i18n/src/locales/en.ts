@@ -1750,6 +1750,7 @@ export const en = {
   "routines.event.comment_mention": "A comment mentions",
   "routines.event.issue": "Issue",
   "routines.event.security_alert": "New security alert",
+  "routines.severity": "Severity",
   "routines.severityAll": "Any severity",
   "routines.severityFrom": "{severity} and above",
   "routines.severity.low": "Low",

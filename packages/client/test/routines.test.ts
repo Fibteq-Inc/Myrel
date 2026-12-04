@@ -12,6 +12,7 @@ import {
   routineScheduleFields,
   type RoutineTranslate,
   splitRoutines,
+  toggleAlertSource,
   toggleIssueAction,
   toLocalDateTime,
 } from "../src/routines";
@@ -32,7 +33,18 @@ const routine = (patch: Partial<Routine> = {}): Routine => ({
   ...patch,
 });
 
-const event: RoutineEventFields = { repo: "acme/app", event: "ci_failed", branch: "", phrase: "", issueActions: ["opened"], label: "", assignee: "", onlyIf: "" };
+const event: RoutineEventFields = {
+  repo: "acme/app",
+  event: "ci_failed",
+  branch: "",
+  phrase: "",
+  issueActions: ["opened"],
+  label: "",
+  assignee: "",
+  minSeverity: "",
+  alertSources: ["dependabot", "code_scanning"],
+  onlyIf: "",
+};
 
 /** A `t` that shows the key and its params, to check which message is picked. */
 const t: RoutineTranslate = (key, params) => (params ? `${key} ${JSON.stringify(params)}` : key);
@@ -145,12 +157,38 @@ describe("buildRoutineEventSchedule", () => {
     });
     expect(buildRoutineEventSchedule({ ...event, event: "comment_mention", phrase: " /myrel " })).toMatchObject({ phrase: "/myrel" });
   });
+
+  it("needs a security alert source, and leaves out filters set to all", () => {
+    const security = { ...event, event: "security_alert" as const };
+    expect(buildRoutineEventSchedule({ ...security, alertSources: [] })).toBeNull();
+    expect(buildRoutineEventSchedule({ ...security, branch: "main", label: "bug" })).toEqual({ kind: "event", source: "github", repo: "acme/app", event: "security_alert" });
+    expect(buildRoutineEventSchedule({ ...security, minSeverity: "high", alertSources: ["code_scanning"] })).toEqual({
+      kind: "event",
+      source: "github",
+      repo: "acme/app",
+      event: "security_alert",
+      minSeverity: "high",
+      alertSources: ["code_scanning"],
+    });
+    // The severity and sources belong to security alerts only.
+    expect(buildRoutineEventSchedule({ ...event, minSeverity: "high", alertSources: ["dependabot"] })).toEqual({ kind: "event", source: "github", repo: "acme/app", event: "ci_failed" });
+  });
+
+  it("round-trips a security alert schedule through the form fields", () => {
+    const schedule = { kind: "event" as const, source: "github" as const, repo: "acme/app", event: "security_alert" as const, minSeverity: "critical" as const, alertSources: ["dependabot" as const] };
+    const f = routineScheduleFields(schedule);
+    expect(f.event).toMatchObject({ event: "security_alert", minSeverity: "critical", alertSources: ["dependabot"] });
+    expect(buildRoutineEventSchedule(f.event)).toEqual(schedule);
+    expect(routineScheduleFields(undefined).event).toMatchObject({ minSeverity: "", alertSources: ["dependabot", "code_scanning"] });
+  });
 });
 
-describe("toggleIssueAction", () => {
+describe("toggleIssueAction and toggleAlertSource", () => {
   it("keeps the usual order when turning one on", () => {
     expect(toggleIssueAction(["labeled"], "opened", true)).toEqual(["opened", "labeled"]);
     expect(toggleIssueAction(["opened", "labeled"], "opened", false)).toEqual(["labeled"]);
+    expect(toggleAlertSource(["code_scanning"], "dependabot", true)).toEqual(["dependabot", "code_scanning"]);
+    expect(toggleAlertSource(["dependabot", "code_scanning"], "dependabot", false)).toEqual(["code_scanning"]);
   });
 });
 
@@ -216,5 +254,14 @@ describe("describeRoutineSchedule", () => {
     expect(describeRoutineSchedule({ kind: "event", source: "github", repo: "acme/app", event: "comment_mention", phrase: "/myrel" }, t, format)).toBe(
       "routines.event.comment_mention · “/myrel” · acme/app",
     );
+  });
+
+  it("names a security alert's one source and its lowest severity", () => {
+    expect(describeRoutineSchedule({ kind: "event", source: "github", repo: "acme/app", event: "security_alert" }, t, format)).toBe(
+      "routines.event.security_alert · acme/app",
+    );
+    expect(
+      describeRoutineSchedule({ kind: "event", source: "github", repo: "acme/app", event: "security_alert", alertSources: ["dependabot"], minSeverity: "high" }, t, format),
+    ).toBe('routines.event.security_alert · routines.alertSource.dependabot · routines.severityFrom {"severity":"routines.severity.high"} · acme/app');
   });
 });

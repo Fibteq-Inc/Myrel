@@ -1742,6 +1742,7 @@ export const tr: Catalog = {
   "routines.event.comment_mention": "Yorumda anma",
   "routines.event.issue": "Issue",
   "routines.event.security_alert": "Yeni güvenlik uyarısı",
+  "routines.severity": "Önem",
   "routines.severityAll": "Her önem",
   "routines.severityFrom": "{severity} ve üstü",
   "routines.severity.low": "Düşük",

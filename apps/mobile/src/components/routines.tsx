@@ -4,15 +4,18 @@ import {
   compareIso,
   describeRoutineSchedule,
   previewNextRun,
+  ROUTINE_ALERT_SOURCES,
   ROUTINE_EVENT_KINDS,
   ROUTINE_ISSUE_ACTIONS,
   ROUTINE_REPEATS,
+  ROUTINE_SEVERITIES,
   ROUTINE_WEEKDAYS,
   type RoutineDraft,
   type RoutineEventFields,
   type RoutineRepeat,
   routinePatch,
   routineScheduleFields,
+  toggleAlertSource,
   toggleIssueAction,
   toLocalDateTime,
 } from "@myrel/client";
@@ -124,7 +127,7 @@ export const RoutineRow = memo(function RoutineRow({
   );
 });
 
-type SheetKind = "repeat" | "event" | "day" | "repo" | "where";
+type SheetKind = "repeat" | "event" | "day" | "repo" | "severity" | "where";
 
 /** Tomorrow at 09:00 on this device's clock, as the one-off field shows it: a start to edit. */
 function tomorrowMorning(): string {
@@ -204,7 +207,7 @@ export function RoutineForm({
 
   const hint =
     repeat === "github"
-      ? t("routines.eventHint", { count: ROUTINE_EVENTS_PER_HOUR })
+      ? `${t("routines.eventHint", { count: ROUTINE_EVENTS_PER_HOUR })}${ev.event === "security_alert" ? ` ${t("routines.securityHint")}` : ""}`
       : routine && !scheduleTouched
         ? routine.paused
           ? t("routines.paused")
@@ -374,6 +377,33 @@ export function RoutineForm({
                   </Field>
                 </>
               )}
+              {ev.event === "security_alert" && (
+                <>
+                  <ValueRow
+                    label={t("routines.severity")}
+                    value={ev.minSeverity ? t("routines.severityFrom", { severity: t(`routines.severity.${ev.minSeverity}`) }) : t("routines.severityAll")}
+                    onPress={() => setSheet("severity")}
+                  />
+                  <Field label={t("routines.alertSources")}>
+                    <View style={styles.chips}>
+                      {ROUTINE_ALERT_SOURCES.map((a) => {
+                        const on = ev.alertSources.includes(a);
+                        return (
+                          <Pressable
+                            key={a}
+                            accessibilityRole="checkbox"
+                            accessibilityState={{ checked: on }}
+                            onPress={() => setEvent({ alertSources: toggleAlertSource(ev.alertSources, a, !on) })}
+                            style={[styles.chip, on && styles.chipOn]}
+                          >
+                            <Text style={[styles.chipText, on && { color: colors.fg }]}>{t(`routines.alertSource.${a}`)}</Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </Field>
+                </>
+              )}
               <Field label={t("routines.onlyIf")}>
                 <Input
                   accessibilityLabel={t("routines.onlyIf")}
@@ -427,6 +457,20 @@ export function RoutineForm({
             title={format.weekday(d)}
             onPress={() => {
               touch(setWeekday)(d);
+              setSheet(null);
+            }}
+          />
+        ))}
+      </Sheet>
+      <Sheet open={sheet === "severity"} onClose={() => setSheet(null)} title={t("routines.severity")}>
+        {(["", ...ROUTINE_SEVERITIES.slice(1)] as const).map((s) => (
+          <Option
+            key={s || "all"}
+            kind="radio"
+            checked={ev.minSeverity === s}
+            title={s ? t("routines.severityFrom", { severity: t(`routines.severity.${s}`) }) : t("routines.severityAll")}
+            onPress={() => {
+              setEvent({ minSeverity: s });
               setSheet(null);
             }}
           />
