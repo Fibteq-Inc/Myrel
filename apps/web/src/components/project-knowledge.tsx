@@ -2,10 +2,11 @@ import type { MessageKey } from "@myrel/i18n";
 import { useI18n, useT } from "@myrel/i18n/react";
 import { MEMORY_INDEX, type MemoryEntry, MemoryUpkeepMode } from "@myrel/protocol";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Brain, Check, Plus, ScrollText, Trash2, TriangleAlert, Upload } from "lucide-react";
+import { Brain, Check, ExternalLink, Plus, ScrollText, Trash2, TriangleAlert, Upload } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { api, filesQuery, instructionsQuery, memoryQuery, memoryUpkeepQuery, projectQuery } from "../lib/api";
+import { api, filesQuery, instructionsQuery, memoryQuery, memoryUpkeepQuery, projectQuery, repoInstructionsQuery } from "../lib/api";
 import { Button, errorMessage, GhostButton, Input } from "../lib/ui";
+import { OutsideMarkdown } from "./chat/markdown";
 import { displayName, FileIcon, FilePreview, formatSize } from "./files";
 import { useConfirm } from "./ui/confirm";
 import { Select } from "./ui/controls";
@@ -474,7 +475,7 @@ function InstructionsTab({ projectId }: { projectId: string }) {
         e.preventDefault();
         save.mutate();
       }}
-      className="flex min-h-0 flex-1 flex-col gap-3 p-4"
+      className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4"
     >
       <p className="text-[13px] text-subtle">
         {t("knowledge.instructionsIntro")}
@@ -496,6 +497,48 @@ function InstructionsTab({ projectId }: { projectId: string }) {
           {t("knowledge.saveInstructions")}
         </Button>
       </div>
+      <RepoInstructions projectId={projectId} />
     </form>
+  );
+}
+
+/**
+ * The connected repositories' own AGENTS.md and CLAUDE.md, read-only: CLIs read them from the checkout
+ * by themselves, so people see here what agents follow besides the project's instructions. They are
+ * changed in the repository, not here.
+ */
+function RepoInstructions({ projectId }: { projectId: string }) {
+  const t = useT();
+  const { data: files } = useQuery(repoInstructionsQuery(projectId));
+  if (!files?.length) return null;
+  return (
+    <section className="mt-3 space-y-2" aria-labelledby="repo-instructions">
+      <h3 id="repo-instructions" className="text-[13px] font-medium text-fg">
+        {t("knowledge.repoInstructions")}
+      </h3>
+      <p className="text-[13px] text-subtle">{t("knowledge.repoInstructionsIntro")}</p>
+      {files.map((file) => (
+        <details key={`${file.repo}/${file.path}`} className="group rounded-xl border border-edge bg-raised">
+          <summary className="flex cursor-pointer items-center gap-2 rounded-xl px-3.5 py-2.5 text-[13px] hover:bg-hover">
+            <span className="font-mono text-fg">{file.path}</span>
+            <span className="min-w-0 truncate text-subtle">{file.repo}</span>
+            <a
+              href={file.url}
+              target="_blank"
+              rel="noreferrer"
+              onClick={(e) => e.stopPropagation()}
+              className="ml-auto flex shrink-0 items-center gap-1 text-muted hover:text-fg"
+            >
+              {t("knowledge.openOnGithub")}
+              <ExternalLink size={13} aria-hidden="true" />
+            </a>
+          </summary>
+          <div className="border-t border-edge px-3.5 py-3">
+            <OutsideMarkdown body={file.text} />
+            {file.truncated && <p className="mt-2 text-xs text-subtle">{t("knowledge.repoInstructionsCut")}</p>}
+          </div>
+        </details>
+      ))}
+    </section>
   );
 }

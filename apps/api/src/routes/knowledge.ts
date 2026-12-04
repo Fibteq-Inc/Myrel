@@ -15,6 +15,7 @@ import { type Author, contentTypeFor, fileKey, signFileLink, uploadPath, verifyF
 import { createMiddleware } from "hono/factory";
 import type { AppEnv } from "../middleware";
 import { canStoreFile } from "../extensions";
+import { repoInstructionFiles } from "../github/files";
 import { UNVERIFIED_MESSAGE } from "../verification";
 import { findMembership } from "./projects";
 
@@ -47,6 +48,9 @@ export const knowledgeRoutes = new Hono<AppEnv>()
     if (!input.success) return c.json({ error: "invalid_input", issues: input.error.issues }, 400);
     return c.json({ instructions: await (await agent(c)).setInstructions(input.data.text, by(c)) });
   })
+
+  // The connected repositories' own AGENTS.md / CLAUDE.md, read-only.
+  .get("/:id/repo-instructions", member, async (c) => c.json({ files: await repoInstructionFiles(c.env, c.req.param("id")!) }))
 
   // ---- Memory ----
   .get("/:id/memory-upkeep", member, async (c) => c.json({ upkeep: await (await agent(c)).memoryUpkeep() }))
