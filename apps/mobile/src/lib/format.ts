@@ -94,3 +94,14 @@ export function memoryLow(stats: RunnerStats): boolean {
 export function modelName(model: string) {
   return model.replace(/^accounts\/[^/]+\/models\//, "");
 }
+
+/** A local date and time, e.g. "Mon, Oct 20, 09:00": for when a routine runs. */
+export function formatDateTime(iso: string, locale: Locale) {
+  return dateFormat(locale, { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(iso));
+}
+
+/** A weekday's name, 0 = Sunday. */
+export function formatWeekday(day: number, locale: Locale) {
+  // 2026-10-18 was a Sunday.
+  return dateFormat(locale, { weekday: "long", timeZone: "UTC" }).format(new Date(Date.UTC(2026, 9, 18 + (day % 7))));
+}

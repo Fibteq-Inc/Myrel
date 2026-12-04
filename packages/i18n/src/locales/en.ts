@@ -1767,6 +1767,10 @@ export const en = {
   "routines.eventHint": "Only people with a hand in the repository set it off, never bots or Myrel's own pull requests. At most {count} runs an hour; past that it pauses.",
   "routines.eventIncomplete": "Pick a repository and fill in the event's fields.",
   "routines.eventRuns": { one: "Runs on GitHub events · ran once", other: "Runs on GitHub events · ran {count} times" },
+  "routines.newTitle": "New routine",
+  "routines.nextRunAt": "Next run {date}",
+  "routines.lastRanAt": "last ran {date}",
+  "routines.dateTimeHint": "Year-month-day and 24-hour time, e.g. 2026-12-31 09:00",
 
   // Connectors (MCP servers)
   "connectorInput.title": "{connector} asks",

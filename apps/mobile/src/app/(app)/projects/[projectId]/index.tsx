@@ -1,8 +1,8 @@
-import { conversationState, draftKey, projectChat, threadByCard, threadChildren, threadReplyCount } from "@myrel/client";
+import { conversationState, draftKey, projectChat, splitRoutines, threadByCard, threadChildren, threadReplyCount } from "@myrel/client";
 import { useT } from "@myrel/i18n/react";
 import { useQuery } from "@tanstack/react-query";
 import { type Href, Stack, useRouter } from "expo-router";
-import { Settings } from "lucide-react-native";
+import { AlarmClock, Settings } from "lucide-react-native";
 import type { CliId, DecisionPick, ProjectIssue } from "@myrel/protocol";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
@@ -35,7 +35,9 @@ export default function ProjectScreen() {
   const colors = useColors();
   const router = useRouter();
   const { api, server } = useSession();
-  const { projectId, status } = useProject();
+  const { projectId, status, state } = useProject();
+  // Finished one-off routines sit in the routines page's archive, so the badge counts the ones still armed or paused.
+  const routineCount = useMemo(() => splitRoutines(Object.values(state.routines)).active.length, [state.routines]);
   const project = useQuery({ queryKey: ["projects", server, projectId], queryFn: () => api.getProject(projectId) });
   const [tab, setTab] = useState<Tab>("chat");
   /** An issue's "Work on it": a request naming it waits in the conversation's composer, after anything typed there. */
@@ -72,14 +74,29 @@ export default function ProjectScreen() {
             </View>
           ),
           headerRight: () => (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("mobile.projectSettings")}
-              hitSlop={10}
-              onPress={() => router.push(`/projects/${projectId}/settings` as Href)}
-            >
-              <Settings size={20} color={colors.subtle} />
-            </Pressable>
+            <View style={styles.headerActions}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={routineCount ? `${t("routines.title")} (${routineCount})` : t("routines.title")}
+                hitSlop={10}
+                onPress={() => router.push(`/projects/${projectId}/routines` as Href)}
+              >
+                <AlarmClock size={20} color={colors.subtle} />
+                {routineCount > 0 && (
+                  <View style={styles.badge}>
+                    <Text style={styles.badgeText}>{routineCount}</Text>
+                  </View>
+                )}
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("mobile.projectSettings")}
+                hitSlop={10}
+                onPress={() => router.push(`/projects/${projectId}/settings` as Href)}
+              >
+                <Settings size={20} color={colors.subtle} />
+              </Pressable>
+            </View>
           ),
         }}
       />
@@ -202,6 +219,20 @@ const useStyles = makeStyles((colors) =>
     titleRow: { flexDirection: "row", alignItems: "center", gap: 8 },
     titleText: { color: colors.fg, fontSize: 17, fontWeight: "600", maxWidth: 240 },
     status: { color: colors.subtle, fontSize: 12 },
+    headerActions: { flexDirection: "row", alignItems: "center", gap: 18 },
+    badge: {
+      position: "absolute",
+      top: -6,
+      right: -9,
+      minWidth: 16,
+      height: 16,
+      borderRadius: 8,
+      paddingHorizontal: 4,
+      backgroundColor: colors.bubble,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    badgeText: { color: colors.muted, fontSize: 10, fontWeight: "600", fontVariant: ["tabular-nums"] },
     emptyTitle: { color: colors.fg, fontSize: 18, fontWeight: "600", textAlign: "center" },
     emptyHint: { color: colors.subtle, fontSize: 14, lineHeight: 20, textAlign: "center" },
   }),

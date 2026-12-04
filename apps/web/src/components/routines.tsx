@@ -1,7 +1,23 @@
-import type { Translate } from "@myrel/i18n";
+import {
+  buildRoutineEventSchedule,
+  buildRoutineSchedule,
+  describeRoutineSchedule,
+  previewNextRun,
+  ROUTINE_EVENT_KINDS,
+  ROUTINE_ISSUE_ACTIONS,
+  ROUTINE_REPEATS,
+  ROUTINE_WEEKDAYS,
+  type RoutineDraft,
+  type RoutineEventFields,
+  type RoutineRepeat,
+  routinePatch,
+  routineScheduleFields,
+  splitRoutines,
+  toggleIssueAction,
+} from "@myrel/client";
 import { useT } from "@myrel/i18n/react";
-import type { EventSchedule, GithubEventKind, IssueAction, Routine, RoutineScheduleInput, Thread, UpdateRoutineInputRaw } from "@myrel/protocol";
-import { nextCronRun, ROUTINE_EVENTS_PER_HOUR, routineFinished } from "@myrel/protocol";
+import type { GithubEventKind, Routine, Thread, UpdateRoutineInputRaw } from "@myrel/protocol";
+import { ROUTINE_EVENTS_PER_HOUR } from "@myrel/protocol";
 import { useQuery } from "@tanstack/react-query";
 import { AlarmClock, ChevronDown, Pause, Pencil, Play, Plus, Trash2, X, Zap } from "lucide-react";
 import { type FormEvent, useMemo, useState } from "react";
@@ -12,8 +28,6 @@ import { Button, cn, errorMessage, GhostButton, IconButton, Input } from "../lib
 import { useConfirm } from "./ui/confirm";
 import { ThreadPicker } from "./thread-picker";
 import { Checkbox, Select } from "./ui/controls";
-
-const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 
 /** Header button with the project's routine count, opening the routines panel. */
 export function RoutinesButton({ onClick, count, className }: { onClick: () => void; count: number; className: string }) {
@@ -53,8 +67,7 @@ export function RoutinesPanel({
 }) {
   const t = useT();
   const format = useFormat();
-  const active = routines.filter((r) => !routineFinished(r));
-  const archived = routines.filter(routineFinished);
+  const { active, archived } = splitRoutines(routines);
   const [creating, setCreating] = useState(active.length === 0);
   // The routine whose card is open as an edit form, in place of its card.
   const [editing, setEditing] = useState<string | null>(null);
@@ -98,7 +111,7 @@ export function RoutinesPanel({
           <div className="min-w-0 flex-1">
             <p className={`truncate text-[13px] font-medium ${r.paused || finished ? "text-muted" : "text-fg"}`}>{r.name}</p>
             <p className="mt-0.5 text-xs text-subtle">
-              {describeSchedule(r, t, format)} ·{" "}
+              {describeRoutineSchedule(r.schedule, t, format)} ·{" "}
               {r.target.kind === "thread"
                 ? t("routines.inThread", { title: titles[r.target.threadId] ?? t("routines.aThread") })
                 : t("routines.inChat")}
@@ -236,29 +249,15 @@ export function RoutinesPanel({
   );
 }
 
-type Repeat = "daily" | "weekdays" | "weekly" | "hourly" | "custom" | "once" | "github";
-
-const EVENT_KINDS: GithubEventKind[] = ["ci_failed", "pull_opened", "comment_mention", "issue"];
-const ISSUE_ACTIONS: IssueAction[] = ["opened", "assigned", "labeled"];
-
-/** The event fields of the form; empty strings for what is not set. */
-type EventFields = {
-  repo: string;
-  event: GithubEventKind;
-  branch: string;
-  phrase: string;
-  issueActions: IssueAction[];
-  label: string;
-  assignee: string;
-  onlyIf: string;
-};
-
-type RoutineDraft = {
-  name: string;
-  prompt: string;
-  target: Routine["target"];
-  schedule: RoutineScheduleInput;
-};
+const REPEAT_LABELS = {
+  weekdays: "routines.repeatWeekdays",
+  daily: "routines.repeatDaily",
+  weekly: "routines.repeatWeekly",
+  hourly: "routines.repeatHourly",
+  once: "routines.repeatOnce",
+  custom: "routines.repeatCustom",
+  github: "routines.repeatGithub",
+} as const satisfies Record<RoutineRepeat, string>;
 
 /**
  * Creates a routine, or edits one when `routine` is given: its fields start from the routine's values
@@ -282,18 +281,18 @@ function RoutineForm({
 }) {
   const t = useT();
   const format = useFormat();
-  const [initial] = useState(() => scheduleFields(routine?.schedule));
+  const [initial] = useState(() => routineScheduleFields(routine?.schedule));
   const [name, setName] = useState(routine?.name ?? "");
   const [prompt, setPrompt] = useState(routine?.prompt ?? "");
-  const [repeat, setRepeat] = useState<Repeat>(initial.repeat);
+  const [repeat, setRepeat] = useState<RoutineRepeat>(initial.repeat);
   const [time, setTime] = useState(initial.time);
   const [weekday, setWeekday] = useState(initial.weekday);
   const [cron, setCron] = useState(initial.cron);
   const [at, setAt] = useState(initial.at);
   const [target, setTarget] = useState(routine?.target.kind === "thread" ? routine.target.threadId : "");
-  const [ev, setEv] = useState<EventFields>(initial.event);
+  const [ev, setEv] = useState<RoutineEventFields>(initial.event);
   const repos = useQuery({ ...projectReposQuery(projectId), enabled: repeat === "github" }).data;
-  const setEvent = (patch: Partial<EventFields>) => {
+  const setEvent = (patch: Partial<RoutineEventFields>) => {
     setEv((f) => ({ ...f, ...patch }));
     setScheduleTouched(true);
   };
@@ -310,10 +309,10 @@ function RoutineForm({
   const repo = ev.repo || (repos?.length === 1 ? repos[0]!.fullName : "");
   const schedule = scheduleTouched
     ? repeat === "github"
-      ? buildEventSchedule({ ...ev, repo })
-      : buildSchedule({ repeat, time, weekday, cron, at, timezone: initial.timezone })
+      ? buildRoutineEventSchedule({ ...ev, repo })
+      : buildRoutineSchedule({ repeat, time, weekday, cron, at, timezone: initial.timezone })
     : null;
-  const preview = scheduleTouched && schedule?.kind !== "event" ? previewNext(schedule) : routine?.nextRunAt ?? null;
+  const preview = scheduleTouched && schedule?.kind !== "event" ? previewNextRun(schedule) : routine?.nextRunAt ?? null;
   const ready = !scheduleTouched || (repeat === "github" ? !!schedule : !!preview);
 
   async function submit(e: FormEvent) {
@@ -328,14 +327,7 @@ function RoutineForm({
     setBusy(true);
     setError(null);
     try {
-      const patch: UpdateRoutineInputRaw = {};
-      if (routine) {
-        if (draft.name !== routine.name) patch.name = draft.name;
-        if (draft.prompt !== routine.prompt) patch.prompt = draft.prompt;
-        if (JSON.stringify(draft.target) !== JSON.stringify(routine.target)) patch.target = draft.target;
-        if (schedule && JSON.stringify(schedule) !== JSON.stringify(routine.schedule)) patch.schedule = schedule;
-      }
-      await onSave(draft, patch);
+      await onSave(draft, routine ? routinePatch(routine, draft, schedule) : {});
     } catch (err) {
       setError(errorMessage(err, t));
     } finally {
@@ -367,15 +359,13 @@ function RoutineForm({
           aria-label={t("routines.repeat")}
           className="w-auto"
           value={repeat}
-          onChange={(e) => touch(setRepeat)(e.target.value as Repeat)}
+          onChange={(e) => touch(setRepeat)(e.target.value as RoutineRepeat)}
         >
-          <option value="weekdays">{t("routines.repeatWeekdays")}</option>
-          <option value="daily">{t("routines.repeatDaily")}</option>
-          <option value="weekly">{t("routines.repeatWeekly")}</option>
-          <option value="hourly">{t("routines.repeatHourly")}</option>
-          <option value="once">{t("routines.repeatOnce")}</option>
-          <option value="custom">{t("routines.repeatCustom")}</option>
-          <option value="github">{t("routines.repeatGithub")}</option>
+          {ROUTINE_REPEATS.map((r) => (
+            <option key={r} value={r}>
+              {t(REPEAT_LABELS[r])}
+            </option>
+          ))}
         </Select>
         {repeat === "github" && (
           <Select
@@ -384,7 +374,7 @@ function RoutineForm({
             value={ev.event}
             onChange={(e) => setEvent({ event: e.target.value as GithubEventKind })}
           >
-            {EVENT_KINDS.map((k) => (
+            {ROUTINE_EVENT_KINDS.map((k) => (
               <option key={k} value={k}>
                 {t(`routines.event.${k}`)}
               </option>
@@ -398,7 +388,7 @@ function RoutineForm({
             value={weekday}
             onChange={(e) => touch(setWeekday)(Number(e.target.value))}
           >
-            {[1, 2, 3, 4, 5, 6, 0].map((d) => (
+            {ROUTINE_WEEKDAYS.map((d) => (
               <option key={d} value={d}>
                 {format.weekday(d)}
               </option>
@@ -470,10 +460,10 @@ function EventFieldsEditor({
   repos,
   onChange,
 }: {
-  fields: EventFields;
+  fields: RoutineEventFields;
   /** The project's repositories; undefined while they load. */
   repos: string[] | undefined;
-  onChange: (patch: Partial<EventFields>) => void;
+  onChange: (patch: Partial<RoutineEventFields>) => void;
 }) {
   const t = useT();
   const options = repos && fields.repo && !repos.includes(fields.repo) ? [fields.repo, ...repos] : (repos ?? (fields.repo ? [fields.repo] : []));
@@ -514,15 +504,11 @@ function EventFieldsEditor({
         <>
           <fieldset className="flex flex-wrap gap-x-4 gap-y-1">
             <legend className="sr-only">{t("routines.issueActions")}</legend>
-            {ISSUE_ACTIONS.map((a) => (
+            {ROUTINE_ISSUE_ACTIONS.map((a) => (
               <label key={a} className="flex items-center gap-1.5 text-xs text-muted">
                 <Checkbox
                   checked={fields.issueActions.includes(a)}
-                  onChange={(e) =>
-                    onChange({
-                      issueActions: e.target.checked ? ISSUE_ACTIONS.filter((x) => x === a || fields.issueActions.includes(x)) : fields.issueActions.filter((x) => x !== a),
-                    })
-                  }
+                  onChange={(e) => onChange({ issueActions: toggleIssueAction(fields.issueActions, a, e.target.checked) })}
                 />
                 {t(`routines.issue.${a}`)}
               </label>
@@ -555,143 +541,4 @@ function EventFieldsEditor({
       />
     </div>
   );
-}
-
-function buildEventSchedule(f: EventFields): EventSchedule | null {
-  const phrase = f.phrase.trim();
-  if (!f.repo || (f.event === "comment_mention" && !phrase) || (f.event === "issue" && !f.issueActions.length)) return null;
-  const branch = f.branch.trim();
-  const label = f.label.trim();
-  const assignee = f.assignee.trim().replace(/^@/, "");
-  const onlyIf = f.onlyIf.trim();
-  return {
-    kind: "event",
-    source: "github",
-    repo: f.repo,
-    event: f.event,
-    ...((f.event === "ci_failed" || f.event === "pull_opened") && branch && { branch }),
-    ...(f.event === "comment_mention" && { phrase }),
-    ...(f.event === "issue" && { issueActions: f.issueActions }),
-    ...(f.event === "issue" && label && { label }),
-    ...(f.event === "issue" && assignee && { assignee }),
-    ...(onlyIf && { onlyIf }),
-  };
-}
-
-/** The form fields a schedule maps to; presets when the cron is one of them, else the raw cron. */
-function scheduleFields(s: Routine["schedule"] | undefined): {
-  repeat: Repeat;
-  time: string;
-  weekday: number;
-  cron: string;
-  at: string;
-  timezone: string;
-  event: EventFields;
-} {
-  const event: EventFields = { repo: "", event: "ci_failed", branch: "", phrase: "", issueActions: ["opened"], label: "", assignee: "", onlyIf: "" };
-  const fields = { repeat: "weekdays" as Repeat, time: "09:00", weekday: 1, cron: "0 9 * * 1-5", at: "", timezone: localZone, event };
-  if (!s) return fields;
-  if (s.kind === "event") {
-    return {
-      ...fields,
-      repeat: "github",
-      event: {
-        repo: s.repo,
-        event: s.event,
-        branch: s.branch ?? "",
-        phrase: s.phrase ?? "",
-        issueActions: s.issueActions ?? ["opened"],
-        label: s.label ?? "",
-        assignee: s.assignee ?? "",
-        onlyIf: s.onlyIf ?? "",
-      },
-    };
-  }
-  if (s.kind === "once") return { ...fields, repeat: "once", at: toLocalInput(s.at) };
-  fields.timezone = s.timezone;
-  fields.cron = s.cron;
-  const [min, hour, dom, mon, dow] = s.cron.split(/\s+/);
-  if (s.cron === "0 * * * *") return { ...fields, repeat: "hourly" };
-  const simple = /^\d+$/.test(min!) && /^\d+$/.test(hour!) && dom === "*" && mon === "*";
-  if (!simple) return { ...fields, repeat: "custom" };
-  const time = `${hour!.padStart(2, "0")}:${min!.padStart(2, "0")}`;
-  if (dow === "*") return { ...fields, repeat: "daily", time };
-  if (dow === "1-5") return { ...fields, repeat: "weekdays", time };
-  if (/^[0-7]$/.test(dow!)) return { ...fields, repeat: "weekly", time, weekday: Number(dow) % 7 };
-  return { ...fields, repeat: "custom" };
-}
-
-/** An ISO time as a datetime-local value (this device's wall clock, to the minute). */
-function toLocalInput(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-function buildSchedule(f: {
-  repeat: Repeat;
-  time: string;
-  weekday: number;
-  cron: string;
-  at: string;
-  timezone: string;
-}): RoutineScheduleInput | null {
-  if (f.repeat === "github") return null;
-  const [h, m] = f.time.split(":").map(Number);
-  const hm = Number.isInteger(h) && Number.isInteger(m) ? `${m} ${h}` : null;
-  const cron = (expr: string | null) => (expr ? { kind: "cron" as const, cron: expr, timezone: f.timezone } : null);
-  switch (f.repeat) {
-    case "daily":
-      return cron(hm && `${hm} * * *`);
-    case "weekdays":
-      return cron(hm && `${hm} * * 1-5`);
-    case "weekly":
-      return cron(hm && `${hm} * * ${f.weekday}`);
-    case "hourly":
-      return cron("0 * * * *");
-    case "custom":
-      return cron(f.cron.trim() || null);
-    case "once": {
-      const d = new Date(f.at);
-      return Number.isNaN(d.getTime()) ? null : { kind: "once", at: d.toISOString() };
-    }
-  }
-}
-
-function previewNext(s: RoutineScheduleInput | null): string | null {
-  if (!s || s.kind === "event") return null;
-  if (s.kind === "once") return Date.parse(s.at) > Date.now() ? s.at : null;
-  try {
-    return nextCronRun(s.cron, s.timezone ?? "UTC", new Date())?.toISOString() ?? null;
-  } catch {
-    return null;
-  }
-}
-
-function describeSchedule(r: Routine, t: Translate, format: ReturnType<typeof useFormat>): string {
-  const s = r.schedule;
-  if (s.kind === "once") return t("routines.once", { date: format.dateTime(s.at) });
-  if (s.kind === "event") return describeEventSchedule(s, t);
-  const [min, hour, dom, mon, dow] = s.cron.split(/\s+/);
-  const simple = /^\d+$/.test(min!) && /^\d+$/.test(hour!) && dom === "*" && mon === "*";
-  const at = simple ? `${hour!.padStart(2, "0")}:${min!.padStart(2, "0")}` : null;
-  const zone = s.timezone === localZone ? "" : ` (${s.timezone})`;
-  if (at && dow === "*") return t("routines.everyDay", { time: at }) + zone;
-  if (at && dow === "1-5") return t("routines.weekdays", { time: at }) + zone;
-  if (at && /^[0-7]$/.test(dow!)) return t("routines.everyWeekday", { day: format.weekday(Number(dow)), time: at }) + zone;
-  if (s.cron === "0 * * * *") return t("routines.everyHour");
-  return t("routines.cronSchedule", { cron: s.cron }) + zone;
-}
-
-/** An event routine's schedule in a line: the event, its filters and the repository. */
-function describeEventSchedule(s: EventSchedule, t: Translate): string {
-  const parts = [t(`routines.event.${s.event}`)];
-  if (s.branch) parts.push(s.branch);
-  if (s.phrase) parts.push(`“${s.phrase}”`);
-  if (s.event === "issue") parts.push((s.issueActions ?? ["opened"]).map((a) => t(`routines.issue.${a}`)).join("/"));
-  if (s.label) parts.push(`#${s.label}`);
-  if (s.assignee) parts.push(`@${s.assignee}`);
-  const line = `${parts.join(" · ")} · ${s.repo}`;
-  return s.onlyIf ? `${line} · ${t("routines.onlyIfShort")}` : line;
 }
