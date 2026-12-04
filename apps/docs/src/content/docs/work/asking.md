@@ -15,6 +15,8 @@ Myrel answers under your message and opens a thread for the task. A follow-up ab
 
 To send something straight to a project, type **@** and pick it: your message goes to that project's chat as yours, and its coordinator's first answer comes back to the home chat. After picking the project you can pick one of its threads instead, to write in that thread.
 
+On a wide screen, **Ongoing** beside the chat lists the threads at work or waiting for you across all of your projects. Choose one to tag your message for that thread, or its arrow to open it. On a narrower screen the line over the message box ("1 working · 3 waiting on you") opens the same list.
+
 The mobile app opens on the same chat. **☰** at the top left lists your projects and their open threads; a long press on a project pins or unpins it.
 
 ## Write a good ask

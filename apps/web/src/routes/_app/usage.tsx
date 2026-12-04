@@ -71,7 +71,7 @@ function UsagePage() {
       </header>
 
       <main className="flex-1 overflow-y-auto">
-        <div className="mx-auto flex w-full max-w-[1080px] flex-col gap-5 px-4 py-6 sm:px-6">
+        <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-5 px-4 py-6 sm:px-6 lg:px-8">
           <UsageFilters filter={filter} onChange={change} projects={projects} updating={isFetching && !isPending} />
           {error ? (
             <p className="text-sm text-bad">{errorMessage(error, t)}</p>

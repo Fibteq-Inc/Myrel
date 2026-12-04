@@ -1,9 +1,9 @@
 import { useT } from "@myrel/i18n/react";
 import { type HomeCard, type HomeChat, type HomeForward, type HomeMessage, type HomeSummary, type HomeSummaryThread, MAX_FORWARD_TEXT, MAX_HOME_MESSAGE, type Project } from "@myrel/protocol";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { awaitingHomeAnswer, homeActivity, homePlace, matchProjects, recentThreads, typedTag, withoutTag } from "@myrel/client";
+import { awaitingHomeAnswer, homeActivity, homePlace, type LiveThreadRow, matchProjects, recentThreads, typedTag, withoutTag } from "@myrel/client";
 import { Link, useRouter } from "@tanstack/react-router";
-import { ArrowUp, Check, CircleAlert, CloudCog, LoaderCircle, MonitorOff, RotateCw, Send, Sunrise, X } from "lucide-react";
+import { ArrowUp, Check, ChevronUp, CircleAlert, CloudCog, LoaderCircle, MonitorOff, RotateCw, Send, Sunrise, X } from "lucide-react";
 import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -11,6 +11,7 @@ import { api, homeCardsQuery, homeChatQuery, notificationsQuery, projectsQuery }
 import { Button, cn, errorMessage, GhostButton, MyrelMark, useRelativeTime } from "../lib/ui";
 import { DecisionCard } from "./chat/decision-card";
 import { MessageStatsLine } from "./chat/message-stats";
+import { LiveThreadList, liveThreadCount } from "./live-threads";
 import { ProjectBadge } from "./project-badge";
 
 /** While a turn runs the chat is asked again this often; while it waits for a computer, less often. */
@@ -25,7 +26,9 @@ const IDLE_POLL = 30_000;
  * The home page: one chat over all of the person's projects. They ask the home coordinator, which answers
  * from what it reads there; work it suggests comes as a forward card they send or let go. A message
  * tagged with @project (or a thread) goes straight there, and the answer comes back here. Cards waiting
- * for them sit at the end of the chat, and one line says what is at work.
+ * for them sit at the end of the chat. On wide screens a panel beside the chat lists the threads at work
+ * or waiting, across projects; picking one tags the composer with it. On narrower screens the status line
+ * over the composer opens the same list.
  */
 export function HomeCoordinator({ projects }: { projects: Project[] }) {
   const t = useT();
@@ -51,6 +54,11 @@ export function HomeCoordinator({ projects }: { projects: Project[] }) {
       setHasEarlier(page.hasEarlier);
     },
   });
+  const [mention, setMention] = useState<Mention | null>(null);
+  const pickThread = (row: LiveThreadRow) => {
+    setMention({ project: row.project, thread: { id: row.thread.id, title: row.thread.title } });
+    document.getElementById("home-composer")?.focus();
+  };
   const turn = chat?.turn ?? { state: "idle" as const };
   const messages = [...earlier, ...(chat?.messages ?? [])];
   const busy = turn.state === "working";
@@ -77,61 +85,86 @@ export function HomeCoordinator({ projects }: { projects: Project[] }) {
   });
 
   return (
-    <section aria-label={t("home.title")} className="flex min-h-0 flex-1 flex-col">
-      <div
-        ref={list}
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
-        }}
-        className="min-h-0 flex-1 overflow-y-auto"
-      >
-        <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-4 py-6 sm:px-6" aria-live="polite">
-          {(hasEarlier ?? chat?.hasEarlier) && (
-            <GhostButton type="button" className="self-center text-xs" disabled={loadEarlier.isPending} onClick={() => loadEarlier.mutate()}>
-              {t("home.earlier")}
-            </GhostButton>
-          )}
-          {chat && messages.length === 0 && <HomeIntro />}
-          {messages.map((m) => (
-            <HomeMessageView
-              key={m.id}
-              message={m}
-              projects={projects}
-              onSend={async (input) => {
-                setChat(await api.sendHomeForward(m.id, input));
-                await refreshProjects();
-              }}
-              onDismiss={() => action.mutate(() => api.dismissHomeForward(m.id))}
-            />
-          ))}
-          <TurnLine
-            chat={chat}
-            onRetry={() => action.mutate(() => api.retryHome())}
-            onAskServer={() => action.mutate(() => api.askHomeServer())}
-            pending={action.isPending}
-          />
-          {action.error && <p className="text-xs text-bad">{errorMessage(action.error, t)}</p>}
-          <HomeCards projects={projects} onCount={setCardCount} />
-        </div>
-      </div>
-      <div className="mx-auto flex w-full max-w-3xl flex-none flex-col gap-2 px-4 pb-4 sm:px-6">
-        <StatusLine
-          projects={projects}
-          cards={cardCount}
-          onCards={() => document.getElementById("home-cards")?.scrollIntoView({ behavior: "smooth", block: "start" })}
-        />
-        <HomeComposer
-          busy={busy}
-          projects={projects}
-          onSend={async (body, mention) => {
-            pinned.current = true;
-            setChat(await api.postHome(body, mention));
-            if (mention) await refreshProjects();
+    <div className="flex min-h-0 flex-1">
+      <section aria-label={t("home.title")} className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div
+          ref={list}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
           }}
-        />
+          className="min-h-0 flex-1 overflow-y-auto"
+        >
+          <div className="mx-auto flex w-full max-w-[820px] flex-col gap-5 px-4 py-6 sm:px-6" aria-live="polite">
+            {(hasEarlier ?? chat?.hasEarlier) && (
+              <GhostButton type="button" className="self-center text-xs" disabled={loadEarlier.isPending} onClick={() => loadEarlier.mutate()}>
+                {t("home.earlier")}
+              </GhostButton>
+            )}
+            {chat && messages.length === 0 && <HomeIntro />}
+            {messages.map((m) => (
+              <HomeMessageView
+                key={m.id}
+                message={m}
+                projects={projects}
+                onSend={async (input) => {
+                  setChat(await api.sendHomeForward(m.id, input));
+                  await refreshProjects();
+                }}
+                onDismiss={() => action.mutate(() => api.dismissHomeForward(m.id))}
+              />
+            ))}
+            <TurnLine
+              chat={chat}
+              onRetry={() => action.mutate(() => api.retryHome())}
+              onAskServer={() => action.mutate(() => api.askHomeServer())}
+              pending={action.isPending}
+            />
+            {action.error && <p className="text-xs text-bad">{errorMessage(action.error, t)}</p>}
+            <HomeCards projects={projects} onCount={setCardCount} />
+          </div>
+        </div>
+        <div className="mx-auto flex w-full max-w-[820px] flex-none flex-col gap-2 px-4 pb-4 sm:px-6">
+          <StatusLine
+            projects={projects}
+            cards={cardCount}
+            selected={mention?.thread?.id ?? null}
+            onPick={pickThread}
+            onCards={() => document.getElementById("home-cards")?.scrollIntoView({ behavior: "smooth", block: "start" })}
+          />
+          <HomeComposer
+            busy={busy}
+            projects={projects}
+            mention={mention}
+            onMention={setMention}
+            onSend={async (body, mention) => {
+              pinned.current = true;
+              setChat(await api.postHome(body, mention));
+              if (mention) await refreshProjects();
+            }}
+          />
+        </div>
+      </section>
+      <OngoingPanel projects={projects} selected={mention?.thread?.id ?? null} onPick={pickThread} />
+    </div>
+  );
+}
+
+/** Beside the chat on wide screens: the threads at work or waiting across the person's projects. */
+function OngoingPanel({ projects, selected, onPick }: { projects: Project[]; selected: string | null; onPick: (row: LiveThreadRow) => void }) {
+  const t = useT();
+  return (
+    <aside aria-labelledby="home-ongoing" className="hidden w-[330px] flex-none 2xl:w-[380px] flex-col border-l border-line bg-panel xl:flex">
+      <div className="flex h-11 flex-none items-center gap-2 border-b border-line px-4">
+        <h2 id="home-ongoing" className="text-[13.5px] font-semibold text-fg">
+          {t("home.ongoing.title")}
+        </h2>
+        <span className="ml-auto font-mono text-xs tabular-nums text-subtle">{liveThreadCount(projects)}</span>
       </div>
-    </section>
+      <div className="min-h-0 flex-1 overflow-y-auto p-2">
+        <LiveThreadList projects={projects} selected={selected} onPick={onPick} />
+      </div>
+    </aside>
   );
 }
 
@@ -150,35 +183,89 @@ function HomeIntro() {
   );
 }
 
-/** One line over the composer: how many threads are at work and how many cards wait, the latter a tap from them. */
-function StatusLine({ projects, cards, onCards }: { projects: Project[]; cards: number; onCards: () => void }) {
+/**
+ * One line over the composer on screens too narrow for the ongoing panel: how many threads are at work and
+ * how many wait. It opens the same list as the panel.
+ */
+function StatusLine({
+  projects,
+  cards,
+  selected,
+  onPick,
+  onCards,
+}: {
+  projects: Project[];
+  cards: number;
+  selected: string | null;
+  onPick: (row: LiveThreadRow) => void;
+  onCards: () => void;
+}) {
   const t = useT();
+  const [open, setOpen] = useState(false);
   const { working, waiting } = homeActivity(projects);
   if (!working && !waiting) return null;
-  const content = (
-    <>
-      {working > 0 && (
-        <span className="flex items-center gap-1.5">
-          <span className="size-1.5 animate-pulse rounded-full bg-accent" aria-hidden="true" />
-          {t("projects.working", { count: working })}
-        </span>
+  return (
+    <div className="relative self-start xl:hidden" onKeyDown={(e) => e.key === "Escape" && setOpen(false)}>
+      {open && (
+        <>
+          <button type="button" tabIndex={-1} aria-hidden="true" className="fixed inset-0 z-10 cursor-default" onClick={() => setOpen(false)} />
+          <div
+            id="home-ongoing-list"
+            role="dialog"
+            aria-label={t("home.ongoing.title")}
+            className="absolute bottom-full left-0 z-20 mb-2 flex max-h-[min(26rem,60vh)] w-[min(24rem,calc(100vw-2rem))] flex-col overflow-y-auto rounded-xl border border-edge bg-menu p-1.5 shadow-[0_12px_40px_var(--color-shadow)]"
+          >
+            <LiveThreadList
+              projects={projects}
+              selected={selected}
+              onPick={(row) => {
+                setOpen(false);
+                onPick(row);
+              }}
+            />
+            {cards > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false);
+                  onCards();
+                }}
+                className="mx-1 mt-1 rounded-md border-t border-line px-1.5 pb-1 pt-2 text-left text-xs text-link hover:underline"
+              >
+                {t("home.ongoing.cards", { count: cards })}
+              </button>
+            )}
+          </div>
+        </>
       )}
-      {working > 0 && waiting > 0 && <span className="text-subtle" aria-hidden="true">·</span>}
-      {waiting > 0 && (
-        <span className="flex items-center gap-1.5">
-          <span className="size-1.5 rounded-full bg-warn" aria-hidden="true" />
-          {t("projects.waiting", { count: waiting })}
-        </span>
-      )}
-    </>
-  );
-  const className = "flex items-center gap-2 self-start rounded-full border border-line bg-raised px-3 py-1 text-xs text-muted";
-  return cards > 0 ? (
-    <button type="button" onClick={onCards} className={cn(className, "transition-colors hover:text-fg")}>
-      {content}
-    </button>
-  ) : (
-    <p className={className}>{content}</p>
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={open ? "home-ongoing-list" : undefined}
+        title={t("home.ongoing.show")}
+        onClick={() => setOpen((o) => !o)}
+        className="flex items-center gap-2 rounded-full border border-line bg-raised px-3 py-1 text-xs text-muted transition-colors hover:text-fg aria-expanded:text-fg"
+      >
+        {working > 0 && (
+          <span className="flex items-center gap-1.5">
+            <span className="size-1.5 animate-pulse rounded-full bg-accent" aria-hidden="true" />
+            {t("projects.working", { count: working })}
+          </span>
+        )}
+        {working > 0 && waiting > 0 && (
+          <span className="text-subtle" aria-hidden="true">
+            ·
+          </span>
+        )}
+        {waiting > 0 && (
+          <span className="flex items-center gap-1.5">
+            <span className="size-1.5 rounded-full bg-warn" aria-hidden="true" />
+            {t("projects.waiting", { count: waiting })}
+          </span>
+        )}
+        <ChevronUp size={12} className={cn("text-subtle transition-transform", !open && "rotate-180")} aria-hidden="true" />
+      </button>
+    </div>
   );
 }
 
@@ -246,16 +333,19 @@ const STATE_DOT: Record<string, string> = { working: "animate-pulse bg-accent", 
 function HomeComposer({
   busy,
   projects,
+  mention,
+  onMention: setMention,
   onSend,
 }: {
   busy: boolean;
   projects: Project[];
+  mention: Mention | null;
+  onMention: (mention: Mention | null) => void;
   onSend: (body: string, mention?: { projectId: string; threadId?: string }) => Promise<void>;
 }) {
   const t = useT();
   const { data: notifications } = useQuery(notificationsQuery);
   const [draft, setDraft] = useState("");
-  const [mention, setMention] = useState<Mention | null>(null);
   const [tag, setTag] = useState<{ start: number; query: string } | null>(null);
   const [threadsOpen, setThreadsOpen] = useState(false);
   const [active, setActive] = useState(0);
