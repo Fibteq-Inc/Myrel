@@ -43,7 +43,8 @@ export function GithubRepos({
   const status = useQuery(githubStatusQuery);
   const repos = useQuery(projectReposQuery(projectId));
   const result = githubResult ? GITHUB_RESULTS[githubResult] : undefined;
-  const returnTo = `/settings/projects/${projectId}`;
+  // The sign-in comes back to the project with its settings open on Tools (?settings, see project-view.ts).
+  const returnTo = `/projects/${projectId}?settings=tools`;
 
   return (
     <Section

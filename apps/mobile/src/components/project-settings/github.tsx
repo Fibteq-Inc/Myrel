@@ -46,7 +46,7 @@ export function GithubSettings({ projectId, canManage }: { projectId: string; ca
   }, [queryClient, server]);
 
   const openWeb = async () => {
-    await WebBrowser.openBrowserAsync(appPage(`${server}/settings/projects/${encodeURIComponent(projectId)}?tab=github`));
+    await WebBrowser.openBrowserAsync(appPage(`${server}/projects/${encodeURIComponent(projectId)}?settings=tools`));
     void queryClient.invalidateQueries({ queryKey: ["github", server] });
     void queryClient.invalidateQueries({ queryKey: reposKey });
   };

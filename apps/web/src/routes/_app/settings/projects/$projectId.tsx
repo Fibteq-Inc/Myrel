@@ -1,31 +1,25 @@
-import { createFileRoute } from "@tanstack/react-router";
-import { ProjectSettings, type ProjectSettingsTab } from "../../../../components/project-settings";
-import { projectQuery, projectSettingsQuery } from "../../../../lib/api";
+import { createFileRoute, redirect } from "@tanstack/react-router";
+import { projectSettingsTab } from "../../../../components/project-settings";
 
-const TABS: ProjectSettingsTab[] = ["general", "model", "folders", "github", "connectors", "ssh", "skills", "members"];
-
+/**
+ * Project settings used to have a page of their own here. They now open only over the project
+ * itself, so this address (in emails, thread messages, the mobile app and GitHub or connector
+ * sign-ins that started here) opens the project with its settings dialog on the right tab:
+ * `?tab=` names it, `?github=` and `?connector=`/`?result=` come back from a sign-in.
+ */
 export const Route = createFileRoute("/_app/settings/projects/$projectId")({
-  // `github` is the result of a GitHub connect round trip (see components/github-repos.tsx);
-  // `connector` and `result` of a connector's OAuth sign-in (see components/connectors.tsx);
-  // `tab` opens one tab, e.g. GitHub from the mobile app.
-  validateSearch: (
-    search: Record<string, unknown>,
-  ): { github?: string; connector?: string; result?: string; tab?: ProjectSettingsTab } => ({
-    ...(typeof search.github === "string" && { github: search.github }),
-    ...(typeof search.connector === "string" && { connector: search.connector }),
-    ...(typeof search.result === "string" && { result: search.result }),
-    ...(typeof search.tab === "string" && TABS.includes(search.tab as ProjectSettingsTab) && { tab: search.tab as ProjectSettingsTab }),
-  }),
-  loader: ({ context, params }) =>
-    Promise.all([
-      context.queryClient.ensureQueryData(projectQuery(params.projectId)),
-      context.queryClient.ensureQueryData(projectSettingsQuery(params.projectId)),
-    ]),
-  component: ProjectSettingsPage,
+  beforeLoad: ({ params, search }) => {
+    const s = search as Record<string, unknown>;
+    const text = (v: unknown) => (typeof v === "string" ? v : undefined);
+    const github = text(s.github);
+    const connectorId = text(s.connector);
+    const connectorResult = text(s.result);
+    const signIn = github || connectorId || connectorResult;
+    throw redirect({
+      to: "/projects/$projectId",
+      params: { projectId: params.projectId },
+      search: { settings: signIn ? "tools" : (projectSettingsTab(s.tab) ?? "general"), github, connectorId, connectorResult },
+      replace: true,
+    });
+  },
 });
-
-function ProjectSettingsPage() {
-  const { projectId } = Route.useParams();
-  const { github, connector, result, tab } = Route.useSearch();
-  return <ProjectSettings projectId={projectId} github={github} connectorId={connector} connectorResult={result} initialTab={tab} />;
-}

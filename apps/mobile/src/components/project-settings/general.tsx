@@ -34,12 +34,11 @@ export function useProjectSettings(projectId: string) {
   return { settings, save };
 }
 
-/** Name, look, where tasks run and checks, as in the web's General tab. */
+/** Name, icon and color, as in the web's General tab. A new icon or color saves at once. */
 export function GeneralSettings({ projectId, canManage }: { projectId: string; canManage: boolean }) {
   const t = useT();
   const { settings, save } = useProjectSettings(projectId);
   const [name, setName] = useState("");
-  const [open, setOpen] = useState<"target" | null>(null);
   const saved = settings.data?.name ?? "";
   useEffect(() => setName(saved), [saved]);
   if (!settings.data) return null;
@@ -47,41 +46,74 @@ export function GeneralSettings({ projectId, canManage }: { projectId: string; c
   const renamed = name.trim() !== "" && name.trim() !== s.name;
 
   return (
-    <>
-      <Section title={t("projectSettings.general")}>
-        <View style={{ gap: 10 }}>
-          <Input
-            value={name}
-            onChangeText={setName}
-            maxLength={120}
-            editable={canManage}
-            accessibilityLabel={t("projectSettings.name")}
-            placeholder={t("projectSettings.name")}
-            autoCapitalize="sentences"
-            returnKeyType="done"
-            onSubmitEditing={() => renamed && save.mutate({ name: name.trim() })}
-          />
-          {canManage && renamed && (
-            <Button onPress={() => save.mutate({ name: name.trim() })} pending={save.isPending && save.variables?.name !== undefined}>
-              {t("settings.saveChanges")}
-            </Button>
-          )}
-        </View>
-      </Section>
-
-      <Section title={t("projectSettings.look")} hint={t("projectSettings.lookDescription")}>
-        <LookPicker name={name || s.name} icon={s.icon} color={s.color} disabled={!canManage} onChange={(input) => save.mutate(input)} />
-      </Section>
-
-      <Section title={t("projectSettings.tasks")} hint={t("projectSettings.tasksDescription")}>
-        <ValueRow
-          label={t("projectSettings.runTasks")}
-          value={t(`projectSettings.taskTarget.${s.taskTarget}` as MessageKey)}
-          onPress={canManage ? () => setOpen("target") : undefined}
+    <Section title={t("projectSettings.general")} hint={t("projectSettings.lookDescription")}>
+      <View style={{ gap: 10 }}>
+        <Input
+          value={name}
+          onChangeText={setName}
+          maxLength={120}
+          editable={canManage}
+          accessibilityLabel={t("projectSettings.name")}
+          placeholder={t("projectSettings.name")}
+          autoCapitalize="sentences"
+          returnKeyType="done"
+          onSubmitEditing={() => renamed && save.mutate({ name: name.trim() })}
         />
-        {save.error && <Notice tone="bad">{errorMessage(save.error, t("common.error"))}</Notice>}
-      </Section>
+        {canManage && renamed && (
+          <Button onPress={() => save.mutate({ name: name.trim() })} pending={save.isPending && save.variables?.name !== undefined}>
+            {t("settings.save")}
+          </Button>
+        )}
+      </View>
+      <LookPicker name={name || s.name} icon={s.icon} color={s.color} disabled={!canManage} onChange={(input) => save.mutate(input)} />
+      {save.error && <Notice tone="bad">{errorMessage(save.error, t("common.error"))}</Notice>}
+    </Section>
+  );
+}
 
+/** Where the project's threads run their code, as in the web's Work tab: a row with the choice, a sheet to change it. */
+export function WhereSettings({ projectId, canManage }: { projectId: string; canManage: boolean }) {
+  const t = useT();
+  const { settings, save } = useProjectSettings(projectId);
+  const [open, setOpen] = useState(false);
+  if (!settings.data) return null;
+  const s = settings.data;
+  return (
+    <Section title={t("projectSettings.tasks")} hint={t("projectSettings.tasksDescription")}>
+      <ValueRow
+        label={t(`projectSettings.where.${s.taskTarget}` as MessageKey)}
+        value={t(`projectSettings.where.${s.taskTarget}Hint` as MessageKey)}
+        onPress={canManage ? () => setOpen(true) : undefined}
+      />
+      {save.error && <Notice tone="bad">{errorMessage(save.error, t("common.error"))}</Notice>}
+      <Sheet open={open} onClose={() => setOpen(false)} title={t("projectSettings.tasks")} hint={t("projectSettings.tasksDescription")}>
+        {TaskTarget.options.map((target) => (
+          <Option
+            key={target}
+            kind="radio"
+            wrap
+            checked={s.taskTarget === target}
+            title={t(`projectSettings.where.${target}` as MessageKey)}
+            note={t(`projectSettings.where.${target}Hint` as MessageKey)}
+            onPress={() => {
+              if (target !== s.taskTarget) save.mutate({ taskTarget: target });
+              setOpen(false);
+            }}
+          />
+        ))}
+      </Sheet>
+    </Section>
+  );
+}
+
+/** The visual check, code review and the CLIs that do them, and the budgets, as in the web's Checks tab. */
+export function ChecksSettings({ projectId, canManage }: { projectId: string; canManage: boolean }) {
+  const t = useT();
+  const { settings, save } = useProjectSettings(projectId);
+  if (!settings.data) return null;
+  const s = settings.data;
+  return (
+    <>
       <Section title={t("projectSettings.checks")} hint={t("projectSettings.checksDescription")}>
         <CheckToggle
           title={t("projectSettings.visualCheck")}
@@ -100,6 +132,8 @@ export function GeneralSettings({ projectId, canManage }: { projectId: string; c
         {(s.visualCheck || s.codeReview) && (
           <ProjectEvaluator projectId={projectId} value={s.checkModels} canManage={canManage} onChange={(checkModels) => save.mutate({ checkModels })} />
         )}
+        <HowItWorks texts={[t("projectSettings.visualCheckDetail"), t("projectSettings.codeReviewDetail")]} />
+        {save.error && <Notice tone="bad">{errorMessage(save.error, t("common.error"))}</Notice>}
       </Section>
 
       <Section title={t("budget.title")} hint={t("budget.description")}>
@@ -121,31 +155,31 @@ export function GeneralSettings({ projectId, canManage }: { projectId: string; c
           pending={save.isPending && save.variables?.goalBudget !== undefined}
           onSave={(goalBudget) => save.mutate({ goalBudget })}
         />
+        <HowItWorks texts={[t("budget.detail")]} />
       </Section>
-
-      <Sheet open={open === "target"} onClose={() => setOpen(null)} title={t("projectSettings.runTasks")} hint={t("projectSettings.tasksDescription")}>
-        {TaskTarget.options.map((target) => (
-          <Option
-            key={target}
-            kind="radio"
-            wrap
-            checked={s.taskTarget === target}
-            title={t(`projectSettings.taskTarget.${target}` as MessageKey)}
-            onPress={() => {
-              if (target !== s.taskTarget) save.mutate({ taskTarget: target });
-              setOpen(null);
-            }}
-          />
-        ))}
-      </Sheet>
     </>
+  );
+}
+
+/** "How does it work?": the longer explanation, shown when tapped. */
+function HowItWorks({ texts }: { texts: string[] }) {
+  const t = useT();
+  const styles = useStyles();
+  const [open, setOpen] = useState(false);
+  return (
+    <View style={{ gap: 6 }}>
+      <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} onPress={() => setOpen(!open)} hitSlop={8}>
+        <Text style={styles.more}>{t("projectSettings.howItWorks")}</Text>
+      </Pressable>
+      {open && texts.map((text) => <Text key={text} style={styles.label}>{text}</Text>)}
+    </View>
   );
 }
 
 /**
  * Whether the project's threads work in their own worktree on a computer (the default) or in the
  * project's folder itself (ProjectSettings.worktrees), and there one at a time or side by side
- * (ProjectSettings.folderQueue), as on the web's Folders tab. A change saves.
+ * (ProjectSettings.folderQueue), as on the web's Work tab. A change saves.
  */
 export function WorktreeSettings({ projectId, canManage }: { projectId: string; canManage: boolean }) {
   const t = useT();
@@ -419,5 +453,6 @@ const useStyles = makeStyles((colors) =>
     letter: { fontSize: 15, fontWeight: "600" },
     danger: { color: colors.bad, fontSize: 15 },
     deleteRow: { paddingVertical: 8 },
+    more: { color: colors.accent, fontSize: 14 },
   }),
 );

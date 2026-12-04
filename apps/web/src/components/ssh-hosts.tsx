@@ -127,7 +127,12 @@ export function SshHosts({ projectId, canManage }: { projectId: string; canManag
           </Button>
         )}
       </Section>
-      <Section title={t("ssh.history")} description={t("ssh.historyDescription")}>
+      {/* The history is folded away: it is looked at now and then, not set. */}
+      <details className="space-y-3">
+        <summary className="cursor-pointer text-[13px] text-accent">
+          {t("ssh.history")} ({data.history.length})
+        </summary>
+        <p className="mt-2 text-xs text-subtle">{t("ssh.historyDescription")}</p>
         <List empty={t("ssh.historyEmpty")}>
           {data.history.map((entry) => (
             <Row key={entry.id}>
@@ -149,7 +154,7 @@ export function SshHosts({ projectId, canManage }: { projectId: string; canManag
             </Row>
           ))}
         </List>
-      </Section>
+      </details>
     </>
   );
 }

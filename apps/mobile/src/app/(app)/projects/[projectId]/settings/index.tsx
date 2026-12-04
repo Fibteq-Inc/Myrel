@@ -4,13 +4,17 @@ import { type Href, Stack, useRouter } from "expo-router";
 import { ChevronRight } from "lucide-react-native";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { ProjectBadge } from "../../../../../components/project-badge";
-import { PROJECT_SETTINGS_SECTIONS, SECTION_INFO } from "../../../../../components/project-settings/sections";
+import { useProjectSettings } from "../../../../../components/project-settings/general";
+import { PROJECT_SETTINGS_SECTIONS, type ProjectSettingsSection, SECTION_INFO } from "../../../../../components/project-settings/sections";
 import { Spinner } from "../../../../../components/ui";
 import { useProject } from "../../../../../lib/project";
 import { useSession } from "../../../../../lib/session";
 import { makeStyles, radius, useColors } from "../../../../../theme";
 
-/** A project's settings: the project at the top, then one row per section, each opening its own page. */
+/**
+ * A project's settings: the project at the top, then one row per section, each opening its own page.
+ * A row says what its section is set to, where that fits in a few words.
+ */
 export default function ProjectSettingsScreen() {
   const t = useT();
   const colors = useColors();
@@ -20,6 +24,18 @@ export default function ProjectSettingsScreen() {
   const { projectId } = useProject();
   const project = useQuery({ queryKey: ["projects", server, projectId], queryFn: () => api.getProject(projectId) });
   const p = project.data;
+  const s = useProjectSettings(projectId).settings.data;
+  const summary: Partial<Record<ProjectSettingsSection, string>> = s
+    ? {
+        general: s.name,
+        work: t(`projectSettings.where.${s.taskTarget}`),
+        model: `${t("coordinator.title")}: ${t(s.coordinator.mode === "cli" ? "coordinator.modeCli" : "coordinator.modeModel")}`,
+        checks:
+          [s.visualCheck && t("projectSettings.visualCheck"), s.codeReview && t("projectSettings.codeReview"), (s.threadBudget || s.goalBudget) && t("budget.title")]
+            .filter(Boolean)
+            .join(" · ") || t("projectSettings.checksOff"),
+      }
+    : {};
 
   return (
     <View style={{ flex: 1 }}>
@@ -52,7 +68,14 @@ export default function ProjectSettingsScreen() {
                   <View style={styles.icon}>
                     <Icon size={17} color={colors.muted} />
                   </View>
-                  <Text style={styles.label}>{t(label)}</Text>
+                  <View style={{ flex: 1, gap: 1 }}>
+                    <Text style={styles.label}>{t(label)}</Text>
+                    {summary[section] && (
+                      <Text style={styles.summary} numberOfLines={1}>
+                        {summary[section]}
+                      </Text>
+                    )}
+                  </View>
                   <ChevronRight size={16} color={colors.subtle} />
                 </Pressable>
               );
@@ -75,6 +98,7 @@ const useStyles = makeStyles((colors) =>
     row: { flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 14, paddingVertical: 14 },
     divider: { borderTopWidth: 1, borderTopColor: colors.line },
     icon: { width: 30, height: 30, borderRadius: radius.sm, backgroundColor: colors.hover, alignItems: "center", justifyContent: "center" },
-    label: { flex: 1, color: colors.fg, fontSize: 15 },
+    label: { color: colors.fg, fontSize: 15 },
+    summary: { color: colors.subtle, fontSize: 13 },
   }),
 );
