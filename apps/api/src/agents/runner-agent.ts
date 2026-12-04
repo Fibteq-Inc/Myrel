@@ -44,6 +44,8 @@ export type TaskStart = {
   model?: TaskModel;
   /** The turn's GitHub token (only runners with feature "git-token"). Never stored or logged here. */
   github?: TaskGithub;
+  /** The thread's page, added to the run's commits (task.start's threadUrl). */
+  threadUrl?: string;
   /** The CLI's other login to run with, only one the runner listed (so only runners with feature "cli-accounts"). */
   account?: string;
   /** The model that judges the CLI's commands at auto access, only one the runner listed. */
@@ -332,6 +334,7 @@ export class RunnerAgent extends Agent<Env> {
       ...(input.agent && { agent: input.agent }),
       ...(input.model && { model: input.model }),
       ...(input.github && { github: input.github }),
+      ...(input.threadUrl && { threadUrl: input.threadUrl }),
       ...(input.account && { account: input.account }),
       ...(input.reviewModel && { reviewModel: input.reviewModel }),
       ...(input.coordinator && { coordinator: input.coordinator }),

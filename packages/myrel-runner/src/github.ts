@@ -1,8 +1,11 @@
 import { randomBytes } from "node:crypto";
+import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { TaskGithub } from "@myrel/protocol";
+import { join } from "node:path";
+import { GIT_HOOK_NAMES, GIT_HOOK_SCRIPT, type TaskGithub, THREAD_URL_VAR } from "@myrel/protocol";
 import { selfCommand } from "./bridge";
+import { runnerHome } from "./config";
 
 /**
  * The turn's GitHub token for git on this computer (feature "git-token"). The token is never
@@ -160,5 +163,29 @@ export async function runGitCredential(repo: string | undefined, operation: stri
     if (res.ok) out(await res.text());
   } catch {
     // The run is over or the runner is gone: git asks for a login the usual way.
+  }
+}
+
+/**
+ * The git settings that add the thread's link to each commit of a run (a Myrel-Thread trailer, see
+ * @myrel/protocol's git-hooks.ts): Myrel's hooks folder for this run only, after the run's other
+ * settings (`base`, the credentials' or the runner's own), and the link for the hooks to read.
+ */
+export async function threadTrailerEnv(threadUrl: string, base: string | undefined, dir = join(runnerHome(), "git-hooks")): Promise<Record<string, string>> {
+  await writeGitHooks(dir);
+  // git reads a hooks path with forward slashes on Windows too.
+  const hooks = sq(`core.hooksPath=${dir.replaceAll("\\", "/")}`);
+  return { [THREAD_URL_VAR]: threadUrl, GIT_CONFIG_PARAMETERS: base ? `${base} ${hooks}` : hooks };
+}
+
+/** Writes Myrel's hooks once per version of the script; a run of another runner version rewrites them. */
+async function writeGitHooks(dir: string): Promise<void> {
+  const current = await readFile(join(dir, GIT_HOOK_NAMES[0]), "utf8").catch(() => null);
+  if (current === GIT_HOOK_SCRIPT) return;
+  await mkdir(dir, { recursive: true });
+  for (const name of GIT_HOOK_NAMES) {
+    const path = join(dir, name);
+    await writeFile(path, GIT_HOOK_SCRIPT, { mode: 0o755 });
+    await chmod(path, 0o755);
   }
 }

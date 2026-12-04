@@ -1,3 +1,4 @@
+import { GIT_HOOK_NAMES, GIT_HOOK_SCRIPT } from "@myrel/protocol";
 import type { Harness } from "./harness";
 import type { TaskSpec } from "./spec";
 
@@ -28,6 +29,14 @@ mkdir -p "$MYREL_WORKDIR" && cd "$MYREL_WORKDIR" || fail prepare "Cannot open $M
 git config --global user.name "$MYREL_GIT_NAME"
 git config --global user.email "$MYREL_GIT_EMAIL"
 git config --global init.defaultBranch main
+# Each commit of the run names the thread that made it: Myrel's hooks for this run only (see
+# @myrel/protocol's git-hooks.ts), which also run the repository's own hooks.
+if [ -n "\${MYREL_THREAD_URL:-}" ]; then
+  hooks="$HOME/.myrel-git-hooks"
+  mkdir -p "$hooks" &&
+    for name in $MYREL_GIT_HOOK_NAMES; do printf '%s' "$MYREL_GIT_HOOK" >"$hooks/$name" && chmod +x "$hooks/$name"; done &&
+    export GIT_CONFIG_PARAMETERS="\${GIT_CONFIG_PARAMETERS:+$GIT_CONFIG_PARAMETERS }'core.hooksPath=$hooks'"
+fi
 # An older script set a helper for every host; a sandbox that ran one still has it.
 git config --global --unset-all credential.helper >/dev/null 2>&1
 if [ -n "\${MYREL_WORKSPACE_TOKEN:-}" ]; then
@@ -301,6 +310,9 @@ export function taskEnv(
     MYREL_SKILLS_URL: spec.skills?.url ?? "",
     MYREL_SAVE_REPOS_DIR: spec.saveRepos?.dir ?? "",
     MYREL_SAVE_BRANCH: spec.saveRepos?.branch ?? "",
+    MYREL_THREAD_URL: spec.threadUrl ?? "",
+    MYREL_GIT_HOOK: GIT_HOOK_SCRIPT,
+    MYREL_GIT_HOOK_NAMES: GIT_HOOK_NAMES.join(" "),
     MYREL_PR_BODY: `${spec.prompt.slice(0, 4000)}\n\n---\n_Opened by Myrel._`,
   };
 }

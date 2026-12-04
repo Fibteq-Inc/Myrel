@@ -421,6 +421,31 @@ describe("task script", () => {
     ]);
   });
 
+  it("adds the thread's link to each commit of the run, and still runs the repository's own hooks", () => {
+    const origin = mkdtempSync(join(tmpdir(), "myrel-origin-"));
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: origin, stdio: "pipe" });
+    git("init", "-q", "-b", "main");
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init");
+    const workdir = mkdtempSync(join(tmpdir(), "myrel-work-"));
+    const threadUrl = "https://myrel.example/projects/p_1/threads/thr_1";
+    // The repository's own commit-msg hook, as a clone of it would set up (husky and the like).
+    const prompt = [
+      "mkdir -p .hooks && printf '#!/bin/sh\\necho own >> \"$1\"\\n' > .hooks/commit-msg && chmod +x .hooks/commit-msg",
+      "git config core.hooksPath .hooks",
+      "echo hi > a.txt && git add a.txt && git commit -q -m 'Add a'",
+      "git commit -q --amend --no-edit",
+      "git log -1 --format=%B",
+    ].join(" && ");
+    const s = spec({ harness: "shell", prompt, threadUrl, repo: { url: `file://${origin}` } });
+    const { code, events, stderr } = runScript({ ...taskEnv(s, shell, { workdir }), HOME: mkdtempSync(join(tmpdir(), "myrel-home-")) });
+    expect(stderr).toBe("");
+    expect(code).toBe(0);
+    const out = events.flatMap((e) => (e.type === "log" && e.stream === "stdout" ? [e.text] : []));
+    // Once, though the commit was amended; the repository's hook ran on both.
+    expect(out.filter((l) => l === `Myrel-Thread: ${threadUrl}`)).toHaveLength(1);
+    expect(out.filter((l) => l === "own")).toHaveLength(2);
+  });
+
   it("ends a harness that keeps going after its turn is done, as finished", async () => {
     const workdir = mkdtempSync(join(tmpdir(), "myrel-work-"));
     const s = spec({ harness: "shell", prompt: "echo replied && sleep 30 && echo too-late" });

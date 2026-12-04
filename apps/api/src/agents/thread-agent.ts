@@ -61,7 +61,7 @@ import { createDb, schema } from "@myrel/db";
 import { Agent, getAgentByName } from "agents";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
-import { BUDGET_WARN, type BudgetSpend, budgetShare, threadBudget, type UsageBudget, UsageBudget as UsageBudgetSchema } from "@myrel/protocol";
+import { BUDGET_WARN, type BudgetSpend, budgetShare, threadBudget, threadPageUrl, type UsageBudget, UsageBudget as UsageBudgetSchema } from "@myrel/protocol";
 import { type Refusal, signedOutMessage } from "../connectors/gateway";
 import { type InputResult, inputCard, inputNotice } from "../connectors/input";
 import { type ConnectorRow, readSecrets, refreshStaleTools, refusedCredentials, remoteTarget, type TurnConnector, turnConnectors } from "../connectors/store";
@@ -1080,7 +1080,15 @@ export class ThreadAgent extends Agent<Env> {
         }
         return prompt;
       };
-      const spec = TaskSpec.parse({ taskId, title: "OpenCode", prompt: fullPrompt(agentPlace), timeoutSec: AGENT_TURN_SEC });
+      const publicOrigin = await project.publicOrigin();
+      const spec = TaskSpec.parse({
+        taskId,
+        title: "OpenCode",
+        prompt: fullPrompt(agentPlace),
+        timeoutSec: AGENT_TURN_SEC,
+        // Each commit of the turn names the thread that made it (a Myrel-Thread trailer).
+        ...(publicOrigin && { threadUrl: threadPageUrl(publicOrigin, projectId, threadId) }),
+      });
       // The stored spec keeps only the start of the prompt; the runner gets all of it.
       const stored = (s: TaskSpec, extra: Partial<StoredSpec> = {}): StoredSpec => ({
         ...s,
@@ -1141,7 +1149,7 @@ export class ThreadAgent extends Agent<Env> {
         if (input.requester && !(await userVerified(this.env, input.requester))) throw new Error(UNVERIFIED_MESSAGE);
         const allowed = await canUseSandbox(this.env, projectId);
         if (!allowed.ok) throw new Error(allowed.reason);
-        const origin = await project.publicOrigin();
+        const origin = publicOrigin;
         if (!origin) throw new Error("This server does not know its own address yet, so the sandbox cannot reach it. Its admin needs to set BETTER_AUTH_URL.");
         const model = await projectTaskModel(this.env, projectId, { check: !!this.visualCheckRole() });
         if (!model.ok) throw new Error(model.reason);
