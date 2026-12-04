@@ -24,14 +24,24 @@ function HomePage() {
   const t = useT();
   // Polled so live work and waiting cards stay current; the sidebar shares the same query.
   const { data: projects } = useSuspenseQuery({ ...projectsQuery, refetchInterval: 15_000 });
+  const header = (
+    <PaneHeader>
+      <NavToggle />
+      <h1 className="text-[15px] font-semibold">{t("nav.home")}</h1>
+      {projects.length > 0 && <span className="truncate text-[13px] text-subtle max-sm:hidden">{t("home.subtitle")}</span>}
+    </PaneHeader>
+  );
   return (
     <main className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <PaneHeader>
-        <NavToggle />
-        <h1 className="text-[15px] font-semibold">{t("nav.home")}</h1>
-        {projects.length > 0 && <span className="truncate text-[13px] text-subtle max-sm:hidden">{t("home.subtitle")}</span>}
-      </PaneHeader>
-      {projects.length > 0 ? <HomeCoordinator projects={projects} /> : <FirstProject />}
+      {/* The chat takes the header into its own column, so the ongoing panel beside it reaches the top bar. */}
+      {projects.length > 0 ? (
+        <HomeCoordinator projects={projects} header={header} />
+      ) : (
+        <>
+          {header}
+          <FirstProject />
+        </>
+      )}
     </main>
   );
 }

@@ -178,7 +178,6 @@ export const en = {
   "home.settings.summaryTimezone": "Time zone",
   "home.settings.summaryNow": "Write one now",
   "projects.recent": "Recent updates",
-  "projects.liveMore": { one: "1 more", other: "{count} more" },
   "projects.liveQueued": "Queued",
   "projects.liveDecision": "Needs your decision",
   "projects.liveReview": "Waiting for your review",

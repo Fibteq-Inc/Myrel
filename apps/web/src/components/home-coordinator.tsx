@@ -30,7 +30,7 @@ const IDLE_POLL = 30_000;
  * or waiting, across projects; picking one tags the composer with it. On narrower screens the status line
  * over the composer opens the same list.
  */
-export function HomeCoordinator({ projects }: { projects: Project[] }) {
+export function HomeCoordinator({ projects, header }: { projects: Project[]; header: ReactNode }) {
   const t = useT();
   const queryClient = useQueryClient();
   const { data: chat } = useQuery({
@@ -87,6 +87,7 @@ export function HomeCoordinator({ projects }: { projects: Project[] }) {
   return (
     <div className="flex min-h-0 flex-1">
       <section aria-label={t("home.title")} className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {header}
         <div
           ref={list}
           onScroll={(e) => {
@@ -150,12 +151,16 @@ export function HomeCoordinator({ projects }: { projects: Project[] }) {
   );
 }
 
-/** Beside the chat on wide screens: the threads at work or waiting across the person's projects. */
+/**
+ * Beside the chat on wide screens, from the top bar down: the threads at work or waiting across the
+ * person's projects, all of them, scrolling within the panel.
+ */
 function OngoingPanel({ projects, selected, onPick }: { projects: Project[]; selected: string | null; onPick: (row: LiveThreadRow) => void }) {
   const t = useT();
   return (
-    <aside aria-labelledby="home-ongoing" className="hidden w-[330px] flex-none 2xl:w-[380px] flex-col border-l border-line bg-panel xl:flex">
-      <div className="flex h-11 flex-none items-center gap-2 border-b border-line px-4">
+    <aside aria-labelledby="home-ongoing" className="hidden w-[330px] flex-none flex-col border-l border-line bg-panel xl:flex 2xl:w-[380px]">
+      {/* As tall as the page header beside it, so the title sits in the top bar. */}
+      <div className="flex h-14 flex-none items-center gap-2 border-b border-line px-4">
         <h2 id="home-ongoing" className="text-[13.5px] font-semibold text-fg">
           {t("home.ongoing.title")}
         </h2>

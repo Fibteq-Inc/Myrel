@@ -175,7 +175,6 @@ export const tr: Catalog = {
   "home.settings.summaryTimezone": "Saat dilimi",
   "home.settings.summaryNow": "Şimdi bir tane yaz",
   "projects.recent": "Son gelişmeler",
-  "projects.liveMore": { one: "1 iş daha", other: "{count} iş daha" },
   "projects.liveQueued": "Sırada",
   "projects.liveDecision": "Kararını bekliyor",
   "projects.liveReview": "İncelemeni bekliyor",
