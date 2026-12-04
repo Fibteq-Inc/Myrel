@@ -25,13 +25,19 @@
   <a href="https://github.com/Fibteq-Inc/Myrel/discussions">Discussions</a>
 </p>
 
-![Asking Myrel to speed up a slow page: the coordinator opens a thread, the agent on the person's computer works through its plan, asks which fix to make, makes it and reports back](docs/images/demo.gif)
+![On the home page, someone asks what needs them, then asks for a slow page to be fixed; the home coordinator proposes sending it to the website project, they tap Send, a thread starts, its question is answered from the home page, and the thread finishes](docs/images/demo.gif)
 
 You ask for something in a project's chat. Myrel's **coordinator** opens a **thread** for it, and
 a coding agent takes the task: your own Claude Code, Codex or another CLI in a folder on your
 computer, or an agent in a cloud sandbox. It shows its plan as a live checklist, asks you when a
 choice is yours, opens pull requests, publishes pages and reports back in the thread. The project
-chat stays a short list of what was asked and where each piece of work stands.
+chat stays a short list of what was asked and where each piece of work stands. Above all of your
+projects, the home page has its own **home coordinator**: ask it what waits for you, or ask for work
+and it proposes which project to send it to.
+
+<p align="center">
+  <img src="docs/images/demo-mobile.gif" width="300" alt="The same in the mobile app: asking the home coordinator for a fix, tapping Send on its proposal, answering the thread's question from the home screen and opening the finished thread">
+</p>
 
 > **Status: early.** Everything below runs in production at
 > [myrel.fibteq.io](https://myrel.fibteq.io). Expect breaking changes before 1.0.
@@ -72,7 +78,9 @@ server.
 
 ```mermaid
 flowchart LR
-  you["You and your team"] -- ask --> chat["Project chat"]
+  home["Home coordinator<br/>all of your projects"] -. "forward, after you tap Send" .-> chat
+  you["You and your team"] -- ask --> home
+  you -- ask --> chat["Project chat"]
   chat --> coord["Coordinator<br/>routes, never does the work"]
   coord -- opens --> t1["Thread"]
   coord -- opens --> t2["Thread"]
@@ -81,6 +89,15 @@ flowchart LR
   t1 & t2 -- plan, questions, results --> you
 ```
 
+- **Home coordinator.** Your home page has its own chat above all of your projects. Ask it what
+  waits for you, what finished or how a thread is doing; it reads your projects (only the ones you
+  are a member of) and answers. When you want work done, it proposes a card naming the project
+  and the message; nothing is sent until you tap **Send** (or edit it first), and then it goes to
+  that project's chat as your own message. Tag a project or one of its threads with `@` to send a
+  message straight there; the answer comes back to the home chat, with the thread's progress. Cards
+  waiting for you in any project can be answered from the home page too. The home coordinator never
+  opens threads or answers cards itself. It runs on the server's model, or on a CLI on your own
+  computer, and can write a short morning summary.
 - **Project chat and coordinator.** Each project has one chat. The coordinator reads each ask
   and opens a thread for each piece of work, passes your follow-ups to the right thread, and
   answers quick questions itself. Given a goal, it keeps opening the next piece of work on its own
@@ -139,8 +156,8 @@ flowchart LR
 
 **Team and apps**
 
-- Members and roles per project; a home page with the work going on across your projects and a
-  home chat that passes asks to the right project.
+- Members and roles per project. The home page lists what is going on and what closed recently
+  across your projects, next to the home coordinator's chat.
 - Usage per project and thread: model calls, sandbox minutes and an estimated cost under each reply
   (work on your own computer runs on your CLI's plan and shows none).
 - English and Turkish, light and dark, on web, desktop and Android.
@@ -172,7 +189,7 @@ for something. Before pushing, run `pnpm check:changed`: it type-checks and test
 branch changes and the ones that depend on them. After changing `packages/db/src/schema.ts`, run
 `pnpm db:generate` to create a migration.
 
-The README's GIF and the guide's screenshots come from a local Myrel filled with made-up data:
+The README's GIFs and the guide's screenshots come from a local Myrel filled with made-up data:
 `pnpm --filter @myrel/docs demo-gif` and `pnpm --filter @myrel/docs screenshots` (see
 [apps/docs/README.md](apps/docs/README.md)).
 
