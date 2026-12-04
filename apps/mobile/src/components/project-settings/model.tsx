@@ -1,25 +1,29 @@
 import { useT } from "@myrel/i18n/react";
-import type { ProviderId } from "@myrel/protocol";
+import type { MessageKey } from "@myrel/i18n";
+import { CloudCli, type ProviderId } from "@myrel/protocol";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { ScrollView, View } from "react-native";
+import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSession } from "../../lib/session";
+import { makeStyles } from "../../theme";
 import { Option, Sheet } from "../cli-picker";
 import { Notice, Section, ValueRow } from "../settings-section";
 import { Button, errorMessage, Input } from "../ui";
 import { useProjectSettings } from "./general";
 
 /**
- * The coordinator's provider, model and key, as in the web's "Model and key" tab. Keys are added
- * under the web's Settings → Model keys; here a project picks among the ones the person can see.
+ * "Server and cloud" of the web's Models tab: the provider and key the coordinator (on the server)
+ * and cloud threads use, the coordinator's model and the CLI in the cloud. Keys are added under the
+ * web's Settings → Model keys; here a project picks among the ones the person can see.
  */
 export function ModelSettings({ projectId, canManage }: { projectId: string; canManage: boolean }) {
   const t = useT();
+  const styles = useStyles();
   const { api, server } = useSession();
   const { settings, save } = useProjectSettings(projectId);
   const providers = useQuery({ queryKey: ["providers", server], queryFn: () => api.listProviders() });
   const keys = useQuery({ queryKey: ["keys", server], queryFn: () => api.listKeys() });
-  const [open, setOpen] = useState<"provider" | "key" | null>(null);
+  const [open, setOpen] = useState<"provider" | "key" | "cloudCli" | null>(null);
   const [model, setModel] = useState("");
   const savedModel = settings.data?.model ?? "";
   useEffect(() => setModel(savedModel), [savedModel]);
@@ -44,37 +48,51 @@ export function ModelSettings({ projectId, canManage }: { projectId: string; can
         ? t("projectSettings.serverKey")
         : t("projectSettings.noKey");
   const modelChanged = model.trim() !== (s.model ?? "");
+  // On the server's own provider a cloud turn takes the server's cloud model, not this one.
+  const onServerProvider = !!list && effective === list.serverDefault;
+  const description =
+    s.coordinator.mode === "cli" ? `${t("projectSettings.serverDescription")} ${t("coordinator.modelFallback")}` : t("projectSettings.serverDescription");
 
   return (
     <>
-      <Section title={t("projectSettings.model")} hint={t("projectSettings.modelDescription")}>
+      <Section title={t("projectSettings.server")} hint={description}>
         <ValueRow
           label={t("projectSettings.provider")}
           value={s.provider ? (list?.providers.find((p) => p.id === s.provider)?.name ?? s.provider) : serverDefault}
           onPress={canManage ? () => setOpen("provider") : undefined}
         />
-        <View style={{ gap: 10, paddingTop: 6 }}>
+        <ValueRow label={t("projectSettings.key")} value={keyLabel} onPress={canManage ? () => setOpen("key") : undefined} />
+        <Text style={styles.hint}>{`${t("projectSettings.keyHintBefore")} ${t("settings.keys")}${t("projectSettings.keyHintAfter")}`}</Text>
+        {!s.keyId && info && !info.serverKey && <Notice>{t("projectSettings.missingKey", { provider: info.name })}</Notice>}
+        <View style={{ gap: 8, paddingTop: 6 }}>
+          <Text style={styles.label}>{t("projectSettings.coordinatorModel")}</Text>
           <Input
             value={model}
             onChangeText={setModel}
             editable={canManage}
-            accessibilityLabel={t("projectSettings.model")}
+            accessibilityLabel={t("projectSettings.coordinatorModel")}
             placeholder={info?.defaultModel ?? t("projectSettings.modelPlaceholder")}
             returnKeyType="done"
             onSubmitEditing={() => modelChanged && save.mutate({ model: model.trim() || null })}
           />
-          {info && <Notice>{t("projectSettings.modelHint", { model: info.defaultModel })}</Notice>}
+          {info && (
+            <Text style={styles.hint}>
+              {`${t("projectSettings.modelHint", { model: info.defaultModel })}. ${t(
+                onServerProvider ? "projectSettings.coordinatorModelServer" : "projectSettings.coordinatorModelOwn",
+              )}`}
+            </Text>
+          )}
           {canManage && modelChanged && (
             <Button onPress={() => save.mutate({ model: model.trim() || null })} pending={save.isPending && save.variables?.model !== undefined}>
               {t("settings.saveChanges")}
             </Button>
           )}
         </View>
-      </Section>
-
-      <Section title={t("projectSettings.key")} hint={`${t("projectSettings.keyHintBefore")} ${t("settings.keys")}${t("projectSettings.keyHintAfter")}`}>
-        <ValueRow label={t("projectSettings.key")} value={keyLabel} onPress={canManage ? () => setOpen("key") : undefined} />
-        {!s.keyId && info && !info.serverKey && <Notice>{t("projectSettings.missingKey", { provider: info.name })}</Notice>}
+        <ValueRow
+          label={t("projectSettings.cloudCli")}
+          value={t(`projectSettings.cloudCli.${s.cloudCli}` as MessageKey)}
+          onPress={canManage ? () => setOpen("cloudCli") : undefined}
+        />
         {save.error && <Notice tone="bad">{errorMessage(save.error, t("common.error"))}</Notice>}
       </Section>
 
@@ -122,6 +140,27 @@ export function ModelSettings({ projectId, canManage }: { projectId: string; can
           ))}
         </ScrollView>
       </Sheet>
+      <Sheet open={open === "cloudCli"} onClose={() => setOpen(null)} title={t("projectSettings.cloudCli")} hint={t("projectSettings.cloudCliHint")}>
+        {CloudCli.options.map((cli) => (
+          <Option
+            key={cli}
+            kind="radio"
+            checked={s.cloudCli === cli}
+            title={t(`projectSettings.cloudCli.${cli}` as MessageKey)}
+            onPress={() => {
+              if (cli !== s.cloudCli) save.mutate({ cloudCli: cli });
+              setOpen(null);
+            }}
+          />
+        ))}
+      </Sheet>
     </>
   );
 }
+
+const useStyles = makeStyles((colors) =>
+  StyleSheet.create({
+    label: { color: colors.muted, fontSize: 13, fontWeight: "500" },
+    hint: { color: colors.subtle, fontSize: 13, lineHeight: 18 },
+  }),
+);
