@@ -2,7 +2,7 @@ import { type Message, parseResearch, type ResearchSummary } from "@myrel/protoc
 import { getAgentByName } from "agents";
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { researchBudgetAnswer, researchPath, researchStartAnswer, usd } from "../src/research/research";
+import { approvedStart, namesAmount, researchBudgetAnswer, researchPath, researchStartAnswer, usd } from "../src/research/research";
 import { agentProject, api, mcp, signUp, until } from "./fake-agent";
 
 /**
@@ -106,6 +106,28 @@ describe("research", () => {
     expect(researchBudgetAnswer("Add 5.00 USD", 500)).toBe("raise");
     expect(researchBudgetAnswer("Olanla bitir", 1000)).toBe("finish");
     expect(researchPath("Rakip fiyatları: Özet & Şartlar", new Date("2026-11-13T10:00:00Z"), "tr")).toBe("arastirmalar/2026-11-13-rakip-fiyatlari-ozet-sartlar.md");
+  });
+
+  it("starts without a card only on a recent message of the person the thread works for", () => {
+    const now = Date.parse("2026-12-04T10:00:00Z");
+    const m = { id: "cmsg_1", threadId: null, authorKind: "user", authorId: "u1", body: "Rakipleri araştır, 20 USD ile başlatabilirsin", createdAt: "2026-12-04T09:00:00Z" };
+    const ctx = { threadId: "thr_1", requester: "u1", used: [], budgetCents: 1000, now };
+    expect(approvedStart(m, ctx)).toEqual({ approver: "u1" });
+    expect(approvedStart({ ...m, threadId: "thr_1" }, ctx)).toEqual({ approver: "u1" });
+    // A budget above the default only when the message names it.
+    expect(approvedStart(m, { ...ctx, budgetCents: 2000 })).toEqual({ approver: "u1" });
+    expect(approvedStart(m, { ...ctx, budgetCents: 3000 })).toHaveProperty("refused");
+    // Never another member's words, the agent's own, another thread's, an old one or one used before.
+    expect(approvedStart({ ...m, authorId: "u2" }, ctx)).toHaveProperty("refused");
+    expect(approvedStart(m, { ...ctx, requester: null })).toHaveProperty("refused");
+    expect(approvedStart({ ...m, authorKind: "agent" }, ctx)).toHaveProperty("refused");
+    expect(approvedStart({ ...m, threadId: "thr_2" }, ctx)).toHaveProperty("refused");
+    expect(approvedStart({ ...m, createdAt: "2026-12-02T09:00:00Z" }, ctx)).toHaveProperty("refused");
+    expect(approvedStart(m, { ...ctx, used: ["cmsg_1"] })).toHaveProperty("refused");
+    expect(approvedStart(null, ctx)).toHaveProperty("refused");
+    expect(namesAmount("bütçe 12,50 USD", 1250)).toBe(true);
+    expect(namesAmount("$20 is fine", 2000)).toBe(true);
+    expect(namesAmount("200 USD olmaz", 2000)).toBe(false);
   });
 
   it("asks first, runs on the approver's own key with a budget, and wakes the thread with the report", { timeout: 60_000 }, async () => {
@@ -332,6 +354,50 @@ describe("research", () => {
     expect(done).toMatchObject({ partial: "stopped", stoppedBy: "İsmail", spentCents: 85, summary: "Eksik bir özet." });
     await until(() => prompts.length === 2, "the turn with what it had");
     expect(prompts[1]).toContain("İsmail stopped it");
+    close();
+  });
+  it("starts at once on the person's key when their own message said to start it", { timeout: 60_000 }, async () => {
+    const token = await signUp();
+    await addAnthropicKey(token);
+    const results: string[] = [];
+    let said = "";
+    let agentLine = "";
+    const ask = { title: "Rakip fiyatları", question: "Türkiye'de ekip sohbet uygulamalarının 2026 fiyatlarını karşılaştır, resmî kaynaklarla." };
+    const { project, close } = await agentProject(token, async (turn, index) => {
+      if (index === 0) {
+        // Not the agent's own words: the card asks.
+        results.push((await turn.call("start_research", { ...ask, approved_by: agentLine })).text);
+        // A budget the person did not name: the card asks (and replaces the first one).
+        results.push((await turn.call("start_research", { ...ask, budget_usd: 30, approved_by: said })).text);
+        // Their message, with the budget they named: it starts, and the untapped card goes.
+        results.push((await turn.call("start_research", { ...ask, budget_usd: 20, approved_by: said })).text);
+      }
+    });
+    const me = ((await (await api("/api/auth/get-session", { token })).json()) as { user: { id: string } }).user.id;
+    const projectAgent = await getAgentByName(env.PROJECT_AGENT, project.id);
+    const messages = async (threadId: string) => (await projectAgent.getMessagesAfter(0, 500)).messages.filter((m: Message) => m.threadId === threadId);
+    const root = await projectAgent.sendMessage({ threadId: null, authorKind: "user", authorId: me, body: "Rakip fiyatlarını araştır, 20 USD bütçeyle araştırma başlatabilirsin." });
+    said = root.id;
+    agentLine = (await projectAgent.sendMessage({ threadId: null, authorKind: "agent", authorId: "coordinator", body: "Araştırmayı başlatıyorum." })).id;
+    const thread = await projectAgent.createThread(root.id, "Fiyatlar");
+    const before = fakeClaude.requests.length;
+    await (await getAgentByName(env.THREAD_AGENT, thread.id)).start({ projectId: project.id, threadId: thread.id, brief: "Research competitor prices; the person said to start it." });
+    await until(() => results.length === 3, "the research calls");
+    expect(results[0]).toContain("It did not start without asking: it is not a person's message.");
+    expect(results[1]).toContain("needs the person to name it");
+    expect(results[2]).toContain("started at once on İsmail's own Anthropic key");
+    const created = fakeClaude.requests.find((r, i) => i >= before && r.method === "POST" && r.path === "/v1/sessions")!;
+    expect(created.key).toBe("sk-ant-api03-test-key");
+    expect(created.body!.budget).toEqual({ type: "limit", max_list_cost: { amount: "2000", currency: "USD" } });
+    const line = await until(async () => (await messages(thread.id)).find((m) => parseResearch(m.body)), "the research card");
+    expect(parseResearch(line.body)).toMatchObject({ status: "running", budgetCents: 2000, approverName: "İsmail" });
+    // The cards asked before it started were withdrawn: none is left to tap.
+    const left = (await messages(thread.id)).filter((m) => m.authorKind === "agent" && m.body.includes("```decision"));
+    expect(left).toHaveLength(0);
+    // Stop works as for a research started from its card.
+    const stop = await api(`/api/projects/${project.id}/research/${parseResearch(line.body)!.id}/stop`, { method: "POST", token, body: "{}" });
+    expect(stop.status).toBe(204);
+    expect(fakeClaude.session!.interrupted).toBe(true);
     close();
   });
 });

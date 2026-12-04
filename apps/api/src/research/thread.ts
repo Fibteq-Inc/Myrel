@@ -23,6 +23,7 @@ import {
   startResearch,
 } from "./managed";
 import {
+  approvedStart,
   nextPollSec,
   noteReport,
   RESEARCH_DEFAULT_BUDGET_USD,
@@ -77,23 +78,73 @@ export function readResearch(host: ResearchHost): ResearchState | null {
   return JSON.parse(host.getMeta("research") ?? "null") as ResearchState | null;
 }
 
-/** start_research: the card that asks people first. The research starts when someone taps "Start" (answerResearch). */
+/**
+ * start_research: the card that asks people first; the research starts when someone taps "Start"
+ * (answerResearch). When the agent names the message in which the person the thread works for
+ * already said to start it (approved_by), it starts at once on their key instead (approvedStart).
+ */
 export async function requestResearch(host: ResearchHost, input: ResearchRequest, reply: (text: string, needs?: ReplyNeeds) => Promise<Message>): Promise<string> {
   const open = readResearch(host);
   if (open && open.status !== "asking") return `The research "${open.title}" is still running; its report will wake you. One research at a time: end your turn.`;
-  // Nothing was spent on a card nobody tapped yet: a new one (another question or budget) takes its place.
-  if (open) await withdrawAsk(host, open);
   const budgetCents = Math.round((input.budgetUsd ?? RESEARCH_DEFAULT_BUDGET_USD) * 100);
   const why = input.why?.trim() ?? "";
   const draft = { title: input.title.trim(), question: input.question.trim(), budgetCents, ...(why && { why }) };
+  let refused = "";
+  if (input.approvedBy) {
+    const started = await startApproved(host, { id: createId("research"), ...draft, status: "asking" }, input.approvedBy, open);
+    if (started.ok) return started.text;
+    refused = started.text;
+  }
+  // Nothing was spent on a card nobody tapped yet: a new one (another question or budget) takes its place.
+  const current = readResearch(host);
+  if (current?.status === "asking") await withdrawAsk(host, current);
   const m = await reply(researchAskMessage(draft, why, host.language()), "decision");
   host.setMeta("research", JSON.stringify({ id: createId("research"), ...draft, status: "asking", askMessageId: m.id } satisfies ResearchState));
-  return `A card asks people to start the research "${draft.title}" (up to ${usd(budgetCents, "en")}, paid from the own Anthropic key of whoever approves it).${open ? ` It replaces the card for "${open.title}", which nobody had started.` : ""} End your turn now: once it runs, its report wakes you. If they decline or write something else instead, their message wakes you, and you may ask again.`;
+  return `${refused}A card asks people to start the research "${draft.title}" (up to ${usd(budgetCents, "en")}, paid from the own Anthropic key of whoever approves it).${current?.status === "asking" ? ` It replaces the card for "${current.title}", which nobody had started.` : ""} End your turn now: once it runs, its report wakes you. If they decline or write something else instead, their message wakes you, and you may ask again.`;
+}
+
+/**
+ * Starts a research the person already said to start in their message `messageId`, on their own
+ * key, with no card. ok: false when the message does not count or the start failed; the text then
+ * says why and a card asks instead.
+ */
+async function startApproved(host: ResearchHost, draft: ResearchState, messageId: string, open: ResearchState | null): Promise<{ ok: boolean; text: string }> {
+  const { projectId, threadId } = host.ids();
+  const project = await getAgentByName(host.env.PROJECT_AGENT, projectId);
+  const used = JSON.parse(host.getMeta("research_approvals") ?? "[]") as string[];
+  const check = approvedStart(await project.getMessage(messageId), { threadId, requester: host.getMeta("requester") || null, used, budgetCents: draft.budgetCents });
+  if ("refused" in check) return { ok: false, text: `It did not start without asking: ${check.refused}. ` };
+  // A second call while the first one is still starting it starts nothing more.
+  const starting = Number(host.getMeta("research_starting") ?? 0);
+  if (Date.now() - starting < 2 * 60_000) return { ok: true, text: `The research is already starting. End your turn: its report wakes you.` };
+  host.setMeta("research_starting", String(Date.now()));
+  let failed: string | null;
+  try {
+    // The message is spent even when the start fails: a card asks from then on.
+    host.setMeta("research_approvals", JSON.stringify([...used, messageId].slice(-20)));
+    failed = await begin(host, draft, check.approver);
+  } finally {
+    host.deleteMeta("research_starting");
+  }
+  if (failed) {
+    await project.sendMessage({ threadId, authorKind: "system", authorId: SYSTEM_ID, body: failed });
+    return { ok: false, text: `It did not start on their key (the thread shows why). ` };
+  }
+  // A card nobody tapped is no longer needed: this one runs.
+  if (open?.status === "asking" && open.askMessageId) {
+    await project.editMessage(open.askMessageId, researchWithdrawnMessage(open, host.language())).catch((err) => console.warn("research card not withdrawn", err));
+  }
+  const started = readResearch(host);
+  return {
+    ok: true,
+    text: `The research "${draft.title}" started at once on ${started?.approverName ?? "their"}'s own Anthropic key, up to ${usd(draft.budgetCents, "en")}, since their message said to start it; no card asked again. Its card in the thread shows the progress and a Stop button. End your turn now: its report wakes you.`,
+  };
 }
 
 /** Takes the start card off the screen (its options go) and the ask off the record, for one that replaces it. */
 async function withdrawAsk(host: ResearchHost, state: ResearchState): Promise<void> {
   host.deleteMeta("research");
+  if (!state.askMessageId) return;
   const project = await getAgentByName(host.env.PROJECT_AGENT, host.ids().projectId);
   await project.editMessage(state.askMessageId, researchWithdrawnMessage(state, host.language())).catch((err) => console.warn("research card not withdrawn", err));
 }
