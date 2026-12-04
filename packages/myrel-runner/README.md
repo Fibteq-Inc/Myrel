@@ -21,6 +21,18 @@ Antigravity CLI, OpenCode, Hermes Agent, Cursor CLI, Muse Code, Kimi Code or Qwe
 
 Requires Node 22+ and at least one of `claude`, `codex`, `agy` (Antigravity CLI), `opencode`, `hermes` (Hermes Agent), `cursor-agent` (Cursor CLI), `muse` (Muse Code), `kimi` (Kimi Code) or `qwen` (Qwen Code) on your `PATH`, already signed in. The runner looks for them again every few minutes, so one you install later shows up without a restart; on Windows it also reads the PATH saved in your user settings and the usual npm, pnpm, Scoop and winget folders, and on macOS and Linux the usual install folders (`~/.local/bin`, `~/.opencode/bin`, `~/.bun/bin`, `~/.npm-global/bin`, pnpm's and Volta's). `myrel-runner status` lists the CLIs it could not find and why.
 
+On macOS and Linux one command does it all: it uses the Node.js on your `PATH` or downloads Node.js 24 into
+`~/.myrel-runner/node` (no sudo), pairs the computer, installs the background service below and adds a
+`myrel-runner` command in `~/.myrel-runner/bin`. Myrel > Devices shows it with your code filled in; every Myrel
+server serves the script at `/install.sh` ([source](../../apps/web/public/install.sh)), and running it again
+updates the runner.
+
+```sh
+curl -fsSL https://myrel.example.com/install.sh | sh -s -- ABCD-1234 --server https://myrel.example.com
+```
+
+The same by hand, and on Windows:
+
 ```sh
 npx myrel-runner pair ABCD-1234 --server https://myrel.example.com   # code from Myrel > Devices
 npx myrel-runner service install                                      # runs now and at every login

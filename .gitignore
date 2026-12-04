@@ -11,3 +11,7 @@ dist/
 coverage/
 .wrangler.test.jsonc
 .wrangler.ee-test.jsonc
+
+# Written by scripts/self-host.mjs for your own server
+.self-host.json
+wrangler.self-host.jsonc

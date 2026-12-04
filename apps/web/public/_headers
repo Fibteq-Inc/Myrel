@@ -5,3 +5,9 @@
   Content-Security-Policy: frame-ancestors 'none'; object-src 'none'; base-uri 'self'
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
+
+# Setup scripts (install.sh: a computer's runner; self-host.sh: your own server). Short cache so fixes reach people soon.
+/install.sh
+  Cache-Control: public, max-age=300
+/self-host.sh
+  Cache-Control: public, max-age=300
