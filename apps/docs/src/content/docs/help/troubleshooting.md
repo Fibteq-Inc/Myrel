@@ -35,7 +35,7 @@ Open it to read the error, then reply to try again. If it keeps failing, start a
 
 ### The update didn't work
 
-If a new runner version doesn't start, the computer goes back to the previous version and the **Devices** card says why. Choose **Try again**, or run `npx myrel-runner@latest update` on the computer.
+If a new runner version doesn't start, the computer goes back to the previous version and the computer's page in **Devices** says why. Choose **Try again**, or run `npx myrel-runner@latest update` on the computer.
 
 ### Still stuck?
 
