@@ -66,5 +66,13 @@ Each run signs up a new made-up user, so the local database can be reused. After
 run it again and commit the new pictures with the change.
 
 The README's GIF (`docs/images/demo.gif`) comes from the same setup: `pnpm --filter @myrel/docs
-demo-gif` plays one ask from the project chat to a resolved thread, records it and writes the GIF
-with sharp. Set `MYREL_WEB` when the web app is not on `http://localhost:5173`.
+demo-gif` plays an ask on the home page, from the home coordinator's proposal to a resolved thread,
+records it and writes the GIF with sharp. Set `MYREL_WEB` when the web app is not on
+`http://localhost:5173`.
+
+`docs/images/demo-mobile.gif` is the same story in the mobile app, recorded from its web build at a
+phone's size. That build is only for the recording: add `react-native-web` to `apps/mobile` without
+committing it, stand in for push and the keychain with untracked `src/lib/push.web.ts` and
+`src/lib/platform.web.ts` (no-op push; the keychain store replaced by the plain one), run
+`EXPO_PUBLIC_MYREL_SERVER=<address> npx expo start --web`, and serve the app and `/api` from that
+one address (a small proxy will do). Then run the script with `MYREL_MOBILE=<address>`.
