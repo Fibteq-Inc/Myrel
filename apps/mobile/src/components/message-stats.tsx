@@ -1,5 +1,5 @@
 import { useI18n } from "@myrel/i18n/react";
-import { CLI_NAMES, type MessageStats } from "@myrel/protocol";
+import { CLI_NAMES, COORDINATOR_FALLBACK_REASONS, type CoordinatorFallback, type MessageStats } from "@myrel/protocol";
 import { Cloud, Laptop } from "lucide-react-native";
 import { useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
@@ -29,6 +29,7 @@ export function MessageStatsLine({ stats }: { stats: MessageStats }) {
   const local = stats.runtime === "local";
   const RuntimeIcon = local ? Laptop : Cloud;
   const harness = task?.harness ?? stats.harness;
+  const { fallback } = stats;
   const parts = [
     modelName(task?.model ?? stats.model),
     harness ? harnessName(harness) : null,
@@ -49,12 +50,20 @@ export function MessageStatsLine({ stats }: { stats: MessageStats }) {
       >
         <RuntimeIcon size={12} color={colors.subtle} />
         <Text style={styles.text} numberOfLines={1}>
-          {stats.computer ?? t(local ? "stats.local" : "stats.cloud")} · {parts.join(" · ")}
+          {stats.computer ?? t(local ? "stats.local" : "stats.cloud")} ·{" "}
+          {fallback && (
+            <Text style={{ color: colors.warn }}>
+              {t("stats.fallback", { cli: fallbackCli(fallback, t) })} ·{" "}
+            </Text>
+          )}
+          {parts.join(" · ")}
         </Text>
       </Pressable>
       {open && (
         <View style={styles.box}>
           {task && <Row label={t("stats.task")} value={task.title} />}
+          {fallback && <Row label={t("stats.fallbackWhy")} value={fallbackReason(fallback, t)} wrap />}
+          {!!fallback?.detail && <Row label={t("stats.fallbackDetail")} value={fallback.detail} mono wrap />}
           {!!stats.computer && <Row label={t("stats.computer")} value={stats.computer} />}
           {stats.harness && <Row label={t("stats.harness")} value={harnessName(stats.harness)} />}
           {!!stats.model && <Row label={t("stats.model")} value={modelName(stats.model)} mono />}
@@ -71,12 +80,26 @@ export function MessageStatsLine({ stats }: { stats: MessageStats }) {
   );
 }
 
-function Row({ label, value, mono: isMono = false }: { label: string; value: string; mono?: boolean }) {
+type Translate = ReturnType<typeof useI18n>["t"];
+
+/** The CLI a coordinator was set to run with, by name. */
+function fallbackCli(fallback: CoordinatorFallback, t: Translate) {
+  return fallback.cli ? harnessName(fallback.cli) : t("stats.fallbackCli");
+}
+
+/** Why the server's model wrote a coordinator message instead of its CLI, in a sentence. */
+function fallbackReason(fallback: CoordinatorFallback, t: Translate) {
+  const known = (COORDINATOR_FALLBACK_REASONS as readonly string[]).includes(fallback.reason);
+  const reason = (known ? fallback.reason : "other") as (typeof COORDINATOR_FALLBACK_REASONS)[number] | "other";
+  return t(`stats.fallback.${reason}`, { cli: fallbackCli(fallback, t), computer: fallback.computer ?? t("stats.fallbackComputer") });
+}
+
+function Row({ label, value, mono: isMono = false, wrap = false }: { label: string; value: string; mono?: boolean; wrap?: boolean }) {
   const styles = useStyles();
   return (
     <View style={styles.row}>
       <Text style={styles.label}>{label}</Text>
-      <Text style={[styles.value, isMono && { fontFamily: mono, fontSize: 11 }]} numberOfLines={1}>
+      <Text style={[styles.value, isMono && { fontFamily: mono, fontSize: 11 }]} numberOfLines={wrap ? undefined : 1}>
         {value}
       </Text>
     </View>

@@ -9,7 +9,14 @@ import {
   type ProjectState,
   type SocketStatus,
 } from "@myrel/client";
-import { type CliId, type ClientEventInput, CONVERSATION_PAGE_SIZE, type ConversationPage, type Message } from "@myrel/protocol";
+import {
+  type CliId,
+  type ClientEventInput,
+  CONVERSATION_PAGE_SIZE,
+  type ConversationPage,
+  type DecisionPick,
+  type Message,
+} from "@myrel/protocol";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { api, queryClient, runnersQuery, workspaceQuery } from "./api";
 
@@ -110,17 +117,19 @@ export function useProject(projectId: string) {
   }, [projectId, ready, state]);
 
   const send = useCallback(
-    (body: string, threadId: string | null = null, attachments: string[] = [], clis: CliId[] = []) =>
-      socketRef.current?.sendMessage(body, { threadId, attachments, clis }),
+    (body: string, threadId: string | null = null, attachments: string[] = [], clis: CliId[] = [], pick?: DecisionPick) =>
+      socketRef.current?.sendMessage(body, { threadId, attachments, clis, pick }),
     [],
   );
   const emit = useCallback((event: ClientEventInput) => socketRef.current?.send(event), []);
-  /** Loads a thread's tasks with their earlier terminal output, and the pull requests they opened. */
+  /** Loads a thread's tasks (the open ones with their terminal output) and the pull requests they opened. */
   const loadTasks = useCallback(
     async (threadId: string) => {
-      const [tasks, pullRequests] = await Promise.all([api.listTasks(projectId, threadId), api.listPullRequests(projectId, threadId)]);
-      dispatch({ type: "tasks", tasks });
-      dispatch({ type: "pullRequests", pullRequests });
+      // Each lands on its own: a slow task list does not hold back the pull requests (and their count).
+      await Promise.all([
+        api.listTasks(projectId, threadId).then((tasks) => dispatch({ type: "tasks", tasks })),
+        api.listPullRequests(projectId, threadId).then((pullRequests) => dispatch({ type: "pullRequests", pullRequests })),
+      ]);
     },
     [projectId],
   );

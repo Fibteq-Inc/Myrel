@@ -7,7 +7,9 @@ requests through the same app, and the webhook keeps each pull request a thread 
 date: the thread shows its CI, review, conflict and merge state live, and its agent is woken
 when CI fails, someone asks for changes or comments, it starts to conflict with its base
 branch, or it is merged or closed. GitHub sends no event for a new conflict, so a push to a
-branch makes Myrel look again at the open pull requests that merge into it.
+branch makes Myrel look again at the open pull requests that merge into it. The same webhook
+runs routines set up to run on GitHub events (CI failing on a branch, a new pull request, a
+comment mentioning a phrase, an issue opened, assigned or labelled).
 
 ## Quick setup
 
@@ -52,7 +54,12 @@ Replace `https://myrel.example.com` with your server's public address.
 | Workflows | Read and write (so agents can push changes to `.github/workflows`) |
 
 **Subscribe to events:** Pull request, Pull request review, Pull request review comment,
-Issue comment, Push, Check run, Repository. Installation events are always sent.
+Issue comment, Issues, Push, Check run, Repository. Installation events are always sent.
+
+An app made before routines could run on issue events lacks **Issues**: on the app's page open
+**Permissions & events**, tick **Issues** under *Subscribe to events* and save. Each installation's
+owner then accepts the change on GitHub (Settings → Applications → the app → review the request);
+until they do, issue routines in their repositories never run. Nothing else needs it.
 
 **Where can this GitHub App be installed?** "Only on this account" for a private server,
 "Any account" if other people's accounts will connect.
@@ -106,6 +113,10 @@ signed-in session. The desktop and mobile apps will get their own flow.
   opened it, the only one `close_pull_request` lets close it, and deletes its branch after a card). A finished task's pull
   request is tracked; webhook events for it update its state, reach clients as `pr.updated`
   and wake the thread's agent when something needs it.
+- `routine-events.ts`: routines that run on GitHub events. A delivery is boiled down to one event
+  (only from people with a hand in the repository; bots and pull requests Myrel's threads follow
+  never count) and sent to each project with the repository, whose routines match it, ask the
+  server's model about an "only if" condition, and run at most `ROUTINE_EVENTS_PER_HOUR` times an hour.
 - `../routes/github.ts`: `/api/github` (status, connect, callback, repos, webhook).
 - `../routes/projects.ts`: `/api/projects/:id/repos`.
 

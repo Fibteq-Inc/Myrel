@@ -1,4 +1,5 @@
-import { type Goal, GOAL_MAX_THREADS, GOAL_MAX_WAKES, nextCronRun, Timestamp } from "@myrel/protocol";
+import { budgetShare, type Goal, GOAL_MAX_THREADS, GOAL_MAX_WAKES, nextCronRun, Timestamp, type UsageBudget } from "@myrel/protocol";
+import { spendText } from "./thread-budget";
 import { z } from "zod";
 import { type Tool, tool } from "../llm";
 
@@ -20,7 +21,17 @@ export function defaultGoalUntil(timezone: string, now: Date): Date {
   return nextCronRun("0 8 * * *", timezone, now) ?? new Date(now.getTime() + 12 * 60 * 60 * 1000);
 }
 
-export const GOAL_GUIDE = `Standing goals: when a person asks you to keep going on your own for a while ("sabaha kadar devam et, işi bitir", "keep at it until it is done", "work through the night"), call set_goal on their message, in the same turn as starting the first threads. Without a goal you are only woken by new messages, so the work would stop once the first threads finish. While a goal is open, you are woken when the last open thread finishes (and on a check every half hour): look at what the finished threads delivered and what the goal still needs, then start the next piece of work (post one line naming it with post_message, then start_thread on that post) or, when the goal is reached or nothing useful is left, call finish_goal with a short summary for the person. Never set a goal on your own initiative, only on a person's ask. A person saying stop ends it with finish_goal. A goal approves nothing: irreversible steps (deploys, merges, sending outside the project, spending) still need the person in the thread.`;
+export const GOAL_GUIDE = `Standing goals: when a person asks you to keep going on your own for a while ("sabaha kadar devam et, işi bitir", "keep at it until it is done", "work through the night"), call set_goal on their message, in the same turn as starting the first threads. Without a goal you are only woken by new messages, so the work would stop once the first threads finish. While a goal is open, you are woken when no thread works any more: the last open thread finished, or every open one sits idle with no turn running (and on a check every half hour): give each idle thread that waits on you what it waits for, look at what the finished threads delivered and what the goal still needs, then start the next piece of work (post one line naming it with post_message, then start_thread on that post) or, when the goal is reached or nothing useful is left, call finish_goal with a short summary for the person. Never set a goal on your own initiative, only on a person's ask. A person saying stop ends it with finish_goal. A goal approves nothing: irreversible steps (deploys, merges, sending outside the project, spending) still need the person in the thread.`;
+
+/** The goal used up its budget (the coordinator's turns and its threads' together). */
+export function goalBudgetOut(goal: Goal): boolean {
+  return (budgetShare(goal.budget, goal.spent) ?? 0) >= 1;
+}
+
+/** Used against its budget, for people and the coordinator: "4.2M / 5M tokens · $3.10 / $5.00". */
+export function goalSpendText(goal: Goal, language = "en"): string {
+  return goal.budget ? spendText(goal.budget, goal.spent, language) : "";
+}
 
 /** How the coordinator sees the open goal. */
 export function renderGoal(goal: Goal, names: Record<string, string>): string {
@@ -28,13 +39,19 @@ export function renderGoal(goal: Goal, names: Record<string, string>): string {
     `"${goal.text}"`,
     `Asked by ${names[goal.createdBy] ?? goal.createdBy} at ${goal.createdAt}; ends at ${goal.until}.`,
     `Automatic wakes ${goal.wakes}/${GOAL_MAX_WAKES}, threads opened ${goal.threads}/${GOAL_MAX_THREADS}.`,
-  ].join("\n");
+    goal.budget
+      ? `Budget (your turns and the threads you opened for it): ${goalSpendText(goal)}.${goalBudgetOut(goal) ? " It is used up: start no new work for it." : " Keep the work within it: when it is used up, the goal ends."}`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 /** The goal operations the coordinator's tools act through (backed by the ProjectAgent). */
 export type GoalHost = {
   /** Opens (or replaces) the goal, posts its line in the project chat and arms the fallback check. */
-  setGoal(input: { messageId: string; text: string; until: Date; line: string }): Promise<Goal>;
+  /** budget: what the person named; undefined: the project's goal budget (off by default); null: none. */
+  setGoal(input: { messageId: string; text: string; until: Date; line: string; budget?: UsageBudget | null }): Promise<Goal>;
   /** Closes the open goal and posts the summary. Throws when none is open. */
   finishGoal(summary: string): Promise<void>;
   defaultTimezone: string;
@@ -55,14 +72,29 @@ export function goalTools(host: GoalHost): Tool[] {
           .min(1)
           .max(300)
           .describe("One short line for the project chat in the person's language: what you will keep doing and until when."),
+        budget_tokens: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe("Only when the person named a token budget for it: the most tokens it may use in all (your turns and its threads')."),
+        budget_usd: z
+          .number()
+          .positive()
+          .max(100000)
+          .optional()
+          .describe("Only when the person named a money budget for it, in US dollars. Without either, the project's goal budget applies."),
       }),
-      run: async ({ message_id, goal, until, line }) => {
+      run: async ({ message_id, goal, until, line, budget_tokens, budget_usd }) => {
         const now = new Date();
         const end = until ? new Date(until) : defaultGoalUntil(host.defaultTimezone, now);
         if (end.getTime() <= now.getTime()) throw new Error("That end time is already in the past.");
         const capped = new Date(Math.min(end.getTime(), now.getTime() + GOAL_MAX_MS));
-        const set = await host.setGoal({ messageId: message_id, text: goal, until: capped, line });
-        return `Goal open until ${set.until}. Start its first threads now if you have not yet.`;
+        const named = budget_tokens !== undefined || budget_usd !== undefined;
+        const budget = named ? { tokens: budget_tokens ?? null, costMicros: budget_usd !== undefined ? Math.round(budget_usd * 1e6) : null } : undefined;
+        const set = await host.setGoal({ messageId: message_id, text: goal, until: capped, line, budget });
+        const within = set.budget ? ` Its budget: ${goalSpendText(set)}; when it is used up, the goal ends.` : "";
+        return `Goal open until ${set.until}.${within} Start its first threads now if you have not yet.`;
       },
     }),
     tool({

@@ -2,7 +2,7 @@
 
 Connects your computer to a Myrel server, so a project can work in one of your
 local folders with the coding CLI you already use: Claude Code, Codex CLI,
-Antigravity CLI, OpenCode, Hermes Agent, Cursor CLI, Muse Code or Kimi Code.
+Antigravity CLI, OpenCode, Hermes Agent, Cursor CLI, Muse Code, Kimi Code or Qwen Code.
 
 - It opens an **outbound** WebSocket to the server. No port is opened, and it works behind NAT.
 - The server sends a task (a folder, a CLI and a prompt). The runner starts the CLI in that folder, streams its
@@ -19,7 +19,7 @@ Antigravity CLI, OpenCode, Hermes Agent, Cursor CLI, Muse Code or Kimi Code.
 
 ## Use
 
-Requires Node 22+ and at least one of `claude`, `codex`, `agy` (Antigravity CLI), `opencode`, `hermes` (Hermes Agent), `cursor-agent` (Cursor CLI), `muse` (Muse Code) or `kimi` (Kimi Code) on your `PATH`, already signed in. The runner looks for them again every few minutes, so one you install later shows up without a restart; on Windows it also reads the PATH saved in your user settings and the usual npm, pnpm, Scoop and winget folders. `myrel-runner status` lists the CLIs it could not find and why.
+Requires Node 22+ and at least one of `claude`, `codex`, `agy` (Antigravity CLI), `opencode`, `hermes` (Hermes Agent), `cursor-agent` (Cursor CLI), `muse` (Muse Code), `kimi` (Kimi Code) or `qwen` (Qwen Code) on your `PATH`, already signed in. The runner looks for them again every few minutes, so one you install later shows up without a restart; on Windows it also reads the PATH saved in your user settings and the usual npm, pnpm, Scoop and winget folders, and on macOS and Linux the usual install folders (`~/.local/bin`, `~/.opencode/bin`, `~/.bun/bin`, `~/.npm-global/bin`, pnpm's and Volta's). `myrel-runner status` lists the CLIs it could not find and why.
 
 ```sh
 npx myrel-runner pair ABCD-1234 --server https://myrel.example.com   # code from Myrel > Devices
@@ -45,7 +45,7 @@ cache) and registers it to start at login:
 | Linux | systemd user service `myrel-runner.service` | `journalctl --user -u myrel-runner` |
 | Windows | `myrel-runner.vbs` in the Startup folder | `~/.myrel-runner/runner.log` |
 
-It keeps the `PATH` of the terminal you install it from, which is where it finds `claude`, `codex` and `agy`.
+It keeps the `PATH` of the terminal you install it from, which is where it finds `claude`, `codex` and `agy`, then the usual install folders.
 On macOS and Linux it restarts after a crash, but not after a clean stop (the computer was removed in Myrel, or
 `myrel-runner start` was run somewhere else with the same pairing). `myrel-runner update` installs the newest version
 from npm and restarts the background runner on it once its running tasks finish (at most 10 minutes; `--now` restarts
@@ -99,6 +99,28 @@ automatically, with its branch. `myrel-runner worktrees` lists them, `worktrees 
 `worktrees remove <path or branch>` removes one, and `worktrees off` makes threads work in the folder itself again.
 Read-only tasks (`--access read`) always run in the folder itself.
 
+### More than one Claude Code account
+
+A thread can run with another Claude Code login than your own, e.g. a work account next to your personal one.
+Each login lives in a config folder of its own, which Claude Code takes from `CLAUDE_CONFIG_DIR`
+([its own way](https://code.claude.com/docs/en/authentication) to sign in with several accounts):
+
+```sh
+myrel-runner claude add "Work"                # a new folder, ~/.myrel-runner/claude/work, then Claude Code's own sign-in
+myrel-runner claude add "Work" --dir ~/.claude-work   # or a folder you already signed in with
+myrel-runner claude rename default "Personal"  # name your own login (~/.claude) too
+myrel-runner claude list                       # each login, its folder and whether it is signed in
+myrel-runner claude login "Work"               # sign in again, e.g. after its login expired
+myrel-runner claude remove "Work"              # forget it; its folder (and login) stays until you delete it
+```
+
+The sign-in is Claude Code's own `claude auth login`: the login stays in that folder, and neither the runner nor
+Myrel ever reads or keeps it. The runner only tells Myrel each account's name, and its usage limits as Claude Code
+reports them in a turn with it. A thread that chose an account runs Claude Code with its folder; its sessions are
+kept apart from your own login's, so a thread that switches accounts starts a new session (with the thread's
+history). A new folder has none of your `~/.claude` settings, hooks or plugins. Use accounts that are all yours:
+Claude's consumer terms do not allow sharing a login with someone else. Needs runner 0.34.0 or newer.
+
 ### What the CLI may do
 
 `myrel-runner start --access <level>`, or for the background runner `myrel-runner service install --access <level>` or
@@ -108,19 +130,24 @@ Read-only tasks (`--access read`) always run in the folder itself.
 |---|---|---|---|---|---|---|
 | `read` | `--permission-mode plan` | `--sandbox read-only` | `--mode plan` | edit and bash denied | `--mode ask` | `--approval-mode never --disable-write --disable-shell` |
 | `edit` (default) | `--permission-mode acceptEdits` | `--sandbox workspace-write` | `--mode accept-edits` | edit allowed, bash denied | `--sandbox enabled` | `--approval-mode never --trust-workspace` |
-| `auto` | `--permission-mode auto` | `--sandbox workspace-write` | `--mode accept-edits` | edit allowed, bash denied | `--sandbox enabled` | `--approval-mode never --trust-workspace` |
+| `auto` | `--permission-mode auto` | `--sandbox workspace-write` | `--mode accept-edits` | edit allowed, each command reviewed (OpenCode 2; denied on 1) | `--sandbox enabled` | `--approval-mode never --trust-workspace` |
 | `full` | `--permission-mode bypassPermissions` | `--sandbox danger-full-access` | `--dangerously-skip-permissions` | edit and bash allowed, `--auto` | `--force --sandbox disabled` | `--yolo` |
 
 With `auto`, Claude Code's auto mode decides which steps are safe to run (tests, git commit, builds) and runs them;
-the ones it would ask about come to you as a card in the thread. Your Claude account must have auto mode. For Codex
-and Antigravity CLI `auto` is the same as `edit` (Antigravity's own auto mode needs its terminal sandbox and is
-missing on business accounts).
+the ones it would ask about come to you as a card in the thread. Your Claude account must have auto mode. Codex uses
+**Approve for me** (`approvalsReviewer: "auto_review"`): its reviewer evaluates sandbox-boundary approvals while
+the main agent stays in `workspace-write`. This requires a Codex app server with auto-review support (verified with
+Codex 0.166.0); if it does not enable the reviewer, the task stops with an update instruction. `MYREL_CODEX_EXEC=1`
+and older versions without an app server cannot run Codex auto access; choose `edit` to use exec instead.
+For Antigravity CLI `auto` is the same as `edit` (its own auto mode needs its terminal sandbox and is missing on
+business accounts).
 
 Codex runs as its app server (`codex app-server`, one process per turn) where the installed Codex has one, and as
 `codex exec --json` otherwise. The sandbox is the same either way (the table above). As a thread's agent with `edit`
 or `auto`, the app server runs with approval policy `on-request`: a step its sandbox does not allow (a command that
-needs the network such as `git push`, a file outside the folders) comes to you as the same card Claude Code's
-questions use, and the step waits for your answer. With `read` and `full`, and with `codex exec`, nothing is asked:
+needs the network such as `git push`, a file outside the folders) is reviewed by Codex with `auto`, or comes to you
+as a card with `edit`. Switching from `auto` to `edit` restores manual approval even when resuming a session.
+With `read` and `full`, and with `codex exec`, nothing is asked:
 such a step fails and the run goes on. Stopping a turn from Myrel interrupts it the way Codex's own Stop does, so the
 session is whole for the next turn. A message you write in the thread while it works goes into the running turn at
 once (`turn/steer`, runner 0.23.0 or later), instead of with its next call to one of Myrel's tools. Set `MYREL_CODEX_EXEC=1` in the runner's environment to keep `codex exec`.
@@ -143,11 +170,24 @@ and Myrel's tools, and a run that still stops says which permission stopped it. 
 commands, or allow single ones under `permissions.allow` in `~/.gemini/antigravity-cli/settings.json` (e.g.
 `command(git)`).
 
-OpenCode has no sandbox for commands either, so below `full` its bash tool is denied: OpenCode then does not
-offer it at all, and the run goes on with files and Myrel's tools. Anything else that would ask (for example a
-permission you set to `ask` yourself) is declined and the run goes on too
-(`experimental.continue_loop_on_deny`). With `full`, `--auto` approves what would ask, but rules you set to `deny`
-still hold.
+OpenCode has no sandbox for commands either, so with `read` and `edit` its command tool is denied: OpenCode then does
+not offer it at all, and the run goes on with files and Myrel's tools. With `auto` on OpenCode 2 (runner 0.41.0 or
+later; verified with 2.4.0) a plugin the runner adds for the run judges each command before it runs, with the model
+picked for it in Myrel (the project's, else your account's) or the run's own: one extra model call per command, on
+your OpenCode account. From runner 0.42.0, commands that only look at the project's folders and repeats of one
+already allowed in the turn need no call. Ordinary development work runs, and what the model is unsure about comes to
+you as a card in the thread. `sudo`, SSH, keys, force pushes and publishing always do. The review reads the command,
+not what it does, and there is still no sandbox, so a command it allows runs with your rights. On OpenCode 1, `auto` is the same as `edit`. Anything else that would ask (for example a
+permission you set to `ask` yourself) is declined; on OpenCode 1 the run goes on too
+(`experimental.continue_loop_on_deny`). OpenCode 2 dropped that flag and allows folders outside the project by
+default, so there the runner writes OpenCode 2's native permission rules instead: below `full`, folders outside
+the project's stay closed except the ones the run was given. With `full`, `--auto` approves what would ask, but
+rules you set to `deny` still hold.
+
+OpenCode 2 asks once, on screen, before its first web search. A run has no screen to ask on, so its searches are
+cancelled until you choose: pick a provider in OpenCode yourself, or set `"websearch": { "provider": "random" }`
+(or `false` to turn it off) in `~/.config/opencode/opencode.json`. OpenCode exits with an error after such a
+cancelled search; from runner 0.42.1 a run that went on and answered is not shown as failed for it.
 
 Hermes Agent runs as an ACP server (`hermes acp`), whose session takes an edit mode: `default` (asks before
 edits) with `read`, `accept_edits` with `edit` and `auto`, `dont_ask` with `full`. What it asks permission for
@@ -167,12 +207,31 @@ that run only. With `read` its write and shell tools are taken away (its `:read-
 a command's approval). `full` is `--yolo`: no approval, no sandbox. Muse Code has no `--add-dir`, so below `full` it
 writes only in the project's main folder.
 
+Every `muse exec` writes a temp folder with a new random name into its instructions, ahead of the conversation, so
+the first model call of a resumed turn misses the provider's prompt cache and reads the whole session again (about
+2.5 minutes at 350k tokens). The runner passes `--context-compaction-soft-threshold 0.15`, so Muse Code summarizes
+the session from about 150k tokens instead of 750k and that first call stays under a minute.
+
+On Ubuntu 23.10 and later, Codex's and Muse Code's sandboxes can fail every command with `bwrap: loopback: Failed
+RTM_NEWADDR: Operation not permitted`. Ubuntu's AppArmor gives programs without a profile no capabilities in a new user
+namespace (`kernel.apparmor_restrict_unprivileged_userns = 1`) and exempts only `/usr/bin/bwrap`, while both CLIs
+bring their own bubblewrap. `myrel-runner status` and the runner's log say so, and their runs are told to stop
+retrying commands. `myrel-runner sandbox` shows what it found; `myrel-runner sandbox fix`, run as yourself, installs
+`/etc/apparmor.d/myrel-runner-<you>` with sudo: a profile that lets only those binaries (by a pattern that still
+matches after they update) make user namespaces, while the rest of the computer keeps the restriction.
+
 Kimi Code runs as an ACP server (`kimi acp`) like Hermes Agent, whose session takes a permission mode: `plan` with
 `read` (no edits but its own plan file), `default` with `edit` and `auto` (reads and edits inside the folder's git
 repository run, the rest asks) and `auto` ("never ask") with `full`. What it asks permission for is declined below
 `full`, except the run's own MCP tools (`mcp__<server>__…`), which are allowed at every level. It has no sandbox, so
 below `full` its shell commands are declined; its `yolo` mode would run them all but system commands (shutdown,
 `mkfs`), so `auto` stays with `edit` as for Codex. Rules you set to `deny` in its config always hold.
+
+Qwen Code runs as an ACP server too (`qwen --acp`): `default` with `read`, edits without asking with `edit`
+(`acceptEdits` in 1.x, `auto-edit` in 0.x), its safety classifier with `auto` and `yolo` with `full`. What it asks
+permission for is declined below `full`, except the run's own MCP tools. Qwen Code 0.x ends the whole turn when a step
+is declined, so there the tools it would ask about are left out of the run (`--exclude-tools`): commands, `monitor` and
+`web_fetch` below `auto`, file edits too with `read`, and its own question tool at every level.
 
 With `edit`, the CLI can change files in the folder but cannot run commands that would need your approval. Use
 `full` only for folders and projects you trust: it lets the CLI run any command without asking.
@@ -190,8 +249,8 @@ Allow commands this turn, Don't run), so there is no need to restart the runner 
 file change inside the folders with `read` is declined as before. With `full`, Claude Code then runs with
 `acceptEdits` and commands and web tools pre-allowed instead of `bypassPermissions`, so only files outside the folders
 are asked about. Codex asks the same way for what its sandbox does not allow, when it runs as its app server (see
-above). Antigravity CLI, OpenCode, Hermes Agent, Cursor CLI, Muse Code and Kimi Code cannot ask mid-run, so they stay inside the folders (OpenCode gets them as
-`external_directory` allow rules, Kimi Code as the session's `additionalDirectories`).
+above). Antigravity CLI, OpenCode, Hermes Agent, Cursor CLI, Muse Code, Kimi Code and Qwen Code cannot ask mid-run, so they stay inside the folders (OpenCode gets them as
+`external_directory` allow rules, Kimi Code as the session's `additionalDirectories`, Qwen Code as both and `--add-dir`).
 
 Tasks in the same Myrel thread continue the same Claude Code session (`--resume`), so follow-ups keep context.
 
@@ -228,11 +287,12 @@ decisions, artifacts, memory, routines) added over MCP:
 | Cursor CLI | `mcp.json` of a plugin folder of the run (`--plugin-dir`, `--approve-mcps`), allowed with `Mcp(plugin-myrel-myrel:*)` in a `cli-config.json` of the run (`CURSOR_CONFIG_DIR`) |
 | Muse Code | `-c 'mcpServers.myrel={"url":…,"headers":{"Authorization":"${MYREL_MCP_AUTH}"}}'`, run with `--approval-mode never` |
 | Kimi Code | `mcpServers` of ACP's `session/new` (or `session/resume`), the token in its `Authorization` header, its tools allowed when it asks |
+| Qwen Code | `mcpServers` of ACP's `session/new` (or `session/resume`), the token in its `Authorization` header, its tools allowed when it asks |
 
 The MCP endpoint is `<server>/api/agent-mcp/<thread>` and its token is valid only for that turn. Config files holding
 it are readable only by you and deleted when the run ends; Codex gets it in its environment instead. The whole turn
 uses your own CLI login. Needs myrel-runner 0.4.0 or later for Claude Code, 0.5.0 or later for Codex, 0.13.0 or later
-for Antigravity CLI, 0.15.0 or later for OpenCode, 0.16.0 or later for Hermes Agent, 0.17.0 or later for Cursor CLI, 0.19.0 or later for Muse Code, 0.20.0 or later for Kimi Code.
+for Antigravity CLI, 0.15.0 or later for OpenCode, 0.16.0 or later for Hermes Agent, 0.17.0 or later for Cursor CLI, 0.19.0 or later for Muse Code, 0.20.0 or later for Kimi Code, 0.39.0 or later for Qwen Code.
 
 Antigravity CLI takes MCP servers only from its global config, never for one run. So the runner adds one fixed
 server there, the bridge, and an allow rule for its tools; the rest of both files stays as it is. Each run hands the
@@ -243,7 +303,9 @@ OpenCode takes a whole config for one run in `OPENCODE_CONFIG_CONTENT`, so nothi
 `~/.config/opencode`: the run's servers, connectors, permission rules and skills folder (`skills.paths`) go there,
 merged over your own config, and the token stays in `MYREL_MCP_TOKEN`. Your model and provider logins are your own.
 opencode 2 runs `opencode run` through its background service, which would ignore that config, so the runner adds
-`--standalone` when `opencode --version` says 2 or later. Connectors' tools show up as `<connector>_<tool>`.
+`--standalone` when `opencode --version` says 2 or later, and writes that config in OpenCode 2's native shape
+(servers under `mcp.servers` with Code Mode off, so the run's tools stay tools of their own, and ordered
+`permissions` rules). Connectors' tools show up as `<connector>_<tool>`.
 
 Hermes Agent's `hermes chat` runs every turn in a shared background gateway that takes MCP servers only from
 `~/.hermes/config.yaml`, so the runner uses its ACP server instead (`hermes acp`, which needs
@@ -283,6 +345,19 @@ providers), each with its thinking levels (`supportEfforts`); a picked model and
 servers in `mcp.json` load too, but only the run's are allowed without asking. Skills: the prompt names the run's
 skills folder, which Kimi Code may read. Detection checks that `kimi --version` prints a bare version (the archived
 Python kimi-cli prints `kimi, version …`). Sign in once with `kimi login`.
+
+Qwen Code (`qwen`, the npm package `@qwen-code/qwen-code` or its own installer) runs as an ACP server (`qwen --acp`)
+for the same reason: its `-p` flags differ between 0.x and the 1.x previews, while ACP takes the run's MCP servers per
+session in both. A run is `session/new` (or `session/resume`) with the run's servers, `session/set_mode`, then
+`session/prompt`; the project's other folders and the skills folder go in as `--add-dir` and, in 1.x, as the
+session's `additionalDirectories`. Nothing is written to your `~/.qwen`. Qwen Code asks about every MCP tool and names
+it `mcp__<server>__<tool>` in the request; only the run's are allowed without asking, your own servers in
+`settings.json` load too. It runs on the model set in Qwen Code: 0.x has no command that lists its models, and the
+1.x previews' ACP session offers only the current one, so Myrel shows no model picker for it yet. Detection checks
+that `qwen --version` prints a bare version. Sign in or set up a provider once by starting `qwen`. In the terminal, a
+message shows once it is whole (ACP sends it in pieces), a CodeMode step names the tools its script calls (the
+script's own calls are not reported one by one), and a subagent (its Agent tool) shows starting and ending; one in the
+background ends with Qwen Code's notice that it finished.
 
 Projects without a local folder are worked in the cloud by OpenCode, in the thread's own sandbox.
 

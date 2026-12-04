@@ -14,7 +14,7 @@ import {
   Square,
   SquareTerminal,
 } from "lucide-react-native";
-import { type ComponentRef, useEffect, useMemo, useRef, useState } from "react";
+import { type ComponentRef, memo, useEffect, useMemo, useRef, useState } from "react";
 import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { formatDuration, formatTokens } from "../../lib/format";
 import { useSession } from "../../lib/session";
@@ -25,12 +25,14 @@ import { CliMark, errorMessage, Spinner } from "../ui";
 
 /**
  * Every task the thread's agent ran, newest first under a heading for its day. The running one and,
- * once all are done, the latest open by themselves; the rest stay folded.
+ * once all are done, the latest open by themselves; the rest stay folded. A working thread brings
+ * new lines about once a second: only the task they belong to draws again, and only its new lines.
  */
 export function TerminalTab({ projectId, tasks, output }: { projectId: string; tasks: Task[]; output: Record<string, TerminalLine[]> }) {
   const colors = useColors();
   const styles = useStyles();
   const { t, locale } = useI18n();
+  const [limit, setLimit] = useState(TASKS_SHOWN);
   if (tasks.length === 0) {
     return (
       <Empty
@@ -42,7 +44,7 @@ export function TerminalTab({ projectId, tasks, output }: { projectId: string; t
   }
   const sorted = newestFirst(tasks);
   const days: { day: string; tasks: Task[] }[] = [];
-  for (const task of sorted) {
+  for (const task of sorted.slice(0, limit)) {
     const day = localDay(task.createdAt);
     if (days.at(-1)?.day === day) days.at(-1)!.tasks.push(task);
     else days.push({ day, tasks: [task] });
@@ -55,11 +57,29 @@ export function TerminalTab({ projectId, tasks, output }: { projectId: string; t
             {dayLabel(t, locale, dayTasks[0]!.createdAt)}
           </Text>
           {dayTasks.map((task) => (
-            <TaskRow key={task.id} projectId={projectId} task={task} lines={output[task.id] ?? []} latest={task.id === sorted[0]!.id} />
+            <TaskRow key={task.id} projectId={projectId} task={task} lines={output[task.id]} latest={task.id === sorted[0]!.id} />
           ))}
         </View>
       ))}
+      <EarlierTasks hidden={sorted.length - limit} onShow={() => setLimit(limit + TASKS_SHOWN)} />
     </ScrollView>
+  );
+}
+
+/**
+ * How many tasks a tab draws at first, newest first; a long thread has hundreds of turns, and this
+ * is no virtualized list.
+ */
+const TASKS_SHOWN = 30;
+
+function EarlierTasks({ hidden, onShow }: { hidden: number; onShow: () => void }) {
+  const styles = useStyles();
+  const t = useT();
+  if (hidden <= 0) return null;
+  return (
+    <Pressable accessibilityRole="button" onPress={onShow} hitSlop={6} style={styles.earlier}>
+      <Text style={styles.link}>{t("tasks.earlierTasks", { count: Math.min(hidden, TASKS_SHOWN) })}</Text>
+    </Pressable>
   );
 }
 
@@ -68,6 +88,7 @@ export function ChangesTab({ tasks }: { tasks: Task[] }) {
   const colors = useColors();
   const styles = useStyles();
   const t = useT();
+  const [limit, setLimit] = useState(TASKS_SHOWN);
   if (tasks.length === 0) {
     return (
       <Empty
@@ -89,7 +110,7 @@ export function ChangesTab({ tasks }: { tasks: Task[] }) {
   }
   return (
     <ScrollView contentContainerStyle={styles.page}>
-      {[...finished].reverse().map((task) => (
+      {[...finished].reverse().slice(0, limit).map((task) => (
         <View key={task.id} style={styles.card}>
           <View style={styles.head}>
             <StatusIcon status={task.status} />
@@ -105,6 +126,7 @@ export function ChangesTab({ tasks }: { tasks: Task[] }) {
           )}
         </View>
       ))}
+      <EarlierTasks hidden={finished.length - limit} onShow={() => setLimit(limit + TASKS_SHOWN)} />
     </ScrollView>
   );
 }
@@ -126,7 +148,31 @@ function PullRequestLink({ url }: { url: string }) {
   );
 }
 
-function TaskRow({ projectId, task, lines, latest }: { projectId: string; task: Task; lines: TerminalLine[]; latest: boolean }) {
+const NO_LINES: TerminalLine[] = [];
+
+/**
+ * A task's output fetched the first time it is opened: the task list brings only the open tasks'
+ * output (the running ones and the newest), since a long thread's turns together run to tens of MB.
+ */
+function useTaskLog(projectId: string, task: Task, wanted: boolean): TerminalLine[] | null {
+  const { api } = useSession();
+  const [log, setLog] = useState<TerminalLine[] | null>(null);
+  useEffect(() => {
+    if (!wanted || log) return;
+    let current = true;
+    api.taskLog(projectId, task.threadId, task.id).then(
+      (lines) => current && setLog(lines),
+      () => current && setLog(NO_LINES),
+    );
+    return () => {
+      current = false;
+    };
+  }, [wanted, log, api, projectId, task.threadId, task.id]);
+  return log;
+}
+
+/** `lines`: the task's output held in the project's state; absent when it was not fetched yet. */
+const TaskRow = memo(function TaskRow({ projectId, task, lines: held, latest }: { projectId: string; task: Task; lines?: TerminalLine[]; latest: boolean }) {
   const colors = useColors();
   const styles = useStyles();
   const { t, locale } = useI18n();
@@ -139,6 +185,8 @@ function TaskRow({ projectId, task, lines, latest }: { projectId: string; task: 
   useEffect(() => {
     if (running) setOpen(true);
   }, [running]);
+  const fetched = useTaskLog(projectId, task, open && !held);
+  const lines = held ?? fetched ?? NO_LINES;
   const started = Date.parse(task.createdAt);
   const total = (task.finishedAt ? Date.parse(task.finishedAt) : now) - started;
   const lastAt = lines.findLast((l) => l.at !== undefined)?.at ?? started;
@@ -216,11 +264,11 @@ function TaskRow({ projectId, task, lines, latest }: { projectId: string; task: 
           </Pressable>
         </View>
       )}
-      {open && <Terminal lines={shown} end={task.finishedAt ? Date.parse(task.finishedAt) : now} />}
+      {open && <Terminal lines={shown} loading={!held && !fetched} end={task.finishedAt ? Date.parse(task.finishedAt) : now} />}
       {quietMs > QUIET_MS && <Text style={styles.note}>{t("tasks.quiet", { time: dur(quietMs) })}</Text>}
     </View>
   );
-}
+});
 
 /** Past this long without a new line, a running task says it may be stuck. */
 const QUIET_MS = 3 * 60_000;
@@ -254,10 +302,18 @@ function stepTimes(lines: TerminalLine[], end: number): (number | undefined)[] {
   return times;
 }
 
-function Terminal({ lines, end }: { lines: TerminalLine[]; end: number }) {
+/**
+ * A terminal draws its newest lines and more on request: a task keeps up to a thousand, and drawing
+ * them all at once (this is no virtualized list) held the phone up for seconds.
+ */
+const TERMINAL_LINES = 150;
+
+function Terminal({ lines, loading, end }: { lines: TerminalLine[]; loading: boolean; end: number }) {
   const colors = useColors();
   const styles = useStyles();
   const { t, locale } = useI18n();
+  const [limit, setLimit] = useState(TERMINAL_LINES);
+  const from = Math.max(0, lines.length - limit);
   const times = stepTimes(lines, end);
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   // Follows new output while the reader is at the bottom; scrolling up stops that.
@@ -276,13 +332,20 @@ function Terminal({ lines, end }: { lines: TerminalLine[]; end: number }) {
       scrollEventThrottle={100}
       onContentSizeChange={() => pinned.current && scroll.current?.scrollToEnd({ animated: false })}
     >
-      {lines.length === 0 && <Text style={[styles.out, { color: colors.subtle }]}>{t("tasks.waiting")}</Text>}
-      {lines.map((l, i) => (
+      {lines.length === 0 && (
+        <Text style={[styles.out, { color: colors.subtle }]}>{loading ? `${t("common.loading")}…` : t("tasks.waiting")}</Text>
+      )}
+      {from > 0 && (
+        <Pressable accessibilityRole="button" onPress={() => setLimit(limit + TERMINAL_LINES)} hitSlop={6} style={styles.earlier}>
+          <Text style={styles.more}>{t("tasks.earlierLines", { count: Math.min(from, TERMINAL_LINES) })}</Text>
+        </Pressable>
+      )}
+      {lines.slice(from).map((l, i) => (
         <TerminalRow
-          key={i}
+          key={from + i}
           line={l}
-          first={i === 0}
-          time={times[i] === undefined ? undefined : formatDuration(times[i]!, t, locale)}
+          first={from + i === 0}
+          time={times[from + i] === undefined ? undefined : formatDuration(times[from + i]!, t, locale)}
         />
       ))}
     </ScrollView>
@@ -365,7 +428,7 @@ const FOLD_LINES = 3;
  * One terminal line. A command shows after a prompt, without the shell wrapper the CLI ran it in;
  * an agent's step or message reads as prose; output stays monospace under its command.
  */
-function TerminalRow({ line, first, time }: { line: TerminalLine; first: boolean; time?: string }) {
+const TerminalRow = memo(function TerminalRow({ line, first, time }: { line: TerminalLine; first: boolean; time?: string }) {
   const colors = useColors();
   const styles = useStyles();
   const t = useT();
@@ -402,7 +465,7 @@ function TerminalRow({ line, first, time }: { line: TerminalLine; first: boolean
       {time && <Text style={[styles.out, { color: colors.subtle }]}>{time}</Text>}
     </View>
   );
-}
+});
 
 /** A subagent starting (with what it is for) or ending (with its answer, folded when long). */
 function AgentRow({ line, first, time }: { line: TerminalLine; first: boolean; time?: string }) {
@@ -511,5 +574,6 @@ const useStyles = makeStyles((colors) =>
     out: { fontFamily: mono, fontSize: 11.5, lineHeight: 18, color: colors.muted },
     prose: { fontSize: 13, lineHeight: 19 },
     more: { color: colors.accent, fontSize: 12, marginTop: 2 },
+    earlier: { alignSelf: "flex-start", marginBottom: 8 },
   }),
 );

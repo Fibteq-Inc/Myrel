@@ -1,30 +1,42 @@
 import { useT } from "@myrel/i18n/react";
 import {
   type CliId,
+  cliLogins,
+  type CheckModels,
+  type CliModelDefault,
   type CliModelDefaults,
   type CloudCli,
+  DEFAULT_GOAL_BUDGET,
+  DEFAULT_THREAD_BUDGET,
   effortsFor,
   type InviteRole,
   type ProjectColor,
   type ProjectIcon,
   type ProjectRole,
   type ProviderId,
+  REVIEW_CLIS,
   type RunnerCli,
   type TaskTarget,
   type UpdateProjectSettingsInput,
+  type UsageBudget,
 } from "@myrel/protocol";
 import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useRouteContext } from "@tanstack/react-router";
-import { BookMarked, Folder, FolderGit2, Plug, Settings2, Sparkles, SquareTerminal, Users, X } from "lucide-react";
+import { Ban, BookMarked, Folder, FolderGit2, Plug, Settings2, Sparkles, SquareTerminal, Users, X } from "lucide-react";
 import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useState } from "react";
 import { Connectors } from "./connectors";
 import { PersonalInProject } from "./personal-in-project";
 import { Skills } from "./skills";
 import { SshHosts } from "./ssh-hosts";
 import { GithubRepos } from "./github-repos";
+import { useBlockMember } from "./moderation";
 import { ProjectFolders } from "./project-folders";
 import { ProjectLookPicker } from "./project-badge";
 import { ConfirmDialog } from "./ui/confirm-dialog";
+import { Switch } from "./ui/controls";
+import { EvaluatorPicker } from "./evaluator-picker";
+import { BudgetInputs } from "./budget-inputs";
+import { type CoordinatorDraft, CoordinatorSection, coordinatorChange, coordinatorDraft } from "./coordinator-settings";
 import { Badge, Field, List, Notice, Row, Section, Select } from "./settings";
 import {
   api,
@@ -48,7 +60,7 @@ export type ProjectSettingsTab = "general" | "model" | "folders" | "github" | "c
 
 /**
  * Everything about one project, split into tabs: general (name, where tasks run, delete),
- * model and key, GitHub, connectors, SSH servers, skills, members and invites. Drawn on the settings page
+ * models (coordinator, threads on the computer, server and cloud), folders, GitHub, connectors, SSH servers, skills, members and invites. Drawn on the settings page
  * (tabs across the top) and in the project's settings dialog (tabs down the side).
  * A new group of settings gets its own entry in `tabs` below.
  */
@@ -98,7 +110,12 @@ export function ProjectSettings({
         </>
       )}
       {tab === "model" && <ModelForm projectId={projectId} canManage={canManage} />}
-      {tab === "folders" && <ProjectFolders project={project} canManage={canManage} />}
+      {tab === "folders" && (
+        <>
+          <ProjectFolders project={project} canManage={canManage} />
+          <WorktreeSetting projectId={projectId} canManage={canManage} />
+        </>
+      )}
       {tab === "github" && <GithubRepos projectId={projectId} canManage={canManage} githubResult={github} />}
       {tab === "connectors" && (
         <>
@@ -228,6 +245,47 @@ function useSaveSettings(projectId: string) {
   });
 }
 
+/**
+ * Whether the project's threads work in their own worktree on a computer (the default) or in the
+ * project's folder itself (ProjectSettings.worktrees), and there one at a time or side by side
+ * (ProjectSettings.folderQueue). A change saves.
+ */
+function WorktreeSetting({ projectId, canManage }: { projectId: string; canManage: boolean }) {
+  const t = useT();
+  const { data: settings } = useSuspenseQuery(projectSettingsQuery(projectId));
+  const save = useSaveSettings(projectId);
+  // The project's computer, when it is the viewer's own: an older runner there cannot work in the folder itself.
+  const { data: workspace } = useQuery(workspaceQuery(projectId));
+  const { data: runners } = useQuery({ ...runnersQuery, enabled: !!workspace });
+  const computer = workspace ? runners?.find((r) => r.id === workspace.runnerId) : undefined;
+  const on = save.isPending && save.variables.worktrees !== undefined ? save.variables.worktrees : settings.worktrees;
+  const queue = save.isPending && save.variables.folderQueue !== undefined ? save.variables.folderQueue : settings.folderQueue;
+  return (
+    <Section title={t("projectFolders.copies")}>
+      <label className="flex items-center gap-3">
+        <span className="min-w-0 flex-1">
+          <span className="block text-[13px] font-medium">{t("projectFolders.worktrees")}</span>
+          <span className="mt-0.5 block text-xs text-subtle">{t(on ? "projectFolders.worktreesOn" : "projectFolders.worktreesOff")}</span>
+        </span>
+        <Switch checked={on} disabled={!canManage || save.isPending} onChange={(e) => save.mutate({ worktrees: e.target.checked })} />
+      </label>
+      {!on && (
+        <label className="flex items-center gap-3">
+          <span className="min-w-0 flex-1">
+            <span className="block text-[13px] font-medium">{t("projectFolders.folderQueue")}</span>
+            <span className="mt-0.5 block text-xs text-subtle">{t(queue ? "projectFolders.folderQueueOn" : "projectFolders.folderQueueOff")}</span>
+          </span>
+          <Switch checked={queue} disabled={!canManage || save.isPending} onChange={(e) => save.mutate({ folderQueue: e.target.checked })} />
+        </label>
+      )}
+      {!on && computer && !computer.features.includes("shared-folder") && (
+        <Notice>{t("projectFolders.worktreesUpdate", { computer: computer.name, command: "npx myrel-runner@latest update" })}</Notice>
+      )}
+      {save.error && <Notice>{errorMessage(save.error, t)}</Notice>}
+    </Section>
+  );
+}
+
 function GeneralForm({ projectId, canManage }: { projectId: string; canManage: boolean }) {
   const t = useT();
   const { data: settings } = useSuspenseQuery(projectSettingsQuery(projectId));
@@ -235,19 +293,31 @@ function GeneralForm({ projectId, canManage }: { projectId: string; canManage: b
   const [icon, setIcon] = useState<ProjectIcon | null>(settings.icon);
   const [color, setColor] = useState<ProjectColor | null>(settings.color);
   const [taskTarget, setTaskTarget] = useState<TaskTarget>(settings.taskTarget);
-  const [cloudCli, setCloudCli] = useState<CloudCli>(settings.cloudCli);
+  const [visualCheck, setVisualCheck] = useState(settings.visualCheck);
+  const [codeReview, setCodeReview] = useState(settings.codeReview);
+  const [checkModels, setCheckModels] = useState<CheckModels>(settings.checkModels);
+  const [threadBudget, setThreadBudget] = useState<UsageBudget | null>(settings.threadBudget);
+  const [goalBudget, setGoalBudget] = useState<UsageBudget | null>(settings.goalBudget);
+  // The CLIs of the project's computer, which only its owner's list has.
+  const { data: workspace } = useQuery(workspaceQuery(projectId));
+  const { data: runners } = useQuery({ ...runnersQuery, enabled: !!workspace });
+  const computer = workspace ? runners?.find((r) => r.id === workspace.runnerId) : undefined;
   useEffect(() => {
     setName(settings.name);
     setIcon(settings.icon);
     setColor(settings.color);
     setTaskTarget(settings.taskTarget);
-    setCloudCli(settings.cloudCli);
+    setVisualCheck(settings.visualCheck);
+    setCodeReview(settings.codeReview);
+    setCheckModels(settings.checkModels);
+    setThreadBudget(settings.threadBudget);
+    setGoalBudget(settings.goalBudget);
   }, [settings]);
   const save = useSaveSettings(projectId);
 
   function onSubmit(e: FormEvent) {
     e.preventDefault();
-    if (name.trim()) save.mutate({ name: name.trim(), icon, color, taskTarget, cloudCli });
+    if (name.trim()) save.mutate({ name: name.trim(), icon, color, taskTarget, visualCheck, codeReview, checkModels, threadBudget, goalBudget });
   }
 
   return (
@@ -277,13 +347,49 @@ function GeneralForm({ projectId, canManage }: { projectId: string; canManage: b
             <option value="cloud">{t("projectSettings.taskTarget.cloud")}</option>
           </Select>
         </Field>
-        <Field label={t("projectSettings.cloudCli")} hint={t("projectSettings.cloudCliHint")}>
-          <Select value={cloudCli} onChange={(e) => setCloudCli(e.target.value as CloudCli)} disabled={!canManage}>
-            <option value="opencode">{t("projectSettings.cloudCli.opencode")}</option>
-            <option value="claude">{t("projectSettings.cloudCli.claude")}</option>
-            <option value="codex">{t("projectSettings.cloudCli.codex")}</option>
-          </Select>
-        </Field>
+      </Section>
+
+      <Section title={t("projectSettings.checks")} description={t("projectSettings.checksDescription")}>
+        <label className="flex items-center gap-3">
+          <span className="min-w-0 flex-1">
+            <span className="block text-[13px] font-medium">{t("projectSettings.visualCheck")}</span>
+            <span className="mt-0.5 block text-xs text-subtle">{t("projectSettings.visualCheckHint")}</span>
+          </span>
+          <Switch checked={visualCheck} disabled={!canManage} onChange={(e) => setVisualCheck(e.target.checked)} />
+        </label>
+        <label className="flex items-center gap-3">
+          <span className="min-w-0 flex-1">
+            <span className="block text-[13px] font-medium">{t("projectSettings.codeReview")}</span>
+            <span className="mt-0.5 block text-xs text-subtle">{t("projectSettings.codeReviewHint")}</span>
+          </span>
+          <Switch checked={codeReview} disabled={!canManage} onChange={(e) => setCodeReview(e.target.checked)} />
+        </label>
+        {(visualCheck || codeReview) && (
+          <div className="space-y-2">
+            <p className="text-[13px] font-medium">{t("evaluator.title")}</p>
+            <p className="text-xs text-subtle">{t("evaluator.projectHint")}</p>
+            <EvaluatorPicker clis={computer?.clis ?? []} value={checkModels} onChange={setCheckModels} disabled={!canManage} />
+          </div>
+        )}
+      </Section>
+
+      <Section title={t("budget.title")} description={t("budget.description")}>
+        <BudgetSwitch
+          label={t("budget.thread")}
+          hint={t("budget.threadHint")}
+          value={threadBudget}
+          fallback={DEFAULT_THREAD_BUDGET}
+          onChange={setThreadBudget}
+          disabled={!canManage}
+        />
+        <BudgetSwitch
+          label={t("budget.goal")}
+          hint={t("budget.goalHint")}
+          value={goalBudget}
+          fallback={DEFAULT_GOAL_BUDGET}
+          onChange={setGoalBudget}
+          disabled={!canManage}
+        />
       </Section>
 
       {canManage && <SaveBar save={save} disabled={!name.trim()} />}
@@ -291,6 +397,35 @@ function GeneralForm({ projectId, canManage }: { projectId: string; canManage: b
   );
 }
 
+/** One budget of the project: a switch (off by default), and its two limits while it is on. */
+function BudgetSwitch(props: {
+  label: string;
+  hint: string;
+  value: UsageBudget | null;
+  fallback: UsageBudget;
+  onChange: (budget: UsageBudget | null) => void;
+  disabled: boolean;
+}) {
+  const on = props.value !== null;
+  return (
+    <div className="space-y-3">
+      <label className="flex items-center gap-3">
+        <span className="min-w-0 flex-1">
+          <span className="block text-[13px] font-medium">{props.label}</span>
+          <span className="mt-0.5 block text-xs text-subtle">{props.hint}</span>
+        </span>
+        <Switch checked={on} disabled={props.disabled} onChange={(e) => props.onChange(e.target.checked ? props.fallback : null)} />
+      </label>
+      {on && <BudgetInputs value={props.value} onChange={props.onChange} disabled={props.disabled} />}
+    </div>
+  );
+}
+
+/**
+ * The Models tab, by who works where: the coordinator (on the server or on your computer), the
+ * threads on the project's computer (a default per CLI) and the server and cloud (provider, key,
+ * the coordinator's model and the cloud's CLI). One form, saved together.
+ */
 function ModelForm({ projectId, canManage }: { projectId: string; canManage: boolean }) {
   const t = useT();
   const { data: settings } = useSuspenseQuery(projectSettingsQuery(projectId));
@@ -300,12 +435,16 @@ function ModelForm({ projectId, canManage }: { projectId: string; canManage: boo
   const [provider, setProvider] = useState<ProviderId | "">(settings.provider ?? "");
   const [model, setModel] = useState(settings.model ?? "");
   const [keyId, setKeyId] = useState(settings.keyId ?? "");
+  const [cloudCli, setCloudCli] = useState<CloudCli>(settings.cloudCli);
   const [cliModels, setCliModels] = useState<CliModelDefaults>(settings.cliModels);
+  const [coordinator, setCoordinator] = useState<CoordinatorDraft>(coordinatorDraft(settings.coordinator));
   useEffect(() => {
     setProvider(settings.provider ?? "");
     setModel(settings.model ?? "");
     setKeyId(settings.keyId ?? "");
+    setCloudCli(settings.cloudCli);
     setCliModels(settings.cliModels);
+    setCoordinator(coordinatorDraft(settings.coordinator));
   }, [settings]);
   const save = useSaveSettings(projectId);
 
@@ -315,20 +454,45 @@ function ModelForm({ projectId, canManage }: { projectId: string; canManage: boo
   const usableKeys = keys.filter((k) => k.provider === effectiveProvider);
   const foreignKey = keyId && !keys.some((k) => k.id === keyId);
   const noKey = !keyId && providerInfo && !providerInfo.serverKey;
+  // On the server's own provider a cloud turn takes the server's cloud model (RUNNER_MODEL), not this one.
+  const onServerProvider = !!providers && effectiveProvider === providers.serverDefault;
+  // Fireworks ids are paths ("accounts/fireworks/models/…"): the card names the model by its last part.
+  const serverModel = providerInfo ? `${providerInfo.name} · ${(model.trim() || providerInfo.defaultModel).split("/").pop()}` : "";
 
   function onSubmit(e: FormEvent) {
     e.preventDefault();
     // Every CLI it ever had a default for goes along, so one set back to its own default is cleared.
     const clis = new Set([...Object.keys(settings.cliModels), ...Object.keys(cliModels)] as CliId[]);
     const nextCliModels = Object.fromEntries([...clis].map((c) => [c, cliModels[c] ?? { model: null, effort: null }]));
-    save.mutate({ provider: provider || null, model: model.trim() || null, keyId: keyId || null, cliModels: nextCliModels });
+    const nextCoordinator = coordinatorChange(settings.coordinator, coordinator);
+    save.mutate({
+      provider: provider || null,
+      model: model.trim() || null,
+      keyId: keyId || null,
+      cloudCli,
+      cliModels: nextCliModels,
+      ...(nextCoordinator && { coordinator: nextCoordinator }),
+    });
   }
 
   return (
     <form onSubmit={onSubmit} className="space-y-10">
+      <CoordinatorSection
+        projectId={projectId}
+        saved={settings.coordinator}
+        value={coordinator}
+        onChange={setCoordinator}
+        disabled={!canManage}
+        serverModel={serverModel}
+      />
+
+      <CliModels projectId={projectId} value={cliModels} onChange={setCliModels} disabled={!canManage} />
+
       <Section
-        title={t("projectSettings.model")}
-        description={t("projectSettings.modelDescription")}
+        title={t("projectSettings.server")}
+        description={
+          settings.coordinator.mode === "cli" ? `${t("projectSettings.serverDescription")} ${t("coordinator.modelFallback")}` : t("projectSettings.serverDescription")
+        }
       >
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label={t("projectSettings.provider")}>
@@ -356,57 +520,68 @@ function ModelForm({ projectId, canManage }: { projectId: string; canManage: boo
             </Select>
           </Field>
           <Field
-            label={t("projectSettings.model")}
-            hint={providerInfo ? t("projectSettings.modelHint", { model: providerInfo.defaultModel }) : undefined}
+            label={t("projectSettings.key")}
+            hint={
+              <>
+                {t("projectSettings.keyHintBefore")}{" "}
+                <Link to="/settings/keys" className="text-accent hover:underline">
+                  {t("settings.keys")}
+                </Link>
+                {t("projectSettings.keyHintAfter")}
+              </>
+            }
           >
-            <Input
-              value={model}
-              onChange={(e) => setModel(e.target.value)}
-              placeholder={providerInfo?.defaultModel ?? t("projectSettings.modelPlaceholder")}
-              spellCheck={false}
-              disabled={!canManage}
-            />
+            <Select value={keyId} onChange={(e) => setKeyId(e.target.value)} disabled={!canManage}>
+              <option value="">{providerInfo?.serverKey ? t("projectSettings.serverKey") : t("projectSettings.noKey")}</option>
+              {foreignKey && <option value={keyId}>{t("projectSettings.foreignKey")}</option>}
+              {usableKeys.map((k) => (
+                <option key={k.id} value={k.id}>
+                  {k.label} {k.hint} {k.scope === "instance" ? t("projectSettings.shared") : ""}
+                </option>
+              ))}
+            </Select>
           </Field>
         </div>
+        {noKey && <Notice>{t("projectSettings.missingKey", { provider: providerInfo.name })}</Notice>}
         <Field
-          label={t("projectSettings.key")}
+          label={t("projectSettings.coordinatorModel")}
           hint={
-            <>
-              {t("projectSettings.keyHintBefore")}{" "}
-              <Link to="/settings/keys" className="text-accent hover:underline">
-                {t("settings.keys")}
-              </Link>
-              {t("projectSettings.keyHintAfter")}
-            </>
+            providerInfo
+              ? `${t("projectSettings.modelHint", { model: providerInfo.defaultModel })}. ${t(
+                  onServerProvider ? "projectSettings.coordinatorModelServer" : "projectSettings.coordinatorModelOwn",
+                )}`
+              : undefined
           }
         >
-          <Select value={keyId} onChange={(e) => setKeyId(e.target.value)} disabled={!canManage}>
-            <option value="">{providerInfo?.serverKey ? t("projectSettings.serverKey") : t("projectSettings.noKey")}</option>
-            {foreignKey && <option value={keyId}>{t("projectSettings.foreignKey")}</option>}
-            {usableKeys.map((k) => (
-              <option key={k.id} value={k.id}>
-                {k.label} {k.hint} {k.scope === "instance" ? t("projectSettings.shared") : ""}
-              </option>
-            ))}
+          <Input
+            value={model}
+            onChange={(e) => setModel(e.target.value)}
+            placeholder={providerInfo?.defaultModel ?? t("projectSettings.modelPlaceholder")}
+            spellCheck={false}
+            disabled={!canManage}
+          />
+        </Field>
+        <Field label={t("projectSettings.cloudCli")} hint={t("projectSettings.cloudCliHint")}>
+          <Select value={cloudCli} onChange={(e) => setCloudCli(e.target.value as CloudCli)} disabled={!canManage}>
+            <option value="opencode">{t("projectSettings.cloudCli.opencode")}</option>
+            <option value="claude">{t("projectSettings.cloudCli.claude")}</option>
+            <option value="codex">{t("projectSettings.cloudCli.codex")}</option>
           </Select>
         </Field>
-        {noKey && (
-          <Notice>
-            {t("projectSettings.missingKey", { provider: providerInfo.name })}
-          </Notice>
-        )}
       </Section>
-
-      <CliModels projectId={projectId} value={cliModels} onChange={setCliModels} disabled={!canManage} />
 
       {canManage && <SaveBar save={save} />}
     </form>
   );
 }
 
+type ListingCli = RunnerCli & { models: NonNullable<RunnerCli["models"]> };
+
 /**
  * The project's default model and effort for each CLI on its folder's computer, from the lists the
- * CLIs gave the runner. Only the computer's owner sees them (only their own computers are listed).
+ * CLIs gave the runner: one line per CLI saying what it runs with, opened to change it. The model
+ * that approves commands is tucked under Advanced. Only the computer's owner sees them (only their
+ * own computers are listed).
  */
 function CliModels({
   projectId,
@@ -422,57 +597,142 @@ function CliModels({
   const t = useT();
   const { data: workspace } = useQuery(workspaceQuery(projectId));
   const { data: runners } = useQuery({ ...runnersQuery, enabled: !!workspace });
+  const [open, setOpen] = useState<CliId | null>(null);
   const runner = workspace && runners?.find((r) => r.id === workspace.runnerId);
   if (!workspace || !runner || runner.clis.length === 0) return null;
-  const listing = runner.clis.filter((c): c is RunnerCli & { models: NonNullable<RunnerCli["models"]> } => !!c.models?.length);
-  const set = (cli: CliId, model: string | null, effort: string | null) => {
-    // An effort the model does not take would be dropped when it runs: clear it here instead.
-    const models = listing.find((c) => c.id === cli)!.models;
-    onChange({ ...value, [cli]: { model, effort: effort && effortsFor(models, model).includes(effort) ? effort : null } });
-  };
+  const listing = runner.clis.filter((c): c is ListingCli => !!c.models?.length);
   return (
     <Section title={t("projectSettings.cliModels")} description={t("projectSettings.cliModelsDescription", { computer: runner.name })}>
       {listing.length === 0 ? (
         <Notice>{t("projectSettings.cliModelsEmpty", { computer: runner.name })}</Notice>
       ) : (
-        <div className="space-y-4">
-          {listing.map((c) => {
-            const current = value[c.id] ?? { model: null, effort: null };
-            const efforts = effortsFor(c.models, current.model);
-            return (
-              <div key={c.id} className="grid gap-3 sm:grid-cols-2">
-                <Field label={cliName(c.id)}>
-                  <Select value={current.model ?? ""} disabled={disabled} onChange={(e) => set(c.id, e.target.value || null, current.effort)}>
-                    <option value="">{t("modelPicker.cliDefault")}</option>
-                    {/* A default the CLI no longer lists stays visible until someone changes it. */}
-                    {current.model && !c.models.some((m) => m.id === current.model) && <option value={current.model}>{current.model}</option>}
-                    {c.models.map((m) => (
+        <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-raised">
+          {listing.map((c) => (
+            <CliDefaultRow
+              key={c.id}
+              cli={c}
+              value={value[c.id] ?? { model: null, effort: null }}
+              onChange={(next) => onChange({ ...value, [c.id]: next })}
+              open={open === c.id}
+              onToggle={() => setOpen(open === c.id ? null : c.id)}
+              disabled={disabled}
+            />
+          ))}
+        </ul>
+      )}
+    </Section>
+  );
+}
+
+/** One CLI's project default: a summary line, and its model, effort, login and review model when open. */
+function CliDefaultRow({
+  cli,
+  value,
+  onChange,
+  open,
+  onToggle,
+  disabled,
+}: {
+  cli: ListingCli;
+  value: CliModelDefault;
+  onChange: (next: CliModelDefault) => void;
+  open: boolean;
+  onToggle: () => void;
+  disabled: boolean;
+}) {
+  const t = useT();
+  const efforts = effortsFor(cli.models, value.model);
+  const reviews = (REVIEW_CLIS as readonly CliId[]).includes(cli.id);
+  const accounts = cli.accounts ?? [];
+  // An effort the model does not take would be dropped when it runs: clear it here instead.
+  const set = (model: string | null, effort: string | null) =>
+    onChange({ ...value, model, effort: effort && effortsFor(cli.models, model).includes(effort) ? effort : null });
+  // The login shows only when it is another than the CLI's own, which is what runs without a pick.
+  const login = value.account ? (accounts.find((a) => a.id === value.account)?.name ?? value.account) : null;
+  const summary = [
+    login,
+    value.model ? (cli.models.find((m) => m.id === value.model)?.name ?? value.model) : t("modelPicker.cliDefault"),
+    efforts.length > 0 && value.effort ? effortName(value.effort, t) : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const panelId = `cli-default-${cli.id}`;
+
+  return (
+    <li>
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        aria-controls={panelId}
+        className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-hover"
+      >
+        <span className="w-28 shrink-0 text-[13px] font-medium text-fg">{cliName(cli.id)}</span>
+        <span className="min-w-0 flex-1 truncate text-[13px] text-muted">{summary}</span>
+        <span className="shrink-0 text-xs text-accent">{open ? t("projectSettings.cliClose") : t("projectSettings.cliChange")}</span>
+      </button>
+      {open && (
+        <div id={panelId} className="space-y-3 border-t border-line bg-panel px-4 py-4">
+          <div className={`grid gap-3 ${accounts.length ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
+            <Field label={t("threadSettings.model")}>
+              <Select value={value.model ?? ""} disabled={disabled} onChange={(e) => set(e.target.value || null, value.effort)}>
+                <option value="">{t("modelPicker.cliDefault")}</option>
+                {/* A default the CLI no longer lists stays visible until someone changes it. */}
+                {value.model && !cli.models.some((m) => m.id === value.model) && <option value={value.model}>{value.model}</option>}
+                {cli.models.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            <Field label={t("modelPicker.effort")} hint={efforts.length === 0 ? t("modelPicker.noEffort") : undefined}>
+              <Select value={value.effort ?? ""} disabled={disabled || efforts.length === 0} onChange={(e) => set(value.model, e.target.value || null)}>
+                <option value="">{t("modelPicker.effortDefault")}</option>
+                {efforts.map((e) => (
+                  <option key={e} value={e}>
+                    {effortName(e, t)}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            {accounts.length > 0 && (
+              <Field label={t("projectSettings.account")} hint={t("projectSettings.cliAccountHint")}>
+                <Select value={value.account ?? ""} disabled={disabled} onChange={(e) => onChange({ ...value, account: e.target.value || null })}>
+                  {cliLogins(cli).map((l) => (
+                    <option key={l.account ?? ""} value={l.account ?? ""}>
+                      {l.name ?? t("cliPicker.ownLogin")}
+                    </option>
+                  ))}
+                  {/* A default the computer no longer has stays visible until someone changes it. */}
+                  {value.account && !accounts.some((a) => a.id === value.account) && <option value={value.account}>{value.account}</option>}
+                </Select>
+              </Field>
+            )}
+          </div>
+          {reviews && (
+            <details open={!!value.reviewModel} className="text-[13px]">
+              <summary className="cursor-pointer text-accent">{t("projectSettings.advanced")}</summary>
+              <div className="mt-3">
+                <Field label={t("reviewModel.title", { cli: cliName(cli.id) })} hint={t("reviewModel.projectHint")}>
+                  <Select value={value.reviewModel ?? ""} disabled={disabled} onChange={(e) => onChange({ ...value, reviewModel: e.target.value || null })}>
+                    <option value="">{t("reviewModel.projectDefault")}</option>
+                    {value.reviewModel && !cli.models.some((m) => m.id === value.reviewModel) && (
+                      <option value={value.reviewModel}>{value.reviewModel}</option>
+                    )}
+                    {cli.models.map((m) => (
                       <option key={m.id} value={m.id}>
                         {m.name}
                       </option>
                     ))}
                   </Select>
                 </Field>
-                <Field label={t("modelPicker.effort")} hint={efforts.length === 0 ? t("modelPicker.noEffort") : undefined}>
-                  <Select
-                    value={current.effort ?? ""}
-                    disabled={disabled || efforts.length === 0}
-                    onChange={(e) => set(c.id, current.model, e.target.value || null)}
-                  >
-                    <option value="">{t("modelPicker.effortDefault")}</option>
-                    {efforts.map((e) => (
-                      <option key={e} value={e}>
-                        {effortName(e, t)}
-                      </option>
-                    ))}
-                  </Select>
-                </Field>
               </div>
-            );
-          })}
+            </details>
+          )}
         </div>
       )}
-    </Section>
+    </li>
   );
 }
 
@@ -511,6 +771,8 @@ function Members({ projectId, myRole }: { projectId: string; myRole: ProjectRole
     },
   });
 
+  const blocking = useBlockMember(projectId);
+
   const canManage = myRole === "owner" || myRole === "admin";
   const roleOptions: ProjectRole[] = myRole === "owner" ? ["owner", "admin", "member"] : ["admin", "member"];
 
@@ -532,6 +794,7 @@ function Members({ projectId, myRole }: { projectId: string; myRole: ProjectRole
                 <div className="flex items-center gap-2">
                   <span className="truncate font-medium">{m.name}</span>
                   {isMe && <Badge>{t("members.you")}</Badge>}
+                  {m.blocked && <Badge>{t("block.blocked")}</Badge>}
                 </div>
                 {m.email && <div className="truncate text-xs text-subtle">{m.email}</div>}
               </div>
@@ -552,6 +815,28 @@ function Members({ projectId, myRole }: { projectId: string; myRole: ProjectRole
               ) : (
                 <span className="text-[13px] text-subtle">{t(roleKey(m.role))}</span>
               )}
+              {!isMe &&
+                (m.blocked ? (
+                  <GhostButton
+                    type="button"
+                    className="h-8 px-2.5 text-[13px]"
+                    aria-label={t("block.unblockLabel", { name: m.name })}
+                    disabled={blocking.pending}
+                    onClick={() => blocking.unblock(m.id)}
+                  >
+                    {t("block.unblock")}
+                  </GhostButton>
+                ) : (
+                  <IconButton
+                    type="button"
+                    aria-label={t("block.action", { name: m.name })}
+                    title={t("block.action", { name: m.name })}
+                    disabled={blocking.pending}
+                    onClick={() => void blocking.block(m.id, m.name)}
+                  >
+                    <Ban size={15} />
+                  </IconButton>
+                ))}
               {(editable || isMe) && (
                 <IconButton
                   type="button"
@@ -574,7 +859,9 @@ function Members({ projectId, myRole }: { projectId: string; myRole: ProjectRole
           );
         })}
       </List>
-      {(setRole.error || remove.error) && <Notice>{errorMessage(setRole.error ?? remove.error, t)}</Notice>}
+      {(setRole.error || remove.error || blocking.error) && (
+        <Notice>{errorMessage(setRole.error ?? remove.error ?? blocking.error, t)}</Notice>
+      )}
     </Section>
   );
 }

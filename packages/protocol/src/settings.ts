@@ -1,6 +1,7 @@
 import { z } from "zod";
+import { UsageBudget } from "./budget";
 import { ProjectColor, ProjectIcon, ProjectRole } from "./models";
-import { CliId } from "./runner";
+import { CliAccountId, CliId, type CliModel, type RunnerCli, RunnerId } from "./runner";
 
 /** Model providers a server can call. Each has its own key format and default model. */
 export const ProviderId = z.enum(["fireworks", "anthropic", "openai"]);
@@ -51,16 +52,105 @@ export type TaskTarget = z.infer<typeof TaskTarget>;
 export const CloudCli = z.enum(["opencode", "claude", "codex"]);
 export type CloudCli = z.infer<typeof CloudCli>;
 
-/** A project's default model and effort for one CLI; null: the CLI's own default. */
+/**
+ * A project's default model and effort for one CLI; null: the CLI's own default. `account`: the login
+ * the project's threads run it with (RunnerCli.accounts' id) on a computer that has it; null or
+ * absent: the CLI's own. Absent in an update: the saved one stays.
+ */
 export const CliModelDefault = z.object({
   model: z.string().trim().min(1).max(200).nullable(),
   effort: z.string().trim().min(1).max(20).nullable(),
+  account: CliAccountId.nullable().optional(),
+  /**
+   * For a CLI in REVIEW_CLIS: the model that judges its commands at auto access; null: the person's own
+   * pick (Me.reviewModels), else the thread's model. Absent in an update: the saved one stays.
+   */
+  reviewModel: z.string().trim().min(1).max(200).nullable().optional(),
 });
 export type CliModelDefault = z.infer<typeof CliModelDefault>;
+
+
+/**
+ * The CLIs whose commands a model of their own judges at auto access because the CLI has no reviewer
+ * (OpenCode 2, see the runner's opencode-review.ts).
+ */
+export const REVIEW_CLIS = ["opencode"] as const satisfies readonly CliId[];
+
+/** The models a CLI lists on any of these computers, each once. */
+export function modelsOf(cli: CliId, computers: { clis: RunnerCli[] }[]): CliModel[] {
+  const models = computers.flatMap((r) => r.clis.find((c) => c.id === cli)?.models ?? []);
+  return models.filter((m, i) => models.findIndex((o) => o.id === m.id) === i);
+}
+
+/** Per CLI in REVIEW_CLIS, the model that judges its commands in this person's projects that pick none. */
+export const ReviewModels = z.partialRecord(CliId, z.string().trim().min(1).max(200));
+export type ReviewModels = z.infer<typeof ReviewModels>;
 
 /** Defaults per CLI for the project's threads on a computer, keyed by CliId. */
 export const CliModelDefaults = z.partialRecord(CliId, CliModelDefault);
 export type CliModelDefaults = z.infer<typeof CliModelDefaults>;
+
+/**
+ * The CLIs that may judge visual checks (ProjectSettings.visualCheck), each with the model, effort
+ * and login to judge with (null parts: the CLI's own). For a round Myrel picks one the computer runs,
+ * preferring one other than the CLI that made the change and one not at its usage limit; with none
+ * listed, any other CLI. A project's list wins over the person's own (Me.checkModels).
+ */
+export const CheckModels = CliModelDefaults;
+export type CheckModels = CliModelDefaults;
+
+/**
+ * The CLIs a project's coordinator can run with (ProjectSettings.coordinator): only ones that can run
+ * with none of their built-in tools for one run, since every member's message then starts one on a
+ * person's computer. Claude Code can (`--tools ""`); Codex cannot yet, its commands come from many
+ * separate features and it loads the person's own MCP servers.
+ */
+export const COORDINATOR_CLIS = ["claude"] as const satisfies readonly CliId[];
+export const CoordinatorCli = z.enum(COORDINATOR_CLIS);
+export type CoordinatorCli = z.infer<typeof CoordinatorCli>;
+
+/**
+ * How a project's coordinator works. model: with the server's model (ProjectSettings.provider and
+ * model), as always. cli: with a CLI on the computer of the person who turned it on, in a session of
+ * its own each turn and with only Myrel's coordinator tools; the server's model answers whenever it
+ * cannot (the computer offline, the CLI failing or at its limit).
+ */
+export const CoordinatorSettings = z.discriminatedUnion("mode", [
+  z.object({ mode: z.literal("model") }),
+  z.object({
+    mode: z.literal("cli"),
+    runnerId: RunnerId,
+    /** The computer's name, for the members who do not own it. */
+    computer: z.string(),
+    /** Whose computer it is: the person who turned it on, who alone changes it. */
+    by: z.string(),
+    cli: CliId,
+    /** From the CLI's own list (RunnerCli.models); null: the CLI's own default. */
+    model: z.string().nullable(),
+    effort: z.string().nullable(),
+    /**
+     * The login it runs the CLI with (RunnerCli.accounts' id); null: the CLI's own. One the computer no
+     * longer has runs the CLI's own too. Older servers never send it.
+     */
+    account: CliAccountId.nullable().catch(null).default(null),
+  }),
+]);
+export type CoordinatorSettings = z.infer<typeof CoordinatorSettings>;
+
+/** Turns the coordinator's CLI on (on one of your own computers with the project's folder) or off. */
+export const CoordinatorInput = z.discriminatedUnion("mode", [
+  z.object({ mode: z.literal("model") }),
+  z.object({
+    mode: z.literal("cli"),
+    runnerId: RunnerId,
+    cli: CoordinatorCli,
+    model: z.string().trim().min(1).max(200).nullable(),
+    effort: z.string().trim().min(1).max(20).nullable(),
+    /** One of the computer's logins of the CLI; null: its own. Absent: the saved one stays while the computer and CLI do. */
+    account: CliAccountId.nullable().optional(),
+  }),
+]);
+export type CoordinatorInput = z.infer<typeof CoordinatorInput>;
 
 export const ProjectSettings = z.object({
   name: z.string(),
@@ -75,6 +165,47 @@ export const ProjectSettings = z.object({
   cloudCli: CloudCli.default("opencode"),
   /** Older servers never send it. */
   cliModels: CliModelDefaults.default({}),
+  /**
+   * Work that changes what people see gets a visual check before its pull request: a separate
+   * evaluator thread takes screenshots and judges them (see apps/api/skills/visual-check). Off by default.
+   * Older servers never send it.
+   */
+  visualCheck: z.boolean().default(false),
+  /** The CLIs that may judge its visual checks; empty: the person's own list, else any other CLI. Older servers never send it. */
+  checkModels: CheckModels.default({}),
+  /**
+   * Each new commit of a thread's pull request, once its CI is green, is read by a separate reviewer
+   * thread on another CLI than the one that wrote it (the evaluator list in checkModels picks it), at
+   * most two rounds; findings go back to the thread and stay in Myrel. Off by default. Older servers
+   * never send it.
+   */
+  codeReview: z.boolean().default(false),
+  /**
+   * In a git repository, each thread works on the person's computer in its own worktree and branch, so
+   * threads never change each other's files. Off: threads work in the project's folder itself (a game whose
+   * editor watches it, say), one turn at a time on each computer while the others wait (folderQueue). On by
+   * default; a computer whose own setting is off (RunnerSettings.worktrees) shares the folder either way,
+   * without the queue. Cloud turns always work in their own sandbox. Older servers never send it.
+   */
+  worktrees: z.boolean().default(true),
+  /**
+   * With worktrees off: one turn of the project at a time on each computer, the others waiting for it (on by
+   * default). Off: the turns work in the folder side by side, kept apart only by the agents' rules. Older
+   * servers never send it.
+   */
+  folderQueue: z.boolean().default(true),
+  /** How the coordinator works; older servers never send it. One the app cannot read counts as the server's model. */
+  coordinator: CoordinatorSettings.catch({ mode: "model" }).default({ mode: "model" }),
+  /**
+   * What each thread may use before its turn stops and the person it works for is asked whether to go on
+   * (UsageBudget; a thread's own Thread.budget wins). Null: off, the default. Older servers never send it.
+   */
+  threadBudget: UsageBudget.nullable().catch(null).default(null),
+  /**
+   * What a standing goal may use in all (the coordinator and the threads it opens for the goal) unless the
+   * person who set it named another; the goal ends once it is used up. Null: off, the default.
+   */
+  goalBudget: UsageBudget.nullable().catch(null).default(null),
 });
 export type ProjectSettings = z.infer<typeof ProjectSettings>;
 
@@ -89,6 +220,16 @@ export const UpdateProjectSettingsInput = z.object({
   cloudCli: CloudCli.optional(),
   /** Replaces the defaults of the CLIs it names; a CLI with both null goes back to its own default. */
   cliModels: CliModelDefaults.optional(),
+  visualCheck: z.boolean().optional(),
+  codeReview: z.boolean().optional(),
+  /** Replaces the whole list. */
+  checkModels: CheckModels.optional(),
+  worktrees: z.boolean().optional(),
+  folderQueue: z.boolean().optional(),
+  coordinator: CoordinatorInput.optional(),
+  /** Null turns it off; a budget with neither part set counts as off too. */
+  threadBudget: UsageBudget.nullable().optional(),
+  goalBudget: UsageBudget.nullable().optional(),
 });
 export type UpdateProjectSettingsInput = z.infer<typeof UpdateProjectSettingsInput>;
 
@@ -135,8 +276,18 @@ export const Me = z.object({
   onboarded: z.boolean().optional(),
   /** The one-time tips the person has seen or closed; older servers do not send it (the apps then show no tips). */
   tips: z.array(z.string()).optional(),
+  /** The CLIs that may judge the visual checks of the person's projects that list none (see CheckModels); older servers do not send it. */
+  checkModels: CheckModels.optional(),
+  /** The models that judge CLIs' commands in the person's projects that pick none (see ReviewModels); older servers do not send it. */
+  reviewModels: ReviewModels.optional(),
 });
 export type Me = z.infer<typeof Me>;
+
+export const SetCheckModelsInput = z.object({ checkModels: CheckModels });
+export type SetCheckModelsInput = z.infer<typeof SetCheckModelsInput>;
+
+export const SetReviewModelsInput = z.object({ reviewModels: ReviewModels });
+export type SetReviewModelsInput = z.infer<typeof SetReviewModelsInput>;
 
 /** Server settings admins change at runtime. */
 export const AdminSettings = z.object({ signUpEnabled: z.boolean() });

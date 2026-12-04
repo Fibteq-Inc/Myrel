@@ -1,4 +1,5 @@
 import {
+  compareIso,
   conversationState,
   findMessage,
   threadCli,
@@ -9,8 +10,8 @@ import {
   threadUsage,
 } from "@myrel/client";
 import { useI18n, useT } from "@myrel/i18n/react";
-import { lastPromptSize, waitsForAgent } from "@myrel/protocol";
-import { Stack, useLocalSearchParams } from "expo-router";
+import { type DecisionPick, lastPromptSize, waitsForAgent } from "@myrel/protocol";
+import { type Href, Stack, useLocalSearchParams, useRouter } from "expo-router";
 import {
   ChartColumn,
   CircleCheck,
@@ -27,12 +28,14 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { PlanProgress } from "../../../../../components/checklist";
 import { ThreadCliNote, ThreadRunnerNote, ThreadSettingsPicker, useOwnWorkspaces, usePickableClis, usePlaceable } from "../../../../../components/cli-picker";
+import { ContextPicker } from "../../../../../components/context-gauge";
 import { Conversation } from "../../../../../components/conversation";
 import { Tabs } from "../../../../../components/project/tabs";
 import { WorkspaceFilesTab } from "../../../../../components/thread/files";
 import { OutputsTab } from "../../../../../components/thread/outputs";
 import { PullRequestsTab } from "../../../../../components/thread/pull-requests";
 import { ChangesTab, TerminalTab } from "../../../../../components/thread/tasks";
+import { ThreadStatsPicker } from "../../../../../components/thread/stats-picker";
 import { ThreadUsageTab } from "../../../../../components/thread/usage";
 import { ThreadStatusIcon } from "../../../../../components/thread-status";
 import { formatCost, formatTokens } from "../../../../../lib/format";
@@ -53,6 +56,7 @@ export default function ThreadScreen() {
   const styles = useStyles();
   const t = useT();
   const { threadId } = useLocalSearchParams<{ threadId: string }>();
+  const router = useRouter();
   const { user, api } = useSession();
   const { projectId, state, status, ready, send, emit, loadTasks, loadConversation } = useProject();
   const names = useNames(projectId);
@@ -76,12 +80,14 @@ export default function ThreadScreen() {
   // Kept the same array until these change, not rebuilt on every live event: the list redraws when it changes.
   const root = thread && !held.hasEarlier ? findMessage(state, thread.rootMessageId) : undefined;
   const messages = useMemo(() => (root ? [root, ...replies] : replies), [root, replies]);
+  const prompt = useMemo(() => lastPromptSize(messages), [messages]);
   // Messages the working agent has not taken in yet: the newest says so, with a way to send them now.
   const waiting = thread ? messages.findLast((m) => waitsForAgent(m, thread)) : undefined;
   const onSend = useCallback(
     (body: string, attachments?: string[]) => send(body, threadId, attachments),
     [send, threadId],
   );
+  const onPick = useCallback((label: string, pick: DecisionPick) => send(label, threadId, undefined, undefined, pick), [send, threadId]);
 
   // Earlier tasks and their output are not in the live sync; fetch them when the thread opens.
   useEffect(() => {
@@ -95,7 +101,7 @@ export default function ThreadScreen() {
     const attached = new Set(messages.flatMap((m) => m.artifacts?.map((a) => a.artifactId) ?? []));
     return Object.values(state.artifacts)
       .filter((a) => a.threadId === threadId || attached.has(a.id))
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      .sort((a, b) => compareIso(b.updatedAt, a.updatedAt));
   }, [state.artifacts, messages, threadId]);
   // Cloud tasks save their work in the thread's workspace; tasks on a computer work in its own folder.
   const sandbox = tasks.some((task) => task.backend === "sandbox");
@@ -133,9 +139,18 @@ export default function ThreadScreen() {
     </View>
   ) : null;
   // Which CLI Myrel picked, or that it opened the thread in the cloud, and why, stays in view above the conversation.
+  // A visual check's evaluator says which thread's work it checks, and leads back to it.
+  const parent = thread?.parentId ? state.threads[thread.parentId] : undefined;
   const header =
-    progress || thread?.cli?.by === "coordinator" || thread?.runner?.by === "coordinator" ? (
+    progress || parent || thread?.cli?.by === "coordinator" || thread?.runner?.by === "coordinator" ? (
       <>
+        {parent && (
+          <Pressable accessibilityRole="link" onPress={() => router.push(`/projects/${projectId}/threads/${parent.id}` as Href)}>
+            <Text style={{ color: colors.link, fontSize: 13, paddingHorizontal: 16, paddingVertical: 6 }}>
+              {t("visualCheck.checksThread", { title: parent.title })}
+            </Text>
+          </Pressable>
+        )}
         {progress}
         {thread && <ThreadRunnerNote thread={thread} />}
         {thread && <ThreadCliNote thread={thread} />}
@@ -207,23 +222,37 @@ export default function ThreadScreen() {
           workingCli={thread ? threadCli(thread, messages) : null}
           placeholder={t("thread.placeholder")}
           onSend={onSend}
+          onPick={onPick}
           onEdit={(messageId, body) => emit({ type: "message.edit", messageId, body })}
           onInterrupt={waiting && { messageId: waiting.id, run: () => api.interruptThread(projectId, threadId) }}
           onStop={() => api.stopThread(projectId, threadId)}
           header={header}
           tools={
             thread && (
-              <ThreadSettingsPicker
-                projectId={projectId}
-                pickable={pickable}
-                workspaces={ownWorkspaces}
-                placeable={placeable}
-                thread={thread}
-                prompt={lastPromptSize(messages)}
-                onRunner={(runnerId) => emit({ type: "thread.runner", threadId, runnerId })}
-                onCli={(cli) => emit({ type: "thread.cli", threadId, cli })}
-                onModel={(pick) => emit({ type: "thread.model", threadId, ...pick })}
-              />
+              <>
+                <ThreadSettingsPicker
+                  projectId={projectId}
+                  pickable={pickable}
+                  workspaces={ownWorkspaces}
+                  placeable={placeable}
+                  thread={thread}
+                  onRunner={(runnerId) => emit({ type: "thread.runner", threadId, runnerId })}
+                  onCli={(cli, account) => emit({ type: "thread.cli", threadId, cli, ...(account && { account }) })}
+                  onModel={(pick) => emit({ type: "thread.model", threadId, ...pick })}
+                />
+                {prompt && <ContextPicker prompt={prompt} />}
+                <ThreadStatsPicker
+                  projectId={projectId}
+                  threadId={threadId}
+                  messages={messages}
+                  complete={!held.hasEarlier}
+                  version={JSON.stringify(thread.summary?.usage ?? null)}
+                  thread={thread}
+                  merged={pullRequests.filter((pr) => pr.state === "merged").length}
+                  onBudget={(budget) => emit({ type: "thread.budget", threadId, budget })}
+                  onDetails={() => setTab("usage")}
+                />
+              </>
             )
           }
           plan={plan}

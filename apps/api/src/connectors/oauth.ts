@@ -1,5 +1,5 @@
 import { createDb, schema } from "@myrel/db";
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull, lt, ne, or } from "drizzle-orm";
 import { decryptSecret, encryptSecret } from "../crypto";
 import { blockedUrl } from "./client";
 import type { ConnectorRow } from "./store";
@@ -21,7 +21,7 @@ export type OAuthState = {
   scope?: string;
   redirectUri: string;
   /** A sign-in in progress, and who started it (sign-ins from before that was kept have none). */
-  pending?: { state: string; verifier: string; by?: string; back?: SignInReturn };
+  pending?: { state: string; verifier: string; by?: string; back?: SignInReturn; app?: true };
   accessToken?: string;
   refreshToken?: string;
   /** Epoch ms; absent when the server did not say. */
@@ -30,6 +30,12 @@ export type OAuthState = {
 
 /** A sign-in started from a suggestion card in a thread: the person goes back there, and the card learns the result. */
 export type SignInReturn = { projectId: string; threadId: string; suggestionId: string; offerId: string };
+
+/**
+ * Where a sign-in goes once done: `back` to a suggestion card's thread, and `app` when the desktop
+ * or mobile app started it, so the page it ends on is marked ?app (no plans or purchases there).
+ */
+export type SignInOptions = { back?: SignInReturn; app?: boolean };
 
 /** Where the authorization server sends the person back to. */
 export const CALLBACK_PATH = "/api/connectors/oauth/callback";
@@ -48,7 +54,13 @@ export async function readOAuth(env: Env, row: Pick<ConnectorRow, "id" | "secret
 async function saveOAuth(env: Env, id: string, state: OAuthState, extra: Partial<ConnectorRow> = {}) {
   await createDb(env.DB)
     .update(connectors)
-    .set({ secret: await encryptSecret(env, JSON.stringify(state), id), secretNames: [], updatedAt: new Date(), ...extra })
+    .set({
+      secret: await encryptSecret(env, JSON.stringify(state), id),
+      secretNames: [],
+      tokenExpiresAt: state.expiresAt ? new Date(state.expiresAt) : null,
+      updatedAt: new Date(),
+      ...extra,
+    })
     .where(eq(connectors.id, id));
 }
 
@@ -63,7 +75,7 @@ export async function startAuthorization(
   origin: string,
   by: string,
   fetcher: typeof fetch = fetch,
-  back?: SignInReturn,
+  { back, app }: SignInOptions = {},
 ): Promise<string> {
   if (!row.url) throw new Error("This connector has no address.");
   const redirectUri = `${origin}${CALLBACK_PATH}`;
@@ -72,7 +84,7 @@ export async function startAuthorization(
     state = await register(row.url, redirectUri, fetcher);
   }
   const verifier = randomToken();
-  const pending = { state: `${row.id}.${randomToken()}`, verifier, by, ...(back && { back }) };
+  const pending = { state: `${row.id}.${randomToken()}`, verifier, by, ...(back && { back }), ...(app && { app: true as const }) };
   await saveOAuth(env, row.id, { ...state, pending });
   const url = new URL(state.authorizationEndpoint);
   url.searchParams.set("response_type", "code");
@@ -107,16 +119,19 @@ export async function finishAuthorization(
   env: Env,
   params: { code?: string; state?: string; error?: string },
   fetcher: typeof fetch = fetch,
-): Promise<{ ok: true; id: string; by?: string; back?: SignInReturn } | { ok: false; id: string | null; error: string; back?: SignInReturn }> {
+): Promise<
+  | { ok: true; id: string; by?: string; back?: SignInReturn; app?: true }
+  | { ok: false; id: string | null; error: string; back?: SignInReturn; app?: true }
+> {
   const id = params.state?.split(".")[0] ?? "";
   const [row] = id ? await createDb(env.DB).select().from(connectors).where(eq(connectors.id, id)) : [];
   if (!row) return { ok: false, id: null, error: "unknown_sign_in" };
   const state = await readOAuth(env, row);
   if (!state?.pending || state.pending.state !== params.state) return { ok: false, id, error: "unknown_sign_in" };
-  const { back, by } = state.pending;
+  const { back, by, app } = state.pending;
   if (params.error || !params.code) {
     await saveOAuth(env, id, { ...state, pending: undefined }, { status: "needs_auth", lastError: params.error ?? "Sign-in was cancelled." });
-    return { ok: false, id, error: params.error ?? "cancelled", back };
+    return { ok: false, id, error: params.error ?? "cancelled", back, app };
   }
   try {
     const tokens = await tokenRequest(state, {
@@ -126,67 +141,167 @@ export async function finishAuthorization(
       code_verifier: state.pending.verifier,
     }, fetcher);
     await saveOAuth(env, id, { ...withTokens(state, tokens), pending: undefined }, { status: "ok", lastError: null });
-    return { ok: true, id, by, back };
+    return { ok: true, id, by, back, app };
   } catch (err) {
     const message = errorText(err);
     await saveOAuth(env, id, { ...state, pending: undefined }, { status: "needs_auth", lastError: message });
-    return { ok: false, id, error: message, back };
+    return { ok: false, id, error: message, back, app };
   }
 }
 
 /**
- * A valid access token for the connector, refreshed when it is about to expire. Null when the
- * person has to sign in again (the connector is marked so), or when the server could not be reached
- * to renew it (the next call tries again).
+ * A valid access token for the connector, renewed when it is about to expire, or when the server
+ * refused it (`rejected`: the token it turned down). Null when the person has to sign in again (the
+ * connector is marked so), or when the server could not be reached to renew it (the next call tries
+ * again).
  */
-export async function accessToken(env: Env, row: ConnectorRow, fetcher: typeof fetch = fetch): Promise<string | null> {
+export async function accessToken(
+  env: Env,
+  row: ConnectorRow,
+  fetcher: typeof fetch = fetch,
+  { rejected }: { rejected?: string } = {},
+): Promise<string | null> {
   const state = await readOAuth(env, row);
   if (!state?.accessToken) return null;
-  if (!state.expiresAt || state.expiresAt > Date.now() + 60_000) return state.accessToken;
-  // A turn's first calls (the CLI's and the tool-list check) come at once: they share one renewal.
-  let renewal = renewals.get(row.id);
-  if (!renewal) {
-    renewal = renew(env, row, state, fetcher).finally(() => renewals.delete(row.id));
-    renewals.set(row.id, renewal);
+  if (state.accessToken !== rejected && usable(state, 60_000)) return state.accessToken;
+  return renewal(env, row.id, state.accessToken, fetcher);
+}
+
+/** Whether the token is still good for at least `margin` ms (one with no expiry always is). */
+function usable(state: OAuthState, margin = 0): boolean {
+  return !!state.accessToken && (!state.expiresAt || state.expiresAt > Date.now() + margin);
+}
+
+/**
+ * Renews the connector's token unless someone already replaced `stale`. A turn's first calls (the
+ * CLI's and the tool-list check) come at once: in one isolate they share one renewal, and across
+ * isolates (other threads, settings, the cron) the lease in D1 lets only one of them ask.
+ */
+function renewal(env: Env, id: string, stale: string, fetcher: typeof fetch): Promise<string | null> {
+  let pending = renewals.get(id);
+  if (!pending) {
+    pending = renewOnce(env, id, stale, fetcher).finally(() => renewals.delete(id));
+    renewals.set(id, pending);
   }
-  return renewal;
+  return pending;
 }
 
 const renewals = new Map<string, Promise<string | null>>();
 
+/** How long one renewal may hold the lease: its token request gives up after TIMEOUT_MS. */
+export const RENEW_LEASE_MS = TIMEOUT_MS + 5_000;
+
+async function renewOnce(env: Env, id: string, stale: string, fetcher: typeof fetch): Promise<string | null> {
+  const db = createDb(env.DB);
+  const giveUp = Date.now() + RENEW_LEASE_MS + 5_000;
+  for (;;) {
+    const [row] = await db.select().from(connectors).where(eq(connectors.id, id));
+    const state = row ? await readOAuth(env, row) : null;
+    if (!row?.secret || !state?.accessToken) return null;
+    // Someone renewed it (or the person signed in again) meanwhile.
+    if (state.accessToken !== stale && usable(state)) return state.accessToken;
+    if (row.status === "needs_auth") return null;
+    // The server honours a refresh token only once, and many end the whole sign-in when one comes
+    // back: take the lease, on the secret as read, so nobody else asks with the same refresh token.
+    const now = Date.now();
+    const [held] = await db
+      .update(connectors)
+      .set({ renewingUntil: new Date(now + RENEW_LEASE_MS) })
+      .where(
+        and(
+          eq(connectors.id, id),
+          eq(connectors.secret, row.secret),
+          or(isNull(connectors.renewingUntil), lt(connectors.renewingUntil, new Date(now))),
+        ),
+      )
+      .returning({ id: connectors.id });
+    if (held) return renew(env, row, state, fetcher);
+    if (Date.now() > giveUp) return null;
+    await sleep(500);
+  }
+}
+
+/** Renews with the refresh token, holding the lease; always lets go of it. */
 async function renew(env: Env, row: ConnectorRow, state: OAuthState, fetcher: typeof fetch): Promise<string | null> {
   const db = createDb(env.DB);
+  const release = () => db.update(connectors).set({ renewingUntil: null }).where(eq(connectors.id, row.id));
   if (!state.refreshToken) {
-    await db.update(connectors).set({ status: "needs_auth", lastError: "The sign-in expired." }).where(eq(connectors.id, row.id));
+    await db.update(connectors).set({ status: "needs_auth", lastError: "The sign-in expired.", renewingUntil: null }).where(eq(connectors.id, row.id));
     return null;
   }
   try {
     const tokens = await tokenRequest(state, { grant_type: "refresh_token", refresh_token: state.refreshToken }, fetcher);
     const next = withTokens(state, tokens);
-    await saveOAuth(env, row.id, next, { status: "ok", lastError: null });
+    // updatedAt stays: it says how old the stored tool list is (see refreshStaleTools).
+    await saveOAuth(env, row.id, next, { status: "ok", lastError: null, renewingUntil: null, updatedAt: row.updatedAt });
     return next.accessToken!;
   } catch (err) {
-    // Another thread's call may be renewing it at the same time, and the server honours a refresh
-    // token only once: wait a little for its new token before calling the sign-in gone.
+    // The person may have signed in again while it was refused: wait a little for that token
+    // before calling the sign-in gone.
     for (let i = 0; i < 4; i++) {
       const [fresh] = await db.select().from(connectors).where(eq(connectors.id, row.id));
       const now = fresh ? await readOAuth(env, fresh) : null;
-      if (now?.accessToken && now.accessToken !== state.accessToken && (now.expiresAt ?? Infinity) > Date.now()) return now.accessToken;
+      if (now?.accessToken && now.accessToken !== state.accessToken && usable(now)) {
+        await release();
+        return now.accessToken;
+      }
       if (!(err instanceof Refused) || !fresh || fresh.secret !== row.secret) break;
-      await new Promise((r) => setTimeout(r, 500));
+      await sleep(500);
     }
-    // Only the server saying no ends the sign-in; an outage or a timeout does not.
+    // Only the server saying no ends the sign-in; an outage, a timeout or "too many requests" does not.
     if (err instanceof Refused) {
       await db
         .update(connectors)
         .set({ status: "needs_auth", lastError: `The sign-in could not be renewed: ${errorText(err)}` })
         .where(and(eq(connectors.id, row.id), row.secret ? eq(connectors.secret, row.secret) : undefined));
     }
+    await release();
     return null;
   }
 }
 
-/** The token endpoint turned the request down (as opposed to not answering). */
+/** Connectors the hourly cron renews at most per run, one after another. */
+const CRON_RENEWALS = 100;
+/** The cron renews tokens that would expire before its next run (hourly), with some room. */
+export const RENEW_AHEAD_MS = 75 * 60_000;
+
+/**
+ * The hourly cron: renews OAuth tokens that expire before the next run, so turns start with a fresh
+ * token instead of renewing at once, and sign-ins nobody used for a while keep their refresh token
+ * alive. Tokens saved before their expiry was copied out of the secret get it copied here.
+ */
+export async function renewExpiringConnectors(env: Env, fetcher: typeof fetch = fetch, now = Date.now()): Promise<{ renewed: number; failed: number }> {
+  const db = createDb(env.DB);
+  const rows = await db
+    .select()
+    .from(connectors)
+    .where(
+      and(
+        eq(connectors.auth, "oauth"),
+        eq(connectors.enabled, true),
+        ne(connectors.status, "needs_auth"),
+        or(isNull(connectors.tokenExpiresAt), lt(connectors.tokenExpiresAt, new Date(now + RENEW_AHEAD_MS))),
+      ),
+    )
+    .limit(CRON_RENEWALS);
+  let renewed = 0;
+  let failed = 0;
+  for (const row of rows) {
+    const state = await readOAuth(env, row);
+    if (!state?.accessToken || !state.refreshToken || !state.expiresAt) continue;
+    if (state.expiresAt > now + RENEW_AHEAD_MS) {
+      if (!row.tokenExpiresAt) await db.update(connectors).set({ tokenExpiresAt: new Date(state.expiresAt) }).where(eq(connectors.id, row.id));
+      continue;
+    }
+    if (await renewal(env, row.id, state.accessToken, fetcher)) renewed++;
+    else failed++;
+  }
+  return { renewed, failed };
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** The token endpoint turned the request down (as opposed to not answering, or asking to wait). */
 class Refused extends Error {}
 
 type TokenAnswer = { access_token: string; refresh_token?: string; expires_in?: number };
@@ -211,7 +326,9 @@ async function tokenRequest(state: OAuthState, params: Record<string, string>, f
   });
   const answer = (await res.json().catch(() => ({}))) as Partial<TokenAnswer> & { error?: string; error_description?: string };
   if (!res.ok || typeof answer.access_token !== "string") {
-    throw new (res.status >= 400 && res.status < 500 ? Refused : Error)(answer.error_description ?? answer.error ?? `The token endpoint answered HTTP ${res.status}.`);
+    // 408 and 429 ask to come back later; other 4xx answers mean the refresh token is no good.
+    const refused = res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429;
+    throw new (refused ? Refused : Error)(answer.error_description ?? answer.error ?? `The token endpoint answered HTTP ${res.status}.`);
   }
   return answer as TokenAnswer;
 }

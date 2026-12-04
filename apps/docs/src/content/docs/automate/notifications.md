@@ -3,7 +3,7 @@ title: Notifications
 description: Know when a task finishes or needs you.
 ---
 
-The bell in the left rail collects what happened while you were away.
+**Notifications** in the sidebar collects what happened while you were away.
 
 | Notification | When |
 |---|---|

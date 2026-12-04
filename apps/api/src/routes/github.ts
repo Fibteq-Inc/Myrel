@@ -8,14 +8,13 @@ import {
   exchangeCode,
   type GithubApiRepo,
   githubConfigured,
-  githubUser,
   installationRepos,
-  userInstallationRepoIds,
-  userInstallations,
 } from "../github/app";
 import { handlePullEvent } from "../github/pulls";
+import { handleRoutineEvent } from "../github/routine-events";
 import { safeReturnTo, signState, verifyState, verifyWebhook } from "../github/state";
-import { githubGrantStale, listUserInstallations, saveGithubAccount, syncUserInstallations, userRepoIds } from "../github/store";
+import { freshGithubGrant, readGrant, saveGithubRefresh } from "../github/grant";
+import { listUserInstallations, userRepoIds } from "../github/store";
 import { type AppEnv, requireUser } from "../middleware";
 
 const { githubInstallations, projectRepos } = schema;
@@ -40,6 +39,10 @@ export const githubRoutes = new Hono<AppEnv>()
     await handleWebhook(c.env.DB, event, payload);
     // A GitHub hiccup while reading CI must not fail the delivery; the next event catches up.
     await handlePullEvent(c.env, event, payload).catch((err) => reportError(c.env, "api", `github ${event} event`, err));
+    // Routines that run on GitHub events: after the answer, since an "only if" check asks a model.
+    c.executionCtx.waitUntil(
+      handleRoutineEvent(c.env, event, payload).catch((err) => reportError(c.env, "api", `github ${event} routine event`, err)),
+    );
     return c.json({ ok: true });
   })
   .use(requireUser)
@@ -80,15 +83,10 @@ export const githubRoutes = new Hono<AppEnv>()
     // Installing without "Request user authorization during installation" comes back without a code.
     if (!code) return back("no_code");
     try {
-      const token = await exchangeCode(c.env, code);
-      const installs = await userInstallations(token);
-      // An installation can cover repositories this person may not see: keep the ones they can.
-      const repos = new Map(await Promise.all(installs.map(async (i) => [i.id, await userInstallationRepoIds(token, i.id)] as const)));
-      await syncUserInstallations(c.env.DB, c.get("user").id, installs, repos);
-      // Only credits and assigns pull requests, so connecting never fails over it.
-      await githubUser(token)
-        .then((account) => saveGithubAccount(c.env.DB, c.get("user").id, account))
-        .catch((err) => console.warn("reading the GitHub account failed", err));
+      const answer = await exchangeCode(c.env, code);
+      await readGrant(c.env, c.get("user").id, answer.access_token);
+      // Kept so the next readings need no sign-in (see github/grant.ts); its access token is not.
+      await saveGithubRefresh(c.env, c.get("user").id, answer);
       return back("connected");
     } catch (err) {
       c.executionCtx.waitUntil(reportError(c.env, "api", "github callback", err));
@@ -98,7 +96,7 @@ export const githubRoutes = new Hono<AppEnv>()
   /** Every repository the user's installations can reach, for the project repo picker. */
   .get("/repos", async (c) => {
     if (!githubConfigured(c.env)) return c.json({ repos: [] });
-    if (await githubGrantStale(c.env.DB, c.get("user").id)) {
+    if (!(await freshGithubGrant(c.env, c.get("user").id))) {
       return c.json({ error: "github_reauth", message: "Sign in to GitHub again to pick repositories." }, 409);
     }
     const installs = await listUserInstallations(c.env.DB, c.get("user").id);

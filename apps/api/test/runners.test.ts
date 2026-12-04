@@ -1,5 +1,5 @@
-import type { Project, ProjectSettings, ProjectWorkspace, Runner, ServerToRunner } from "@myrel/protocol";
-import { MAX_TASK_TEXT, RUNNER_PROTOCOL_VERSION } from "@myrel/protocol";
+import type { Project, ProjectSettings, ProjectWorkspace, Runner, ServerToRunner, Task } from "@myrel/protocol";
+import { MAX_TASK_TEXT, OWN_ACCOUNT, RUNNER_PROTOCOL_VERSION } from "@myrel/protocol";
 import { getAgentByName } from "agents";
 import { env } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
@@ -459,11 +459,36 @@ describe("local workspace", () => {
       taskId: start.taskId,
       ok: true,
       result: "Summary posted.",
-      usage: { inputTokens: 1500, outputTokens: 120, model: "claude-sonnet-5-5" },
+      usage: { inputTokens: 1500, outputTokens: 120, cachedInputTokens: 900, modelMs: 2000, model: "claude-sonnet-5-5" },
     });
     // What it used after its last reply joins that reply.
     await until(async () => (await messages()).find((m) => m.id === first.id)?.stats?.inputTokens === 1500, "tail usage");
-    expect((await messages()).find((m) => m.id === first.id)!.stats!.outputTokens).toBe(120);
+    expect((await messages()).find((m) => m.id === first.id)!.stats).toMatchObject({ outputTokens: 120, cachedInputTokens: 900, modelMs: 2000, turn: start.taskId });
+    // The turn's statistics are kept apart from the billing ledger, which a person's own CLI never touches.
+    const row = await until(() => env.DB.prepare("SELECT * FROM turn_stats WHERE id = ?").bind(start.taskId).first(), "the turn's row");
+    expect(row).toMatchObject({
+      thread_id: thread.id,
+      user_id: author,
+      runtime: "local",
+      harness: "claude",
+      model: "claude-sonnet-5-5",
+      outcome: "done",
+      input_tokens: 1500,
+      cached_input_tokens: 900,
+      output_tokens: 120,
+      model_ms: 2000,
+      cost_micros: 0,
+    });
+    expect(await env.DB.prepare("SELECT 1 FROM usage_events WHERE turn_id = ?").bind(start.taskId).first()).toBeNull();
+    // Filling in the past finds the same turns, and leaves the ones already there as they are.
+    await env.DB.prepare("DELETE FROM turn_stats WHERE id = ?").bind(start.taskId).run();
+    await projectAgent.fillTurnHistory(null);
+    expect(await env.DB.prepare("SELECT user_id, model_ms, output_tokens FROM turn_stats WHERE id = ?").bind(start.taskId).first()).toEqual({
+      user_id: author,
+      model_ms: 2000,
+      output_tokens: 120,
+    });
+    expect(await env.DB.prepare("SELECT turn_history AS n FROM projects WHERE id = ?").bind(project.id).first("n")).toBe(1);
     // The turn's token dies with it, and the waiting message gets the next turn.
     await until(async () => (await mcp({ jsonrpc: "2.0", id: 5, method: "tools/list" })).status === 401, "token revoked");
     const next = await until(() => starts()[1], "next agent turn");
@@ -634,6 +659,8 @@ describe("local workspace", () => {
     expect((await cards())[5]!.body.startsWith("`git push -u origin myrel/readme`")).toBe(true);
     // Pull requests go through Myrel's GitHub App, never gh, whatever the person allowed.
     expect(await ask("Bash", { command: "git push && gh pr create --fill" })).toMatchObject({ behavior: "deny", message: expect.stringContaining("open_pull_request") });
+    expect(await ask("Bash", { command: "gh issue create --title x" })).toMatchObject({ behavior: "deny", message: expect.stringContaining("open_issues") });
+    expect(await ask("Bash", { command: "gh issue close 5" })).toMatchObject({ behavior: "deny", message: expect.stringContaining("update_issue") });
     const denied = ask("Bash", { command: "rm -rf build" });
     await until(async () => (await cards()).length === 7, "second command card");
     await answer("Çalıştırma");
@@ -645,9 +672,16 @@ describe("local workspace", () => {
     // Commands are allowed for the rest of the turn.
     expect((await ask("Bash", { command: "git status" })).behavior).toBe("allow");
     expect(await cards()).toHaveLength(8);
+    // A card left waiting when the turn ends closes: it no longer reads as waiting, nor takes a late tap.
+    const unanswered = ask("Read", { file_path: "/Users/ismail/c/z.md" });
+    await until(async () => (await cards()).length === 9, "a card nobody answers");
     // Answers to the cards did not queue another turn; Ada's message, an ordinary one, queued one.
     runnerSide.send({ type: "task.done", taskId: start.taskId, ok: true, result: "Done." });
     await until(async () => (await projectAgent.getThread(thread.id))?.status === "review_ready", "idle");
+    expect((await unanswered).behavior).toBe("deny");
+    expect(await cards()).toHaveLength(8);
+    const closed = ((await projectAgent.getThreadContext(thread.id))?.messages ?? []).find((m) => m.body.startsWith("`/Users/ismail/c`"));
+    expect(closed?.body).toBe("`/Users/ismail/c`\n\nNo answer came in time for this permission, so the agent carried on without it.");
     // The queued turn is put together after the thread goes idle, which can take a while on a busy machine.
     await until(() => runnerSide.frames.filter((f) => f.type === "task.start").length >= 2, "second turn");
     const turns = runnerSide.frames.filter((f): f is Start => f.type === "task.start");
@@ -867,6 +901,126 @@ describe("local workspace", () => {
     await until(async () => (await threadAgent.getTasks())[2], "cloud turn");
     expect((await threadAgent.getTasks())[2]).toMatchObject({ backend: "sandbox" });
     chat.close();
+  });
+
+  it("runs one turn at a time in the folder of a project whose threads work in it, the others queued", { timeout: 30_000 }, async () => {
+    const user = await signUp();
+    const { runner, token } = await pair(user);
+    const runnerSide = await connectRunner(token, ["cancel", "agent", "shared-folder"]);
+    await until(async () => (await listRunners(user))[0]?.folders.length, "hello");
+    const project = await createProject(user);
+    await api(`/api/projects/${project.id}/workspace`, {
+      method: "PUT",
+      token: user,
+      body: JSON.stringify({ runnerId: runner.id, path: "/Users/ismail/code/myrel", cli: "claude" }),
+    });
+    const settings = async () => ((await (await api(`/api/projects/${project.id}/settings`, { token: user })).json()) as { settings: ProjectSettings }).settings;
+    // Each thread in its own worktree unless the project says otherwise.
+    expect((await settings()).worktrees).toBe(true);
+    const patch = await api(`/api/projects/${project.id}/settings`, { method: "PATCH", token: user, body: JSON.stringify({ worktrees: false }) });
+    expect(patch.status).toBe(200);
+    expect((await settings()).worktrees).toBe(false);
+
+    const chat = await openChat(project.id, user);
+    const labels: (string | undefined)[] = [];
+    chat.addEventListener("message", (e) => {
+      const event = JSON.parse(e.data as string) as { type: string; label?: string };
+      if (event.type === "agent.activity") labels.push(event.label);
+    });
+    type Start = Extract<ServerToRunner, { type: "task.start" }>;
+    const starts = () => runnerSide.frames.filter((f): f is Start => f.type === "task.start");
+    const a = await startThread(project.id, user);
+    const first = await until(() => starts()[0], "the first thread's task.start");
+    expect(first).toMatchObject({ threadId: a.thread.id, worktree: false });
+    expect(first.prompt).toContain("This project's threads work in this folder itself");
+
+    // A second thread waits while the first one's turn works in the folder.
+    const b = await startThread(project.id, user);
+    await until(() => labels.some((l) => l === 'Queued: "Testler" is working in this folder'), "the queued line");
+    await b.threadAgent.folderRetry();
+    await new Promise((r) => setTimeout(r, 200));
+    expect(starts()).toHaveLength(1);
+
+    // The first turn ends: the second starts at once, in the folder too.
+    runnerSide.send({ type: "task.done", taskId: first.taskId, ok: true, result: "Done." });
+    const second = await until(() => starts()[1], "the second thread's task.start");
+    expect(second).toMatchObject({ threadId: b.thread.id, worktree: false });
+    runnerSide.send({ type: "task.done", taskId: second.taskId, ok: true, result: "Done." });
+    await until(async () => (await b.threadAgent.getTasks())[0]?.status === "done", "second turn done");
+
+    // Back on: threads work in their own worktrees again, side by side.
+    await api(`/api/projects/${project.id}/settings`, { method: "PATCH", token: user, body: JSON.stringify({ worktrees: true }) });
+    for (const t of [a, b]) {
+      const next = await t.projectAgent.sendMessage({ threadId: t.thread.id, authorKind: "user", authorId: t.author, body: "again" });
+      await t.threadAgent.wake({ kind: "message", messageId: next.id });
+    }
+    await until(() => starts()[3], "both turns");
+    expect(starts().slice(2).map((f) => f.worktree)).toEqual([undefined, undefined]);
+    expect(starts()[2]!.prompt).not.toContain("This project's threads work in this folder itself");
+    chat.close();
+    runnerSide.ws.close();
+  });
+
+  it("runs the turns side by side in the folder of a project that turned its queue off", { timeout: 30_000 }, async () => {
+    const user = await signUp();
+    const { runner, token } = await pair(user);
+    const runnerSide = await connectRunner(token, ["cancel", "agent", "shared-folder"]);
+    await until(async () => (await listRunners(user))[0]?.folders.length, "hello");
+    const project = await createProject(user);
+    await api(`/api/projects/${project.id}/workspace`, {
+      method: "PUT",
+      token: user,
+      body: JSON.stringify({ runnerId: runner.id, path: "/Users/ismail/code/myrel", cli: "claude" }),
+    });
+    const settings = async () => ((await (await api(`/api/projects/${project.id}/settings`, { token: user })).json()) as { settings: ProjectSettings }).settings;
+    // One turn at a time unless the project says otherwise.
+    expect((await settings()).folderQueue).toBe(true);
+    const patch = await api(`/api/projects/${project.id}/settings`, { method: "PATCH", token: user, body: JSON.stringify({ worktrees: false, folderQueue: false }) });
+    expect(patch.status).toBe(200);
+    expect(await settings()).toMatchObject({ worktrees: false, folderQueue: false });
+
+    type Start = Extract<ServerToRunner, { type: "task.start" }>;
+    const starts = () => runnerSide.frames.filter((f): f is Start => f.type === "task.start");
+    const a = await startThread(project.id, user);
+    const first = await until(() => starts()[0], "the first thread's task.start");
+    expect(first).toMatchObject({ threadId: a.thread.id, worktree: false });
+    expect(first.prompt).toContain("and side by side");
+    // A second thread starts while the first one's turn still works in the folder.
+    const b = await startThread(project.id, user);
+    const second = await until(() => starts()[1], "the second thread's task.start");
+    expect(second).toMatchObject({ threadId: b.thread.id, worktree: false });
+
+    // The queue back on: a third thread waits for the turns working there.
+    await api(`/api/projects/${project.id}/settings`, { method: "PATCH", token: user, body: JSON.stringify({ folderQueue: true }) });
+    const c = await startThread(project.id, user);
+    await c.threadAgent.folderRetry();
+    await new Promise((r) => setTimeout(r, 200));
+    expect(starts()).toHaveLength(2);
+    runnerSide.send({ type: "task.done", taskId: first.taskId, ok: true, result: "Done." });
+    runnerSide.send({ type: "task.done", taskId: second.taskId, ok: true, result: "Done." });
+    const third = await until(() => starts()[2], "the third thread's task.start");
+    expect(third).toMatchObject({ threadId: c.thread.id, worktree: false });
+    expect(third.prompt).toContain("Myrel runs one thread's turn at a time here");
+    runnerSide.ws.close();
+  });
+
+  it("asks to update a runner that cannot work in the project's folder itself", async () => {
+    const user = await signUp();
+    const { runner, token } = await pair(user);
+    const runnerSide = await connectRunner(token, ["cancel", "agent"]);
+    await until(async () => (await listRunners(user))[0]?.folders.length, "hello");
+    const project = await createProject(user);
+    await api(`/api/projects/${project.id}/workspace`, {
+      method: "PUT",
+      token: user,
+      body: JSON.stringify({ runnerId: runner.id, path: "/Users/ismail/code/myrel", cli: "claude" }),
+    });
+    await api(`/api/projects/${project.id}/settings`, { method: "PATCH", token: user, body: JSON.stringify({ worktrees: false }) });
+    const { projectAgent, thread } = await startThread(project.id, user);
+    const bodies = async () => ((await projectAgent.getThreadContext(thread.id))?.messages ?? []).map((m) => m.body);
+    await until(async () => (await bodies()).some((b) => b.includes("cannot do yet") && b.includes("npx myrel-runner@latest update")), "the update notice");
+    expect(runnerSide.frames.some((f) => f.type === "task.start")).toBe(false);
+    runnerSide.ws.close();
   });
 
   it("stops a thread's turn from its chat with one line, and nothing continues it on its own", { timeout: 30_000 }, async () => {
@@ -1182,6 +1336,76 @@ describe("local workspace", () => {
     await settings({ cliModels: { codex: { model: null, effort: null } } });
     expect(((await (await api(`/api/projects/${project.id}/settings`, { token: user })).json()) as { settings: ProjectSettings }).settings.cliModels).toEqual({});
     expect(await turn(5)).toBeUndefined();
+    chat.close();
+    runnerSide.ws.close();
+  });
+
+  it("runs a thread with the Claude Code account picked for it, else the project's, else Claude Code's own login", { timeout: 30_000 }, async () => {
+    const user = await signUp();
+    const { runner, token } = await pair(user);
+    const clis = [{ id: "claude", version: "2.1.316", defaultAccount: "Personal", accounts: [{ id: "work", name: "Work" }, { id: "side", name: "Side" }] }];
+    const runnerSide = await connectRunner(token, ["cancel", "agent", "agent-clis", "models", "cli-accounts"], { clis });
+    await until(async () => (await listRunners(user)).find((r) => r.online && r.clis[0]?.accounts?.length === 2), "hello");
+    expect((await listRunners(user))[0]!.clis[0]).toMatchObject({ defaultAccount: "Personal", accounts: [{ id: "work", name: "Work" }, { id: "side", name: "Side" }] });
+    const project = await createProject(user);
+    await api(`/api/projects/${project.id}/workspace`, {
+      method: "PUT",
+      token: user,
+      body: JSON.stringify({ runnerId: runner.id, path: "/Users/ismail/code/myrel", cli: "claude" }),
+    });
+    const settings = (body: unknown) => api(`/api/projects/${project.id}/settings`, { method: "PATCH", token: user, body: JSON.stringify(body) });
+    await settings({ cliModels: { claude: { model: null, effort: null, account: "side" } } });
+    // A client that does not know accounts keeps the saved one when it changes the model.
+    const saved = (await (await settings({ cliModels: { claude: { model: "opus", effort: null } } })).json()) as { settings: ProjectSettings };
+    expect(saved.settings.cliModels).toEqual({ claude: { model: "opus", effort: null, account: "side" } });
+    // The model that judges OpenCode's commands stays through an update that does not name it, until cleared.
+    const oc = async (value: Record<string, unknown>) =>
+      ((await (await settings({ cliModels: { opencode: { model: null, effort: null, ...value } } })).json()) as { settings: ProjectSettings }).settings.cliModels.opencode;
+    expect(await oc({ reviewModel: "zai/fast" })).toEqual({ model: null, effort: null, reviewModel: "zai/fast" });
+    expect(await oc({ model: "zai/big" })).toEqual({ model: "zai/big", effort: null, reviewModel: "zai/fast" });
+    expect(await oc({ reviewModel: null })).toBeUndefined();
+
+    const projectAgent = await getAgentByName(env.PROJECT_AGENT, project.id);
+    const author = await idOf(user);
+    const root = await projectAgent.sendMessage({ threadId: null, authorKind: "user", authorId: author, body: "x" });
+    const thread = await projectAgent.createThread(root.id, "Account", null);
+    const threadAgent = await getAgentByName(env.THREAD_AGENT, thread.id);
+    const turn = async (n: number) => {
+      if (n === 1) await threadAgent.start({ projectId: project.id, threadId: thread.id, brief: "x" });
+      else {
+        const m = await projectAgent.sendMessage({ threadId: thread.id, authorKind: "user", authorId: author, body: `again ${n}` });
+        await threadAgent.wake({ kind: "message", messageId: m.id, body: m.body, authorId: author, seq: m.seq });
+      }
+      const starts = await until(() => {
+        const all = runnerSide.frames.filter((f): f is Extract<ServerToRunner, { type: "task.start" }> => f.type === "task.start");
+        return all.length >= n ? all : null;
+      }, `task.start ${n}`);
+      const start = starts[n - 1]!;
+      runnerSide.send({ type: "task.done", taskId: start.taskId, ok: true, result: "done" });
+      await until(async () => (await threadAgent.getTasks()).filter((t) => t.status === "done").length >= n, `turn ${n}`);
+      const task = (await threadAgent.getTasks()).find((t) => t.id === start.taskId) as Task & { log: { text: string }[] };
+      return { account: start.account, log: task.log.map((l) => l.text).join("\n") };
+    };
+
+    // The project's default account for Claude Code.
+    expect((await turn(1)).account).toBe("side");
+
+    // The thread picks another; then Claude Code's own login, even with the project's default set.
+    const chat = await openChat(project.id, user);
+    chat.send(JSON.stringify({ type: "thread.cli", threadId: thread.id, cli: "claude", account: "work" }));
+    await until(async () => (await projectAgent.getThread(thread.id))?.cli?.account === "work", "the pick");
+    expect((await projectAgent.getThread(thread.id))?.cli).toMatchObject({ id: "claude", by: "person", account: "work" });
+    expect((await turn(2)).account).toBe("work");
+    chat.send(JSON.stringify({ type: "thread.cli", threadId: thread.id, cli: "claude", account: OWN_ACCOUNT }));
+    await until(async () => (await projectAgent.getThread(thread.id))?.cli?.account === OWN_ACCOUNT, "own login");
+    expect((await turn(3)).account).toBeUndefined();
+
+    // An account the computer no longer has: Claude Code's own login runs, and the turn says so.
+    chat.send(JSON.stringify({ type: "thread.cli", threadId: thread.id, cli: "claude", account: "gone" }));
+    await until(async () => (await projectAgent.getThread(thread.id))?.cli?.account === "gone", "gone");
+    const gone = await turn(4);
+    expect(gone.account).toBeUndefined();
+    expect(gone.log).toContain('Claude Code has no account "gone"');
     chat.close();
     runnerSide.ws.close();
   });

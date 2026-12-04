@@ -13,7 +13,7 @@ The model usage of that reply at list prices. Work on your own computer uses you
 
 ### Can I use my own model key?
 
-Yes. **Settings** → **Model keys** → **Add a key**, then pick it in **Project settings** → **Model and key**.
+Yes. **Settings** → **Model keys** → **Add a key**, then pick it in **Project settings** → **Models**.
 
 ### What language does Myrel answer in?
 

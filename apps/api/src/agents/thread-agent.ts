@@ -5,12 +5,24 @@ import {
   type Attachment,
   type ArtifactRef,
   CLI_NAMES,
+  CLOUD_RUNNER,
+  resolveAccount,
   CloudCli,
   type CliUsage,
   type ConnectorOffer,
   type ConnectorSuggestion,
   createId,
+  decisionsIn,
+  decisionState,
   formatConnectorSuggestion,
+  formatDecision,
+  formatVisualCheck,
+  parseVisualCheck,
+  VISUAL_CHECK_BASELINE,
+  VISUAL_CHECK_DEPS_COMMAND,
+  VISUAL_CHECK_ROUNDS,
+  type VisualCheckAction,
+  type VisualCheckCard,
   formatPlan,
   formatPlanUpdate,
   type PlanUpdate,
@@ -26,6 +38,7 @@ import {
   type TerminalLine,
   type ThreadModel,
   destructiveCommand,
+  type ThreadRunner,
 } from "@myrel/protocol";
 import {
   emptyProgress,
@@ -42,31 +55,94 @@ import { createDb, schema } from "@myrel/db";
 import { Agent, getAgentByName } from "agents";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
-import { type ConnectorRow, readSecrets, refreshStaleTools, remoteTarget, type TurnConnector, turnConnectors } from "../connectors/store";
+import { BUDGET_WARN, type BudgetSpend, budgetShare, threadBudget, type UsageBudget, UsageBudget as UsageBudgetSchema } from "@myrel/protocol";
+import { type Refusal, signedOutMessage } from "../connectors/gateway";
+import { type ConnectorRow, readSecrets, refreshStaleTools, refusedCredentials, remoteTarget, type TurnConnector, turnConnectors } from "../connectors/store";
 import { findOffers, knownConnectors, searchOffers, signInOffer } from "../connectors/suggest";
 import { type GivenSkill, type TurnSkill, turnSkills } from "../skills/store";
+import { BUILTIN_ID_PREFIX, type BuiltinSkillName } from "../skills/builtin";
+import { checkModels, visualCheckOn } from "../checks/visual";
+import {
+  checkFolder,
+  checkNotice,
+  checkTitle,
+  type EvaluatorChoice,
+  type EvaluatorRequest,
+  evaluatorBrief,
+  judgedCard,
+  resolveEvaluator,
+  resultNote,
+  roundsDone,
+  VISUAL_CHECK_TIMEOUT_SEC,
+  type VisualCheckRole,
+  type VisualCheckState,
+  visualCheckTools,
+} from "../checks/loop";
+import { type ChangeRisk, changeRisk, uncheckedNote } from "../checks/risk";
+import {
+  CODE_REVIEW_ROUNDS,
+  CODE_REVIEW_TIMEOUT_SEC,
+  type CodeReviewCard,
+  type CodeReviewRole,
+  type CodeReviewState,
+  cloudReviewerCli,
+  codeReviewOn,
+  codeReviewTools,
+  formatReviewCard,
+  type ReviewFinding,
+  reviewerBrief,
+  reviewNote,
+  reviewNotice,
+  reviewRoundsDone,
+  reviewStatus,
+  reviewTitle,
+} from "../checks/review";
+import { CheckReport, CheckVerdict, judgeCheck } from "../checks/verdict";
 import { canUseSandbox } from "../extensions";
 import { revokeInstallationToken } from "../github/app";
 import { listRepoFiles, readRepoFile } from "../github/files";
+import {
+  type IssueComment,
+  type IssueUpdate,
+  type NewIssue,
+  type PullLink,
+  checkIssueWrite,
+  checkNewIssues,
+  isConnectedRepo,
+  UnconnectedRepoError,
+  commentOnIssue,
+  linkPullRequest,
+  listRepoIssues,
+  openRepoIssues,
+  readRepoIssue,
+  updateIssue,
+} from "../github/issues";
 import type { PullCredit } from "../github/attribution";
 import {
+  CI_START_GRACE_SEC,
+  type CiPassed,
   CONFLICT_RETRY_SEC,
   type ConflictCheck,
   checkConflict,
+  ciHoldNote,
+  ciHolds,
   closePullRequest,
   deletePullBranch,
   listPullRequests,
   openPullRequest,
+  pullFiles,
   trackPullRequest,
 } from "../github/pulls";
-import { connectRepoByName, githubLogin, listProjectRepos } from "../github/store";
-import { projectTaskModel } from "../keys";
-import { handleMcp, type Tool, tool } from "../llm";
-import { getWorkspace, runnerHasFeature, setWorkspaceFolder, workspaceClis } from "../runners";
-import { cloudHarness, localBackend, localCanceller, localGithubToken, ownsComputer, projectCloudCli, projectGithubToken, sandboxBackend, type TaskPlace, taskPlace } from "../sandbox/backend";
+import { connectRepoByName, findUserRepo, githubLogin, listProjectRepos } from "../github/store";
+import { memberHasKey, projectTaskModel } from "../keys";
+import { type ResearchState, researchTools } from "../research/research";
+import { answerResearch, pollResearch, type ResearchHost, readResearch, requestResearch, stopResearch } from "../research/thread";
+import { handleMcp, type ModelCallReport, type Tool, tool } from "../llm";
+import { getWorkspace, projectFolderMode, runnerBrowser, runnerHasFeature, setWorkspaceFolder, workspaceClis } from "../runners";
+import { cloudHarness, localBackend, localCanceller, localGithubToken, ownsComputer, projectCloudCli, projectGithubSecrets, sandboxBackend, type TaskPlace, taskGithubTokens, taskPlace } from "../sandbox/backend";
 import { readWorkspace, threadWorkspace, type WorkspaceView } from "../sandbox/workspace";
-import { markSandboxActive, recordSandboxRun, recordTaskUsage, taskCostMicros, taskRuntime } from "../usage";
-import { projectCliModels, resolveTaskModel } from "../task-model";
+import { markSandboxActive, recordSandboxRun, recordTaskUsage, recordTurn, taskCostMicros, taskRuntime, turnFigures, type TurnRow } from "../usage";
+import { personReviewModels, projectCliModels, resolveReviewModel, resolveTaskModel } from "../task-model";
 import { UNVERIFIED_MESSAGE, userVerified } from "../verification";
 import {
   type AgentPlace,
@@ -89,23 +165,54 @@ import {
   accessTargets,
   allowAnswer,
   answeredAccessMessage,
+  expiredAccessMessage,
   commandAnswer,
   commandMessage,
   denyAnswer,
   describeCommand,
   describeRequest,
   insideAny,
+  opensIssue,
   opensPullRequest,
+  USE_OPEN_ISSUES,
   USE_OPEN_PULL_REQUEST,
 } from "./folder-access";
 import { answeredSshMessage, sshAnswer, sshMessage, sshToolOutput } from "./ssh-access";
 import { matchSshHost, projectSshHostRows, recordSshAudit, type SshHostRow, sshTarget } from "../ssh/store";
-import { type Author, knowledgeTools, signFileLink } from "./knowledge";
+import { type Author, fileKey, knowledgeTools, signFileLink } from "./knowledge";
 import { suggestionTools } from "./connector-suggestions";
 import { composeStatus, hasChanges, mergePlanUpdates, type Plan, planChanges } from "./plan";
 import { decideResume, gaveUpMessage, interruptedReason, type ResumeState, type ResumeWhere, resumeNote, resumingMessage } from "./auto-resume";
 import { SEEN_EMOJI, THREAD_AGENT_ID, SYSTEM_ID } from "./names";
-import type { ThreadWake } from "./project-agent";
+import {
+  budgetAnswer,
+  budgetCardMessage,
+  budgetForbiddenMessage,
+  budgetRaisedMessage,
+  budgetResumeNote,
+  budgetWarnMessage,
+  raisedBudget,
+} from "./thread-budget";
+import { projectBudgets } from "../projects/budgets";
+import type { NewMessage, ThreadWake } from "./project-agent";
+import {
+  approvalAnswer,
+  approvalMessage,
+  approvalResultMessage,
+  type ExternalApproval,
+  GUARDED_TOOLS,
+  ISSUE_WRITE_TOOLS,
+  type IssueCardReason,
+  cardClosedMessage,
+  cardOccupiedResult,
+  cardStillOpen,
+  cardWaitsResult,
+  issueCardReason,
+  unconnectedRepoFailure,
+  MAX_THREAD_ISSUES,
+  markedMessage,
+  wrapExternal,
+} from "./external";
 import { type BranchRequest, branchAnswer, branchBlockText, branchRequestMessage, branchResultMessage } from "./branch-request";
 import { type RepoRequest, repoAnswer, repoConnectedMessage, repoFailureMessage, repoRequestMessage } from "./repo-request";
 import { routineTools } from "./routine-tools";
@@ -125,6 +232,9 @@ import {
 
 const BY: Author = { kind: "agent", id: THREAD_AGENT_ID };
 
+/** What a code review round came back with (see checks/review.ts). */
+type ReviewResult = { status: "passed" | "changes" | "not_reviewed"; findings: ReviewFinding[]; summary?: string; note?: string };
+
 export type ThreadStart = {
   projectId: string;
   threadId: string;
@@ -134,6 +244,10 @@ export type ThreadStart = {
    * author, or the person behind the coordinator turn that opened it on its own message.
    */
   actor?: string | null;
+  /** Set for a visual check's evaluator thread: what it checks for which thread (see checks/loop.ts). */
+  check?: VisualCheckRole;
+  /** Set for a code review's reviewer thread: which pull request it reads for which thread (see checks/review.ts). */
+  review?: CodeReviewRole;
 };
 
 /** A connector card the agent posted, and the message that shows it. */
@@ -177,10 +291,28 @@ type PendingNews = {
   /** The coordinator's notes taken, by id: unseen ones up to the first that waits for a turn of its own. */
   noteIds: number[];
 };
-type StoredSpec = Omit<TaskSpec, "harness"> & { harness: string; runnerId?: string; computer?: string; agent?: boolean; promptSize?: PromptSize };
+/** shared: the CLI worked in the project's folder itself, which it held on its computer (RunnerAgent.claimFolder). */
+type StoredSpec = Omit<TaskSpec, "harness"> & { harness: string; runnerId?: string; computer?: string; agent?: boolean; promptSize?: PromptSize; shared?: boolean };
+
+/** A finished run as a statistics row; whom it worked for and its cost are the caller's to add. */
+function turnRow(row: TaskRow, ids: { projectId: string; threadId: string }, progress: TaskProgress): TurnRow {
+  const spec = JSON.parse(row.spec) as StoredSpec;
+  return {
+    id: row.id,
+    ...ids,
+    runtime: taskRuntime(row.backend),
+    harness: spec.harness,
+    provider: spec.model?.provider ?? null,
+    model: spec.model?.id ?? progress.model ?? "",
+    startedAt: new Date(row.created_at),
+    endedAt: new Date(row.finished_at ?? row.created_at),
+    outcome: row.status === "done" ? "done" : row.status === "cancelled" ? "cancelled" : "failed",
+    ...turnFigures(progress.usage),
+  };
+}
 
 /** How far into the turn's run a message's stats line counted: when, and the run's usage by then. */
-type StatsMark = { at: number; inputTokens: number; outputTokens: number; costUsd: number };
+type StatsMark = { at: number } & TaskProgress["usage"];
 
 /** What the thread's agent did through Myrel's tools during its turn, kept until the turn ends. */
 type AgentTurn = {
@@ -221,8 +353,20 @@ function saveBranch(threadId: string): string {
 
 /** Room left under the runner protocol's prompt limit for what the runner adds (the skills folder line). */
 const PROMPT_SLACK = 1000;
-/** How long one agent turn may run. */
+/**
+ * How long one cloud turn may run. A turn on a person's computer has no such limit: its runner stops
+ * only a CLI that wrote nothing for LOCAL_IDLE_SEC (İsmail, 2026-11-16).
+ */
 const AGENT_TURN_SEC = 3600;
+/** How long a CLI on a person's computer may write nothing before its runner stops it as stuck (the runner's IDLE_MS). */
+const LOCAL_IDLE_SEC = 3600;
+/** How often the watchdog of a long turn on a person's computer looks again. */
+const LOCAL_WATCHDOG_SEC = 10 * 60;
+/**
+ * A turn on a connected computer that shows nothing for this long is given up even so: its runner
+ * stops a quiet CLI well before, so the task was lost without word.
+ */
+const LOCAL_LOST_SEC = 3 * 3600;
 /** A turn on a person's computer gets a new GitHub token this often; each lasts an hour. */
 const GITHUB_RENEW_SEC = 45 * 60;
 /**
@@ -238,7 +382,21 @@ const QUESTION_TIMEOUT_SEC = 120;
 const COORDINATOR_STOP_COOLDOWN_MS = 2 * 60 * 1000;
 
 /** A choice card the agent asked that waits on the coordinator: answered there, or passed on to people. */
-type PendingQuestion = { id: string; card: string; question: string };
+type PendingQuestion = {
+  id: string;
+  /** Its decision block. Saved before questions could be asked together: the whole card message, with its context. */
+  card: string;
+  question: string;
+  /** Absent: still with the coordinator. person: passed on (note: the coordinator's line for the person). */
+  to?: "person" | "answered";
+  note?: string;
+};
+
+/**
+ * The questions the agent asked in one ask_decision call. The coordinator settles each on its own;
+ * once it settled every one, the ones it passed on reach the person together in one card.
+ */
+type QuestionSet = { context?: string; questions: PendingQuestion[] };
 
 type LogRow = { stream: TerminalLine["stream"]; text: string; at: number | null; ms: number | null; tool: number | null; agent: string | null };
 
@@ -260,6 +418,11 @@ const WATCHDOG_GRACE_SEC = 300;
 const SANDBOX_CHECK_SEC = 60;
 /** How often a turn waiting for the person's computer to reconnect looks again (see waitForComputer). */
 const RECONNECT_RETRY_SEC = 5;
+/**
+ * How often a turn waiting for another thread's turn in the project's shared folder looks again, should
+ * the wake when that turn ends not come (RunnerAgent.releaseFolder).
+ */
+const FOLDER_RETRY_SEC = 60;
 /** Why a cloud turn ended when its sandbox lost it. */
 const SANDBOX_LOST = "The sandbox stopped while working, most likely because a new version of Myrel was deployed. Send your message again to continue.";
 
@@ -342,6 +505,8 @@ export class ThreadAgent extends Agent<Env> {
     this.setMeta("thread_id", input.threadId);
     this.setMeta("brief", input.brief);
     if (input.actor) this.setMeta("start_actor", input.actor);
+    if (input.check) this.setMeta("visual_check_role", JSON.stringify(input.check));
+    if (input.review) this.setMeta("code_review_role", JSON.stringify(input.review));
     await this.markDirty();
   }
 
@@ -359,10 +524,22 @@ export class ThreadAgent extends Agent<Env> {
     if (reason.kind === "message" && reason.body !== undefined && (await this.answerRepoRequest(reason))) return;
     // A tap on the branch card deletes it (or keeps it) without a turn.
     if (reason.kind === "message" && reason.body !== undefined && (await this.answerBranchRequest(reason))) return;
+    // A tap on a research card starts it, raises its budget or finishes it, without a turn.
+    if (reason.kind === "message" && reason.body !== undefined && (await answerResearch(this.researchHost(), reason))) return;
+    // A tap on a card for a guarded call (memory, routine, new issues) makes the change (or not) without a turn.
+    if (reason.kind === "message" && reason.body !== undefined && (await this.answerExternalApproval(reason))) return;
+    // A tap on the card at a full budget raises it (and the work goes on) or leaves the thread stopped.
+    if (reason.kind === "message" && reason.body !== undefined && (await this.answerBudget(reason))) return;
+    // One answer of several the person gives in turn waits for the others.
+    if (reason.kind === "message" && reason.pick && !reason.edited && (await this.cardsStillOpen(reason.pick.messageId))) return;
+    if ((reason.kind === "github" || reason.kind === "routine") && reason.external) await this.markExternal(reason.external);
     if (reason.kind === "coordinator") {
       const forwarded = reason.forwardedFor !== undefined;
       this.sql`INSERT INTO notes (body, created_at, forwarded, actor)
         VALUES (${reason.note}, ${new Date().toISOString()}, ${forwarded ? 1 : 0}, ${reason.forwardedFor ?? null})`;
+      // The coordinator's answer to one of several questions: the agent reads it with the rest, once
+      // every one is settled (and the person answered the ones passed on to them).
+      if (reason.answered && (await this.settleQuestions()) !== "answered") return;
     }
     if (reason.kind === "github" && reason.settled && this.getMeta("thread_id") && !this.runningTask() && !this.planHasWork()) {
       // A merge or close with nothing left to do: said here and settled without starting the agent.
@@ -427,52 +604,101 @@ export class ThreadAgent extends Agent<Env> {
     await project.notifyThread(threadId, "done", body);
   }
 
-  /** The choice card waiting on the coordinator, taken off the wait when its id matches. */
-  private takeQuestion(id: string): PendingQuestion | null {
+  /** The questions waiting on the coordinator (see QuestionSet), or null when none do. */
+  private questionSet(): QuestionSet | null {
     const raw = this.getMeta("pending_question");
-    const q = raw ? (JSON.parse(raw) as PendingQuestion) : null;
-    if (q?.id !== id) return null;
-    this.deleteMeta("pending_question");
+    if (!raw) return null;
+    const saved = JSON.parse(raw) as QuestionSet | PendingQuestion;
+    // Saved before questions could be asked together: one question, its card holding the context.
+    return "questions" in saved ? saved : { questions: [saved] };
+  }
+
+  /** Settles one question still with the coordinator; null when its id is not one, or it is settled already. */
+  private takeQuestion(id: string, to: "person" | "answered", note?: string): PendingQuestion | null {
+    const set = this.questionSet();
+    const q = set?.questions.find((x) => x.id === id);
+    if (!set || !q || q.to) return null;
+    q.to = to;
+    if (note?.trim()) q.note = note.trim();
+    // Answered by the coordinator, every one: nothing waits any more (the notes wake the agent).
+    if (set.questions.every((x) => x.to === "answered")) this.deleteMeta("pending_question");
+    else this.setMeta("pending_question", JSON.stringify(set));
     return q;
   }
 
   /**
-   * The coordinator answered the agent's choice card itself, so the card never reaches people.
-   * Returns the question, or null when the card was already answered or passed on. Callable over RPC.
+   * Once the coordinator settled every question asked together, the ones it passed on go to the
+   * person in one card (its lines above them). "waiting": some are still with the coordinator.
+   * "person": the card is in the thread, and the person's answers wake the agent. "answered": the
+   * coordinator answered every one, so its notes wake the agent.
+   */
+  private async settleQuestions(): Promise<"waiting" | "person" | "answered"> {
+    const set = this.questionSet();
+    if (!set) return "answered";
+    if (set.questions.some((q) => !q.to)) return "waiting";
+    this.deleteMeta("pending_question");
+    const passed = set.questions.filter((q) => q.to === "person");
+    if (!passed.length) return "answered";
+    const { projectId, threadId } = this.ids();
+    const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+    const notes = [...new Set(passed.flatMap((q) => (q.note ? [q.note] : [])))];
+    const body = [...notes, set.context, ...passed.map((q) => q.card)].filter(Boolean).join("\n\n");
+    const m = await project.sendMessage({ threadId, authorKind: "agent", authorId: THREAD_AGENT_ID, body });
+    if (m.seq === Number(this.getMeta("last_seen_seq") ?? 0) + 1) this.setMeta("last_seen_seq", String(m.seq));
+    const question = passed[0]!.question;
+    const turn = JSON.parse(this.getMeta("agent_turn") ?? "null") as AgentTurn | null;
+    if (this.runningTask() && turn) {
+      // A turn still running says it when it ends, so the thread does not read "working" over the card.
+      this.setMeta("agent_turn", JSON.stringify({ ...turn, needs: louder("decision", turn.needs), lastReply: question }));
+    } else {
+      await project.updateThread(threadId, { status: "review_ready", needs: "decision" });
+      await project.notifyThread(threadId, "decision", question);
+    }
+    return "person";
+  }
+
+  /**
+   * The coordinator answered one of the agent's choice cards itself, so it never reaches people.
+   * Returns the question, or null when it was already answered or passed on. Its note (wake with
+   * `answered`) wakes the agent once every question asked with it is settled. Callable over RPC.
    */
   async answeredQuestion(id: string): Promise<{ question: string } | null> {
-    const q = this.takeQuestion(id);
+    const q = this.takeQuestion(id, "answered");
     return q && { question: q.question };
   }
 
   /**
    * The choice card goes to people after all: the coordinator passed it on (with an optional line of
-   * what it knows), its turn failed, or it took too long. Returns false when the card was already
+   * what it knows), its turn failed, or it took too long. It reaches them with the other questions
+   * asked together, once the coordinator settled those too. Returns false when it was already
    * answered or passed on. Callable over RPC.
    */
   async escalateQuestion(id: string, note?: string): Promise<boolean> {
-    const q = this.takeQuestion(id);
-    if (!q) return false;
-    const { projectId, threadId } = this.ids();
-    const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
-    const body = note?.trim() ? `${note.trim()}\n\n${q.card}` : q.card;
-    const m = await project.sendMessage({ threadId, authorKind: "agent", authorId: THREAD_AGENT_ID, body });
-    if (m.seq === Number(this.getMeta("last_seen_seq") ?? 0) + 1) this.setMeta("last_seen_seq", String(m.seq));
-    const turn = JSON.parse(this.getMeta("agent_turn") ?? "null") as AgentTurn | null;
-    if (this.runningTask() && turn) {
-      // A turn still running says it when it ends, so the thread does not read "working" over the card.
-      this.setMeta("agent_turn", JSON.stringify({ ...turn, needs: louder("decision", turn.needs), lastReply: q.question }));
-    } else {
-      await project.updateThread(threadId, { status: "review_ready" });
-      await project.notifyThread(threadId, "decision", q.question);
-    }
+    if (!this.takeQuestion(id, "person", note)) return false;
+    await this.settleQuestions();
     return true;
   }
 
-  /** Schedule callback: a choice card still waiting on the coordinator goes to the person. */
+  /** Schedule callback: the questions asked with this one that still wait on the coordinator go to the person. */
   async questionTimeout(payload: { id: string }): Promise<void> {
     if (this.getMeta("closed")) return;
-    await this.escalateQuestion(payload.id);
+    const set = this.questionSet();
+    if (!set?.questions.some((q) => q.id === payload.id)) return;
+    for (const q of set.questions) if (!q.to) this.takeQuestion(q.id, "person");
+    await this.settleQuestions();
+  }
+
+  /**
+   * Questions asked together are answered one by one: a tap on one of a message's cards waits while
+   * others in it are still open, so the agent hears every answer in one turn.
+   */
+  private async cardsStillOpen(messageId: string): Promise<boolean> {
+    const { projectId, threadId } = this.ids();
+    const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+    const card = await project.getMessage(messageId);
+    if (!card || card.threadId !== threadId || decisionsIn(card.body).length < 2) return false;
+    const { messages } = await project.threadMessagesAfter(threadId, card.seq);
+    return !!decisionState([card, ...messages]).answers.get(card.id)?.some((a) => a === undefined);
   }
 
   /**
@@ -483,6 +709,8 @@ export class ThreadAgent extends Agent<Env> {
     this.setMeta("closed", "1");
     this.deleteMeta("pending_question");
     this.deleteMeta("branch_request");
+    // A research nobody started yet goes with it; one that runs still reports where it ends.
+    if (this.research()?.status === "asking") this.deleteMeta("research");
     this.setMeta("dirty", "0");
     await this.cancelRunningTask();
   }
@@ -534,6 +762,10 @@ export class ThreadAgent extends Agent<Env> {
         : // Someone who has left the project since writing here gets no more turns.
           await member(lastWriter ?? (this.getMeta("start_actor") || null));
     this.setMeta("requester", requester ?? "");
+    // A thread at its full budget starts no turn: the person it works for decides on the card.
+    const budget = await this.refreshBudget(ctx.thread.budget);
+    const lastAsk = ctx.messages.findLast((m) => m.authorKind === "user")?.seq ?? 0;
+    if (budget && (budgetShare(budget, this.threadSpend()) ?? 0) >= 1) return this.overBudget(budget, lastAsk);
     const place = await taskPlace(this.env, projectId, requester, ctx.thread.cli?.id, ctx.thread.runner);
     if (place.kind === "error") return this.cannotWork(place.message);
     if (place.kind === "wait") return this.waitForComputer(place.runnerName);
@@ -547,6 +779,24 @@ export class ThreadAgent extends Agent<Env> {
       return this.cannotWork(
         `myrel-runner on "${place.workspace.runnerName}" is too old to work this thread. Update it with \`npx myrel-runner@latest update\`, then write here again.`,
       );
+    }
+    // A project whose threads work in its folder itself (its setting): one turn at a time on the computer,
+    // the others wait for it, unless the project lets them work side by side (folderQueue off). A thread
+    // checking another's work (a visual check's evaluator) keeps a worktree.
+    const folderMode = place.kind === "local" && !ctx.thread.parentId ? await projectFolderMode(this.env, projectId) : null;
+    const shared = !!folderMode && !folderMode.worktrees;
+    const parallel = !!folderMode && !folderMode.worktrees && !folderMode.queue;
+    if (place.kind === "local" && shared) {
+      if (!(await runnerHasFeature(this.env, place.workspace.runnerId, "shared-folder"))) {
+        return this.cannotWork(
+          `This project's threads work in its folder itself, which myrel-runner on "${place.workspace.runnerName}" cannot do yet. Update it with \`npx myrel-runner@latest update\`, then write here again.`,
+        );
+      }
+      const claim = parallel ? ({ ok: true } as const) : await (await getAgentByName(this.env.RUNNER_AGENT, place.workspace.runnerId)).claimFolder(projectId, threadId);
+      if (!claim.ok) {
+        const lastBody = [ctx.root, ...ctx.messages].reverse().find((m) => m.authorKind === "user")?.body ?? "";
+        return this.waitForFolder(claim.busy, (this.getMeta("language") ?? "").startsWith("tr") || /[çğıöşüÇĞİÖŞÜ]/.test(lastBody));
+      }
     }
 
     const noteRows = this.sql<NoteRow>`SELECT * FROM notes WHERE id <= ${noteCut} ORDER BY id`;
@@ -597,7 +847,11 @@ export class ThreadAgent extends Agent<Env> {
     // This turn continues one a runner restart cut off, whether its wait ran out or a message came first.
     const pending = JSON.parse(this.getMeta("resume_pending") ?? "null") as { resumes: number; lastStep: string | null; where?: ResumeWhere } | null;
     this.deleteMeta("resume_pending");
-    const note = { ...(pending ? { resumeNote: resumeNote(pending) } : {}), planFinished: this.getMeta("plan_finished") === "1" };
+    // Or one stopped at the thread's budget, which the person has raised.
+    const raised = this.getMeta("budget_resume");
+    this.deleteMeta("budget_resume");
+    const notes2 = [pending ? resumeNote(pending) : "", raised ? budgetResumeNote(JSON.parse(raised) as UsageBudget) : ""].filter(Boolean);
+    const note = { ...(notes2.length ? { resumeNote: notes2.join("\n\n") } : {}), planFinished: this.getMeta("plan_finished") === "1" };
     // What a resumed CLI session got on its last turn: it holds those sections already.
     const seen = JSON.parse(this.getMeta("agent_prompt_seen") ?? "null") as { task: string; hashes: string[] } | null;
     const unchanged = unchangedSections(seen && seen.task === this.getMeta("agent_last_task") ? seen.hashes : []);
@@ -611,7 +865,10 @@ export class ThreadAgent extends Agent<Env> {
       attachments: [ctx.root, ...ctx.messages].flatMap((m) => m.attachments ?? []),
       threadModel: ctx.thread.model,
       threadCli: ctx.thread.cli?.id ?? null,
+      threadAccount: ctx.thread.cli?.account ?? null,
       threadRunner: ctx.thread.runner?.id ?? null,
+      shared,
+      parallel,
     });
   }
 
@@ -650,6 +907,66 @@ export class ThreadAgent extends Agent<Env> {
   }
 
   /**
+   * Another thread's turn works in the project's shared folder on the computer: this turn waits for it,
+   * with a line saying so, and starts when that turn ends (folderFree), or at the next look.
+   */
+  private async waitForFolder(busyThreadId: string, tr: boolean) {
+    const { projectId, threadId } = this.ids();
+    const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+    const title = (await project.getThread(busyThreadId))?.title;
+    const label = tr
+      ? title ? `Sırada: "${title}" bu klasörde çalışıyor` : "Sırada: başka bir thread bu klasörde çalışıyor"
+      : title ? `Queued: "${title}" is working in this folder` : "Queued: another thread is working in this folder";
+    await project.setActivity(threadId, true, label.slice(0, 200));
+    this.setMeta("dirty", "1");
+    if (this.getMeta("folder_wait") === "1") return;
+    this.setMeta("folder_wait", "1");
+    await this.schedule(FOLDER_RETRY_SEC, "folderRetry");
+  }
+
+  /** Schedule callback: another look at the shared folder this thread's turn waits for. */
+  async folderRetry(): Promise<void> {
+    if (this.getMeta("folder_wait") !== "1") return;
+    this.deleteMeta("folder_wait");
+    await this.queue("threadTurn", null);
+  }
+
+  /**
+   * The shared folder this thread's turn waited for is free (RunnerAgent.releaseFolder): true when the
+   * turn still wants it and starts now; false when it no longer waits (stopped, closed, already working).
+   * Callable over RPC by the RunnerAgent.
+   */
+  async folderFree(): Promise<boolean> {
+    if (this.getMeta("folder_wait") !== "1" || this.getMeta("dirty") !== "1" || this.getMeta("closed") === "1" || this.runningTask()) return false;
+    this.deleteMeta("folder_wait");
+    await this.queue("threadTurn", null);
+    return true;
+  }
+
+  /**
+   * Whether a turn really runs now (running), one is due and waits to start (for the shared folder,
+   * a computer reconnecting, the turn before it) (queued), or nothing does (idle). The thread's
+   * "working" status also stays on between turns while it waits on the coordinator, so the coordinator
+   * asks here instead of reading that status as work going on. Callable over RPC by the ProjectAgent.
+   */
+  turnState(): "running" | "queued" | "idle" {
+    if (this.getMeta("closed") === "1") return "idle";
+    if (this.runningTask()) return "running";
+    return this.getMeta("dirty") === "1" ? "queued" : "idle";
+  }
+
+  /** Whether `taskId` is this thread's running task, for a RunnerAgent that thinks it still runs. Callable over RPC. */
+  runsTask(taskId: string): boolean {
+    return this.runningTask()?.id === taskId;
+  }
+
+  /** This turn no longer holds the project's shared folder on `runnerId`: the next waiting thread may start. */
+  private async releaseFolder(runnerId: string): Promise<void> {
+    const { projectId, threadId } = this.ids();
+    await (await getAgentByName(this.env.RUNNER_AGENT, runnerId)).releaseFolder(projectId, threadId).catch((err) => console.warn("releasing the shared folder failed", err));
+  }
+
+  /**
    * Hands this turn to the thread's agent, connected to this thread's MCP endpoint with a token that
    * lives as long as the turn: the person's CLI on their computer, or OpenCode in the thread's sandbox.
    */
@@ -674,6 +991,12 @@ export class ThreadAgent extends Agent<Env> {
     threadRunner?: string | null;
     /** The CLI picked for the thread, if any: in the cloud, one of CloudCli replaces the project's. */
     threadCli: string | null;
+    /** The login picked for the thread's CLI, if any (see resolveAccount). */
+    threadAccount?: string | null;
+    /** The CLI works in the project's folder itself, which this turn holds on the computer (see waitForFolder). */
+    shared?: boolean;
+    /** With `shared`: side by side with the project's other turns there, without holding it (folderQueue off). */
+    parallel?: boolean;
   }) {
     const { projectId, threadId } = this.ids();
     const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
@@ -691,10 +1014,12 @@ export class ThreadAgent extends Agent<Env> {
             computer: place.workspace.runnerName,
             asks: place.workspace.cli === "claude" && (await runnerHasFeature(this.env, place.workspace.runnerId, "project-folders")),
             github: !!github,
+            ...(input.shared && { shared: true }),
+            ...(input.shared && input.parallel && { parallel: true }),
           }
         : { kind: "cloud", images: false, saveBranch: saveBranch(threadId) };
     const taskId = createId("task");
-    if (github) this.githubTokens.set(taskId, [github.token]);
+    if (github) this.githubTokens.set(taskId, taskGithubTokens(github));
     // The turn a resumed CLI session last saw; the runner resumes with the short prompt only after it.
     const previousTask = this.getMeta("agent_last_task");
     this.setMeta("agent_last_task", taskId);
@@ -708,6 +1033,8 @@ export class ThreadAgent extends Agent<Env> {
       language,
       mark: { at: Date.now(), inputTokens: 0, outputTokens: 0, costUsd: 0 },
     };
+    // Cards a turn that broke off left waiting say so, before the new turn's language replaces theirs.
+    await this.expireOpenAccess();
     this.setMeta("agent_turn", JSON.stringify(turn));
     // Lines Myrel writes in the thread between turns follow the person's language.
     this.setMeta("language", language);
@@ -777,14 +1104,27 @@ export class ThreadAgent extends Agent<Env> {
           ...(resume && { resume }),
         };
         const installed = (await workspaceClis(this.env, projectId, { runnerId: workspace.runnerId }))?.clis.find((c) => c.id === workspace.cli);
-        const model = resolveTaskModel(workspace.cli, input.threadModel, await projectCliModels(this.env, projectId), installed);
-        const backend = localBackend(this.env, { projectId, threadId, workspace, agent, model, github });
+        const defaults = await projectCliModels(this.env, projectId);
+        const model = resolveTaskModel(workspace.cli, input.threadModel, defaults, installed);
+        // The thread's login for the CLI, else the project's; one the computer lost runs the CLI's own.
+        const login = resolveAccount({ thread: input.threadAccount, project: defaults[workspace.cli]?.account }, installed);
+        const reviewModel = resolveReviewModel(workspace.cli, defaults, await personReviewModels(this.env, input.requester), installed);
+        const backend = localBackend(this.env, { projectId, threadId, workspace, agent, model, github, account: login.account, reviewModel, shared: input.shared, parallel: input.parallel });
         const unavailable = backend.unavailable(spec);
         if (unavailable) throw new Error(unavailable);
         // The person's own CLI does the work, so the run shows that CLI.
         const run = { ...spec, title: CLI_NAMES[workspace.cli] };
-        await this.launch(stored(run, { harness: workspace.cli, runnerId: workspace.runnerId, computer: workspace.runnerName }), backend.id, () => backend.start(run, {}), language);
+        await this.launch(
+          stored(run, { harness: workspace.cli, runnerId: workspace.runnerId, computer: workspace.runnerName, ...(input.shared && { shared: true }) }),
+          backend.id,
+          () => backend.start(run, {}),
+          language,
+        );
         await this.taskEvents(taskId, LOCAL_PHASES);
+        if (login.missing) {
+          const text = `${CLI_NAMES[workspace.cli]} has no account "${login.missing}" on ${workspace.runnerName} anymore, so this turn runs with its own login there. Pick another account for this thread from its message box if you like.`;
+          await this.taskEvents(taskId, [{ type: "log", stream: "system", text }]);
+        }
         // Its CLI session and uncommitted work are on this computer now: later turns stay here.
         if (input.threadRunner !== workspace.runnerId) await project.updateThread(threadId, { runner: { id: workspace.runnerId, by: "auto", reason: null } });
         if (github && this.runningTask()?.id === taskId) await this.schedule(GITHUB_RENEW_SEC, "renewGithub", { taskId, requester: input.requester });
@@ -795,7 +1135,7 @@ export class ThreadAgent extends Agent<Env> {
         if (!allowed.ok) throw new Error(allowed.reason);
         const origin = await project.publicOrigin();
         if (!origin) throw new Error("This server does not know its own address yet, so the sandbox cannot reach it. Its admin needs to set BETTER_AUTH_URL.");
-        const model = await projectTaskModel(this.env, projectId);
+        const model = await projectTaskModel(this.env, projectId, { check: !!this.visualCheckRole() });
         if (!model.ok) throw new Error(model.reason);
         // The model is reached through Myrel (see modelCaller), so no key, the server's or a member's
         // own, ever enters the sandbox, and an OpenAI-compatible call's cost is counted.
@@ -825,11 +1165,11 @@ export class ThreadAgent extends Agent<Env> {
         // The sandbox's disk does not outlive it; the thread's workspace keeps the work outside the
         // repositories between turns (the repositories' own work goes to GitHub, see saveRepos).
         const [github, files, workspace] = await Promise.all([
-          projectGithubToken(this.env, projectId, spec.timeoutSec),
+          projectGithubSecrets(this.env, projectId, spec.timeoutSec),
           this.attachmentLinks(origin, input.attachments),
           threadWorkspace(this.env, threadId, spec.timeoutSec + WATCHDOG_GRACE_SEC),
         ]);
-        if (github) secrets.GITHUB_TOKEN = github;
+        Object.assign(secrets, github);
         if (files.length) secrets.MYREL_FILES = JSON.stringify(files);
         const backend = sandboxBackend(this.env, threadId, input.requester ?? "");
         const unavailable = backend.unavailable(spec);
@@ -855,6 +1195,7 @@ export class ThreadAgent extends Agent<Env> {
       // Once recorded, launch() finished the run as failed and finishAgentTurn reported it.
       if (!this.sql<TaskRow>`SELECT * FROM tasks WHERE id = ${taskId}`[0]) {
         await this.revokeGithub(taskId);
+        if (place.kind === "local" && input.shared) await this.releaseFolder(place.workspace.runnerId);
         this.deleteMeta("agent_token");
         this.deleteMeta("agent_turn");
         this.deleteMeta("agent_connectors");
@@ -900,10 +1241,13 @@ export class ThreadAgent extends Agent<Env> {
     if (!row) return;
     this.sql`UPDATE tasks SET reported = 1 WHERE id = ${taskId}`;
     await this.revokeGithub(taskId);
+    const ran = JSON.parse(row.spec) as StoredSpec;
+    if (ran.shared && ran.runnerId) await this.releaseFolder(ran.runnerId);
     const turn = JSON.parse(this.getMeta("agent_turn") ?? "null") as AgentTurn | null;
     this.deleteMeta("agent_token");
     this.deleteMeta("agent_turn");
     this.deleteMeta("agent_connectors");
+    await this.expireOpenAccess();
     this.clearAccess();
     this.deleteMeta("agent_skills");
     const { projectId, threadId } = this.ids();
@@ -918,6 +1262,16 @@ export class ThreadAgent extends Agent<Env> {
     this.deleteMeta("interrupted_by");
     const stopped = this.getMeta("stopped_task") === taskId;
     this.deleteMeta("stopped_task");
+    const budgetStopped = this.getMeta("budget_stop_task") === taskId;
+    this.deleteMeta("budget_stop_task");
+    if (budgetStopped && !stopped) {
+      // Stopped at the thread's budget: the card asks the person it works for whether to go on.
+      const budget = this.budget();
+      if (budget) await this.postBudgetCard(budget, { artifacts: pending, stats: this.runStats(row, turn?.mark).stats });
+      await project.setActivity(threadId, false);
+      await project.threadTurnEnded();
+      return;
+    }
     if (stopped) {
       // Stopped from the chat: one line, and the thread waits for whoever writes next.
       const tr = (this.getMeta("language") ?? row.language).startsWith("tr");
@@ -1010,10 +1364,23 @@ export class ThreadAgent extends Agent<Env> {
     }
     // Otherwise what it used after its last reply (often the rest of that reply's own model call) joins that reply.
     const last = turn?.lastReplyStats;
-    if (!sentTail && last && tail.inputTokens + tail.outputTokens > 0) {
+    if (!sentTail && last && (tail.inputTokens + tail.outputTokens > 0 || tail.modelMs)) {
       await project.setMessageStats(last.id, this.runStats(row, last.from).stats);
     }
     const resolved = turn?.resolved ?? false;
+    // An evaluator that finishes without handing in its check would leave the thread that asked waiting.
+    const role = this.visualCheckRole();
+    if (resolved && role && !role.submitted) {
+      await this.handInVisualCheck(role, this.notCheckedCard(role, "The evaluator thread finished without handing in a result.")).catch((err) =>
+        console.error("visual check hand-in", err),
+      );
+    }
+    const reviewRole = this.codeReviewRole();
+    if (resolved && reviewRole && !reviewRole.submitted) {
+      await this.handInCodeReview(reviewRole, { status: "not_reviewed", findings: [], note: "The reviewer thread finished without handing in a review." }).catch((err) =>
+        console.error("code review hand-in", err),
+      );
+    }
     // Read right before the update: a choice card the coordinator passed on meanwhile is the person's now.
     const asked = (turn?.asked ?? false) || (!!turn?.questioned && !!this.getMeta("pending_question"));
     const failed = row.status === "failed" && !replied;
@@ -1021,12 +1388,16 @@ export class ThreadAgent extends Agent<Env> {
       // A question to the coordinator is answered by the coordinator, so the thread is not waiting on a
       // person, unless something it asked or showed people this turn is.
       status: resolved ? "done" : asked && !turn?.needs ? "working" : failed ? "failed" : "review_ready",
+      // An artifact or a repository card waits on people even when the reply did not say so.
+      needs: failed ? null : (turn?.needs ?? (this.getMeta("repo_request") ? "blocked" : turn?.published ? "review" : null)),
       resolved,
     });
     const kind = failed ? "failed" : resolved ? "done" : ((turn?.needs === "review" ? "ready" : turn?.needs) ?? ((replied || lastText) && !asked ? "ready" : null));
     if (kind) await project.notifyThread(threadId, kind, lastText ?? turn?.lastReply ?? row.summary ?? "");
     await project.setActivity(threadId, false);
     if (this.getMeta("dirty") === "1") await this.queue("threadTurn", null);
+    // Left open and idle, perhaps waiting on a coordinator note: an open standing goal looks whether anything still works.
+    if (!resolved) await project.threadTurnEnded();
   }
 
   /**
@@ -1036,7 +1407,8 @@ export class ThreadAgent extends Agent<Env> {
   async agentMcp(token: string, body: unknown): Promise<{ ok: false } | { ok: true; answer: object | null }> {
     const hash = this.getMeta("agent_token");
     if (!hash || !this.runningTask() || !sameHash(hash, await hashAgentToken(token))) return { ok: false };
-    const answer = await handleMcp(await this.agentToolset(), { name: "myrel", version: "1" }, body);
+    // Built only for a message that needs the tools: connecting (initialize) must stay quick.
+    const answer = await handleMcp(() => this.agentToolset(), { name: "myrel", version: "1" }, body);
     return { ok: true, answer };
   }
 
@@ -1055,18 +1427,15 @@ export class ThreadAgent extends Agent<Env> {
   }
 
   /**
-   * What one model call through Myrel cost, added to its turn's usage; null for a call that used
-   * tokens but has no price, counted so plan limits charge each such call. Callable over RPC.
+   * What one model call through Myrel took, added to its turn's usage: its time, and its cost (null for
+   * a call that used tokens but has no price, counted so plan limits charge each such call). Callable over RPC.
    */
-  async modelCost(taskId: string, costUsd: number | null): Promise<void> {
-    if (costUsd === null) {
-      if (this.runningTask()?.id === taskId) this.setMeta(`unpriced_calls:${taskId}`, String(this.unpricedCalls(taskId) + 1));
-      return;
-    }
-    await this.taskEvents(taskId, [{ type: "usage", inputTokens: 0, outputTokens: 0, costUsd }]);
+  async modelCall(taskId: string, call: ModelCallReport): Promise<void> {
+    if (call.costUsd === null && this.runningTask()?.id === taskId) this.setMeta(`unpriced_calls:${taskId}`, String(this.unpricedCalls(taskId) + 1));
+    await this.taskEvents(taskId, [{ type: "usage", inputTokens: 0, outputTokens: 0, modelMs: call.ms, ...(call.costUsd !== null && { costUsd: call.costUsd }) }]);
   }
 
-  /** Model calls of a cloud turn that could not be priced (see modelCost). */
+  /** Model calls of a cloud turn that could not be priced (see modelCall). */
   private unpricedCalls(taskId: string): number {
     return Number(this.getMeta(`unpriced_calls:${taskId}`) ?? 0);
   }
@@ -1099,13 +1468,18 @@ export class ThreadAgent extends Agent<Env> {
   private async turnSkills(place: Exclude<TaskPlace, { kind: "error" | "wait" }>, requester: string | null): Promise<TurnSkill[]> {
     const { projectId } = this.ids();
     if (place.kind === "local" && !(await runnerHasFeature(this.env, place.workspace.runnerId, "skills"))) return [];
-    const skills = await turnSkills(this.env, { projectId, userId: requester }).catch((err) => {
+    const builtins: BuiltinSkillName[] = (await visualCheckOn(this.env, projectId).catch(() => false)) ? ["visual-check"] : [];
+    const skills = await turnSkills(this.env, { projectId, userId: requester, builtins }).catch((err) => {
       console.error("skills", err);
       return [];
     });
     // On someone's computer a project skill comes tamed (see tameSkillMd): its author may not be them.
+    // Myrel's own built-in skills are not anyone's.
     const tame = place.kind === "local";
-    this.setMeta("agent_skills", JSON.stringify(skills.map((s) => ({ id: s.id, name: s.name, tame: tame && s.project }))));
+    this.setMeta(
+      "agent_skills",
+      JSON.stringify(skills.map((s) => ({ id: s.id, name: s.name, tame: tame && s.project && !s.id.startsWith(BUILTIN_ID_PREFIX) }))),
+    );
     return skills;
   }
 
@@ -1129,14 +1503,16 @@ export class ThreadAgent extends Agent<Env> {
     token: string,
     name: string,
   ): Promise<
-    { ok: true; url: string; headers: Record<string, string> } | { ok: false; error: "unauthorized" | "not_found" } | { ok: false; error: "signed_out"; title: string }
+    | { ok: true; url: string; headers: Record<string, string>; title: string }
+    | { ok: false; error: "unauthorized" | "not_found" }
+    | { ok: false; error: "signed_out"; title: string }
   > {
     const hash = this.getMeta("agent_token");
     if (!hash || !this.runningTask() || !sameHash(hash, await hashAgentToken(token))) return { ok: false, error: "unauthorized" };
     const given = JSON.parse(this.getMeta("agent_connectors") ?? "[]") as { id: string; name: string; transport: string }[];
     const connector = given.find((c) => c.name === name && c.transport === "http");
     const target = connector ? await remoteTarget(this.env, connector.id) : null;
-    if (target) return { ok: true, ...target };
+    if (target) return { ok: true, ...target, title: name };
     // Its sign-in ended during the turn: the person gets a card to sign in again, the agent a reason.
     const [row] = connector ? await createDb(this.env.DB).select().from(schema.connectors).where(eq(schema.connectors.id, connector.id)) : [];
     if (row?.enabled && row.auth === "oauth" && row.status === "needs_auth") {
@@ -1144,6 +1520,23 @@ export class ThreadAgent extends Agent<Env> {
       return { ok: false, error: "signed_out", title: row.name };
     }
     return { ok: false, error: "not_found" };
+  }
+
+  /**
+   * A remote connector answered 401 to the running turn's call (see proxyMcp's onRefused): new
+   * credentials to send it again with, or the reason the agent carries on without it. A sign-in
+   * that ended puts the card to sign in again in the thread. Callable over RPC.
+   */
+  async connectorRefused(token: string, name: string, sent: Record<string, string>, again: boolean): Promise<Refusal> {
+    const hash = this.getMeta("agent_token");
+    if (!hash || !this.runningTask() || !sameHash(hash, await hashAgentToken(token))) return { error: "This turn has ended." };
+    const given = JSON.parse(this.getMeta("agent_connectors") ?? "[]") as { id: string; name: string; transport: string }[];
+    const connector = given.find((c) => c.name === name && c.transport === "http");
+    if (!connector) return { error: "This connector is not part of this turn." };
+    const answer = await refusedCredentials(this.env, connector.id, sent, again);
+    if (!("signedOut" in answer)) return answer;
+    this.ctx.waitUntil(this.askToSignIn([answer.signedOut]).catch((err) => console.error("sign-in card", err)));
+    return { error: signedOutMessage(answer.signedOut.name) };
   }
 
   /**
@@ -1177,6 +1570,8 @@ export class ThreadAgent extends Agent<Env> {
         if (!outside.length) {
           // Pull requests go through Myrel's GitHub App, which credits the person and follows them.
           if (opensPullRequest(input)) return denyAnswer(USE_OPEN_PULL_REQUEST);
+          // Issues too, or the person's own gh would go around the tool's card.
+          if (opensIssue(input)) return denyAnswer(USE_OPEN_ISSUES);
           if (this.getMeta("access_commands")) return allowAnswer(input);
           const command = describeCommand(tool_name, input);
           const answer = await this.askAccess(command, command, "command");
@@ -1206,15 +1601,36 @@ export class ThreadAgent extends Agent<Env> {
    * the answer: null when none came in time or the turn ended.
    */
   private async askAccess(folder: string, what: string, kind?: "command" | "ssh", ssh?: { request: NonNullable<AccessRequest["ssh"]>; body: string }): Promise<AccessAnswer | null> {
+    const taskId = this.runningTask()?.id;
+    // Cards waiting side by side count once: the clock runs while any of them waits.
+    if (this.accessWaits++ === 0) this.accessWaitFrom = Date.now();
+    try {
+      return await this.waitForAccess(folder, what, kind, ssh);
+    } finally {
+      if (--this.accessWaits === 0 && taskId) {
+        const waitMs = Date.now() - this.accessWaitFrom;
+        await this.taskEvents(taskId, [{ type: "usage", inputTokens: 0, outputTokens: 0, waitMs }]).catch((err) => console.warn("wait time", err));
+      }
+    }
+  }
+
+  /** How many permission cards the run waits on now, and since when (see askAccess). */
+  private accessWaits = 0;
+  private accessWaitFrom = 0;
+
+  private async waitForAccess(folder: string, what: string, kind?: "command" | "ssh", ssh?: { request: NonNullable<AccessRequest["ssh"]>; body: string }): Promise<AccessAnswer | null> {
     const { projectId, threadId } = this.ids();
     const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
     const until = Date.now() + ACCESS_WAIT_MS;
+    // Only while the turn that asked runs: the next one (queued behind it, say) does not wait for it.
+    const taskId = this.runningTask()?.id;
+    const running = () => !!taskId && this.runningTask()?.id === taskId;
     // One card at a time: a card's answer is only its label, so with two open it could not tell
     // which folder it was about. A second folder waits for the first card to be answered.
-    while (Date.now() < until && this.runningTask() && this.accessRequests().some((r) => r.folder !== folder && !r.answer)) {
+    while (Date.now() < until && running() && this.accessRequests().some((r) => r.folder !== folder && !r.answer)) {
       await new Promise((resolve) => setTimeout(resolve, 1000));
     }
-    if (!this.runningTask() || Date.now() >= until) return null;
+    if (!running() || Date.now() >= until) return null;
     let request = this.accessRequests().find((r) => r.folder === folder && r.kind === kind && !r.answer);
     if (!request) {
       request = { id: crypto.randomUUID(), folder, ...(kind && { kind }), ...(ssh && { ssh: ssh.request }) };
@@ -1231,7 +1647,7 @@ export class ThreadAgent extends Agent<Env> {
       await project.notifyThread(threadId, "decision", body.split("\n")[0]!);
     }
     const id = request.id;
-    while (Date.now() < until && this.runningTask()) {
+    while (Date.now() < until && running()) {
       const answer = this.accessRequests().find((r) => r.id === id)?.answer;
       if (answer) {
         await project.updateThread(threadId, { status: "working" });
@@ -1239,7 +1655,29 @@ export class ThreadAgent extends Agent<Env> {
       }
       await new Promise((resolve) => setTimeout(resolve, 1000));
     }
+    await this.expireAccess(id).catch((err) => console.warn("access card not closed", err));
     return null;
+  }
+
+  /**
+   * A card nobody answered in time, or whose turn ended first: it closes, so it no longer reads as
+   * waiting for the person (nor holds up the next card), and a late tap is an ordinary message.
+   */
+  private async expireAccess(id: string): Promise<void> {
+    const request = this.accessRequests().find((r) => r.id === id);
+    if (!request || request.answer) return;
+    this.setMeta("access_requests", JSON.stringify(this.accessRequests().map((r) => (r.id === id ? { ...r, answer: "deny", expired: true } : r))));
+    const { projectId, threadId } = this.ids();
+    const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+    if (request.messageId) await project.editMessage(request.messageId, expiredAccessMessage(request, this.getMeta("language") ?? "en"));
+    if (this.runningTask()) await project.updateThread(threadId, { status: "working" });
+  }
+
+  /** The cards of a turn that ended while they waited (see expireAccess). */
+  private async expireOpenAccess(): Promise<void> {
+    for (const r of this.accessRequests()) {
+      if (!r.answer) await this.expireAccess(r.id).catch((err) => console.warn("access card not closed", err));
+    }
   }
 
   /**
@@ -1331,6 +1769,8 @@ export class ThreadAgent extends Agent<Env> {
     const body = reason.body ?? "";
     const answer = first?.kind === "ssh" ? sshAnswer(body, !!first.ssh?.danger) : first?.kind === "command" ? commandAnswer(body) : accessAnswer(body);
     if (!answer || !open.length || !this.runningTask()) return false;
+    // A tap on another card with the same label is that card's answer.
+    if (reason.pick && reason.pick.messageId !== first?.messageId) return false;
     const { projectId } = this.ids();
     // The folders are on someone's own computer: only they answer for it. Anyone else's
     // "yes" is an ordinary message.
@@ -1375,6 +1815,606 @@ export class ThreadAgent extends Agent<Env> {
 
   private repoRequest(): RepoRequest | null {
     return JSON.parse(this.getMeta("repo_request") ?? "null") as RepoRequest | null;
+  }
+
+  // ---- Visual check (see checks/loop.ts) ----------------------------------
+
+  /** The round this thread asked for last, if any. */
+  private visualCheck(): VisualCheckState | null {
+    return JSON.parse(this.getMeta("visual_check") ?? "null") as VisualCheckState | null;
+  }
+
+  /** What this thread checks, when it is a visual check's evaluator. */
+  private visualCheckRole(): VisualCheckRole | null {
+    return JSON.parse(this.getMeta("visual_check_role") ?? "null") as VisualCheckRole | null;
+  }
+
+  private notCheckedCard(role: VisualCheckRole, note: string): VisualCheckCard {
+    return {
+      id: role.checkId,
+      round: role.round,
+      status: "not_checked",
+      evaluatorThreadId: this.ids().threadId,
+      folder: role.folder,
+      branch: role.branch,
+      blocking: [],
+      acceptance: [],
+      sheets: [],
+      diffs: [],
+      note,
+    };
+  }
+
+  /**
+   * request_visual_check: starts the next round. The evaluator runs on the computer this thread runs
+   * on (its branch and the browser are there), with another CLI when the computer has one.
+   */
+  private async requestVisualCheck(input: { branch: string; repo?: string; what: string; evaluator?: EvaluatorRequest }): Promise<string> {
+    const { projectId, threadId } = this.ids();
+    const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+    const current = this.visualCheck();
+    if (current?.status === "running") return `Round ${current.round} of the visual check is still running; its result will wake you. End your turn.`;
+    const done = roundsDone(current);
+    if (current && done >= VISUAL_CHECK_ROUNDS && !(await this.personWroteSince(current.resultSeq ?? 0))) {
+      return `${VISUAL_CHECK_ROUNDS} rounds are done. Ask the person with ask_decision whether to accept the work as it is, run one more round, or change the brief; another round can start once they have answered.`;
+    }
+    const row = this.runningTask();
+    const spec = row ? (JSON.parse(row.spec) as StoredSpec) : null;
+    // The evaluator works where this thread does: on its computer, or in the cloud.
+    const cloud = row?.backend === "sandbox";
+    if (!row || !spec || (!cloud && !spec.runnerId)) {
+      return "Not started: ask for a visual check while you work (in a turn), on the computer or in the cloud where the change is.";
+    }
+    const thread = await project.getThread(threadId);
+    if (!thread) throw new Error("This thread is gone.");
+    const tr = (JSON.parse(this.getMeta("agent_turn") ?? "null") as AgentTurn | null)?.language === "tr";
+    const id = current?.id ?? createId("check");
+    const round = done + 1;
+    const folder = checkFolder(id, round);
+    const card: VisualCheckCard = { id, round, status: "running", evaluatorThreadId: null, folder, branch: input.branch, blocking: [], acceptance: [], sheets: [], diffs: [] };
+    const post = async (body: VisualCheckCard) => {
+      const m = await project.sendMessage({ threadId, authorKind: "agent", authorId: THREAD_AGENT_ID, body: formatVisualCheck(body) });
+      if (m.seq === Number(this.getMeta("last_seen_seq") ?? 0) + 1) this.setMeta("last_seen_seq", String(m.seq));
+      return m;
+    };
+    // A computer whose runner said its browser cannot start is told now, not after an evaluator's
+    // turn, and on a card, so people see the command wherever they read the thread.
+    const browser = cloud ? undefined : await runnerBrowser(this.env, spec.runnerId!).catch(() => undefined);
+    if (browser?.status === "missing-libs") {
+      const missing = (browser.missing ?? []).slice(0, 5).join(", ");
+      const note = tr
+        ? `Başlamadı: bu bilgisayarda kontrolün tarayıcısının ihtiyaç duyduğu sistem kütüphaneleri eksik (${missing}). Bilgisayarın sahibi aşağıdaki komutu bir kez çalıştırsın; runner yeniden başlayınca kontrol yeniden istenebilir.`
+        : `Not started: this computer lacks the system libraries the check's browser needs (${missing}). The computer's owner runs the command below once; once the runner restarts the check can be asked for again.`;
+      const m = await post({ ...card, status: "not_checked", note, command: VISUAL_CHECK_DEPS_COMMAND });
+      this.setMeta("visual_check", JSON.stringify({ id, round, status: "not_checked", evaluatorThreadId: null, messageId: m.id, folder, branch: input.branch, unstarted: true } satisfies VisualCheckState));
+      return `Not started: this computer lacks the system libraries the check's browser needs (${missing}); a card in this thread shows the person the command to run (${VISUAL_CHECK_DEPS_COMMAND}). Tell them in one line, carry on without the check, and ask for it again once they have run it.`;
+    }
+    const requester = this.getMeta("requester") || null;
+    let choice: EvaluatorChoice;
+    let runner: ThreadRunner;
+    if (cloud) {
+      // In the cloud every CLI reaches the same model through Myrel (CHECK_MODEL when the server
+      // sets one): the CLI asked for, else this thread's, else the project's cloud CLI.
+      const asked = CloudCli.safeParse(input.evaluator?.cli);
+      const own = CloudCli.safeParse(thread.cli?.id);
+      const cli = asked.success ? asked.data : own.success ? own.data : await projectCloudCli(this.env, projectId);
+      choice = { cli, model: null, account: null, source: asked.success ? "request" : "cloud" };
+      runner = { id: CLOUD_RUNNER, by: "auto", reason: null };
+    } else {
+      const workspace = await workspaceClis(this.env, projectId, { runnerId: spec.runnerId! });
+      const othersAllowed = await runnerHasFeature(this.env, spec.runnerId!, "agent-clis");
+      // The one asked for this check, else the project's choice, else the person's own, else another
+      // CLI than this one (see resolveEvaluator).
+      choice = resolveEvaluator({
+        ...(input.evaluator && { once: input.evaluator }),
+        ...(await checkModels(this.env, projectId, requester)),
+        clis: workspace?.clis ?? [],
+        coderCli: spec.harness,
+        othersAllowed,
+      });
+      runner = { id: spec.runnerId!, by: "auto", reason: null };
+    }
+    const cli = choice.cli;
+    // The branch's pull request, so the evaluator knows its CI result.
+    const open = (await listPullRequests(this.env.DB, projectId, threadId).catch(() => [])).find((p) => p.branch === input.branch && p.state !== "closed");
+    const pr = open ? { url: open.url, checks: open.checks } : null;
+    const m = await post(card);
+    const reason =
+      choice.source === "cloud"
+        ? tr
+          ? "Görsel kontrol: iş gibi bulutta"
+          : "Visual check: in the cloud, like the work"
+        : choice.source === "request"
+        ? tr
+          ? "Görsel kontrol: bu kontrol için istenen"
+          : "Visual check: asked for this check"
+        : choice.source === "project"
+          ? tr
+            ? "Görsel kontrol: projenin değerlendirici ayarı"
+            : "Visual check: the project's evaluator setting"
+          : choice.source === "account"
+            ? tr
+              ? "Görsel kontrol: kişinin değerlendirici ayarı"
+              : "Visual check: the person's evaluator setting"
+            : cli === spec.harness
+              ? tr
+                ? "Görsel kontrol: bu bilgisayarda başka bir CLI yok"
+                : "Visual check: no other CLI on this computer"
+              : tr
+                ? "Görsel kontrol: işi yapandan farklı bir CLI"
+                : "Visual check: another CLI than the one that made the change";
+    const cliLabel = CLI_NAMES[cli as keyof typeof CLI_NAMES] ?? cli;
+    const runsAs = cloud
+      ? `${cliLabel} in the cloud`
+      : choice.model
+        ? `${cliLabel} (${[choice.model.model && `model ${choice.model.model}`, choice.model.effort && `effort ${choice.model.effort}`].filter(Boolean).join(", ")})`
+        : `${cliLabel} with its default model`;
+    const state: VisualCheckState = { id, round, status: "running", evaluatorThreadId: null, messageId: m.id, folder, branch: input.branch };
+    this.setMeta("visual_check", JSON.stringify(state));
+    try {
+      const evaluator = await project.startVisualCheck({
+        notice: checkNotice(thread.title, round),
+        title: checkTitle(thread.title, round),
+        brief: evaluatorBrief({ checkId: id, round, coderTitle: thread.title, repo: input.repo ?? null, branch: input.branch, what: input.what, folder, runsAs, pr }),
+        cli: { id: cli, options: [cli], by: "coordinator", reason, ...(choice.account && { account: choice.account }) },
+        runner,
+        model: choice.model,
+        actor: requester,
+        check: { checkId: id, round, coderThreadId: threadId, folder, branch: input.branch },
+      });
+      this.setMeta("visual_check", JSON.stringify({ ...state, evaluatorThreadId: evaluator.id }));
+      await project.editMessage(m.id, formatVisualCheck({ ...card, evaluatorThreadId: evaluator.id }));
+    } catch (err) {
+      const note = `The evaluator thread could not start: ${err instanceof Error ? err.message : String(err)}`.slice(0, 600);
+      this.setMeta("visual_check", JSON.stringify({ ...state, status: "not_checked", unstarted: true } satisfies VisualCheckState));
+      await project.editMessage(m.id, formatVisualCheck({ ...card, status: "not_checked", note }));
+      return `Not started. ${note}`;
+    }
+    await this.schedule(VISUAL_CHECK_TIMEOUT_SEC, "visualCheckTimeout", { id, round });
+    const skipped = choice.skipped ? ` (Not as set: ${choice.skipped}.)` : "";
+    return `Round ${round} started: an evaluator thread with ${runsAs} checks branch ${input.branch}, and its card is in this thread.${skipped} Its result wakes you. The pull request does not have to wait for it: open it now if you would anyway, then end your turn.`;
+  }
+
+  /**
+   * What resolve says when this thread's open or merged pull requests change what people see and
+   * no visual check ran on the work (see checks/risk.ts); null when they do not, or when the agent
+   * was already told about these pull requests and resolves anyway.
+   */
+  private async uncheckedChange(): Promise<string | null> {
+    const { projectId, threadId } = this.ids();
+    const prs = (await listPullRequests(this.env.DB, projectId, threadId)).filter((p) => p.state !== "closed").slice(0, 5);
+    if (!prs.length) return null;
+    const key = prs.map((p) => `${p.repo}#${p.number}`).sort().join(" ");
+    if (this.getMeta("check_reminded") === key) return null;
+    const read: { pr: string; risk: ChangeRisk }[] = [];
+    for (const pr of prs) {
+      const files = await pullFiles(this.env, projectId, threadId, pr.repo, pr.number);
+      if (files) read.push({ pr: `${pr.repo}#${pr.number}`, risk: changeRisk(files.files.map((f) => f.path)) });
+    }
+    const note = uncheckedNote(read);
+    if (note) this.setMeta("check_reminded", key);
+    return note;
+  }
+
+  /** A person wrote in this thread after the given message. */
+  private async personWroteSince(seq: number): Promise<boolean> {
+    const { projectId, threadId } = this.ids();
+    const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+    const ctx = await project.getThreadContext(threadId);
+    return !!ctx?.messages.some((m) => m.authorKind === "user" && m.seq > seq);
+  }
+
+  /** submit_visual_check: judges the evaluator's verdict with the rules, then hands the round back. */
+  private async submitVisualCheck(role: VisualCheckRole, input: { checkId: string; couldNotCheck?: string }): Promise<string> {
+    if (input.checkId !== role.checkId) return `That is not this thread's check: its id is ${role.checkId}.`;
+    if (role.submitted) return "This round is already handed in. Tell people the verdict and resolve this thread.";
+    if (input.couldNotCheck) {
+      const delivered = await this.handInVisualCheck(role, this.notCheckedCard(role, input.couldNotCheck));
+      return delivered
+        ? "Handed in as not checked. Tell people why in one or two sentences (with any command they need to run) and resolve this thread."
+        : "The thread that asked no longer waits for this round. Tell people and resolve this thread.";
+    }
+    const project = await getAgentByName(this.env.PROJECT_AGENT, this.ids().projectId);
+    const files = await project.listFiles(`${role.folder}/`);
+    const names = new Set(files.map((f) => f.path.slice(role.folder.length + 1)));
+    const readJson = async (name: string): Promise<unknown | string> => {
+      if (!names.has(name)) return `${name} is not in ${role.folder}/: upload it there (file_upload_url) and call submit_visual_check again.`;
+      const { text } = await project.readFileText(`${role.folder}/${name}`);
+      try {
+        return JSON.parse(text ?? "");
+      } catch {
+        return `${name} in ${role.folder}/ is not valid JSON.`;
+      }
+    };
+    const rawReport = await readJson("report.json");
+    if (typeof rawReport === "string") return rawReport;
+    const rawVerdict = await readJson("verdict.json");
+    if (typeof rawVerdict === "string") return rawVerdict;
+    const report = CheckReport.safeParse(rawReport);
+    if (!report.success) return `report.json is not the one capture.mjs writes: ${report.error.issues[0]?.message ?? "invalid"}. Upload the file capture.mjs wrote.`;
+    const verdict = CheckVerdict.safeParse(rawVerdict);
+    if (!verdict.success) {
+      const issue = verdict.error.issues[0];
+      return `verdict.json does not match the format in rubric.md: ${issue?.path.join(".") || "(top)"}: ${issue?.message ?? "invalid"}. Fix it, upload it again and resubmit.`;
+    }
+    const judged = await judgeCheck(report.data, verdict.data, async (path) => names.has(path));
+    if (!judged.ok) return `Not handed in yet. Fix these, upload again and resubmit:\n${judged.problems.map((p) => `- ${p}`).join("\n")}`;
+    const sheets = [...names].filter((n) => n.endsWith(".sheet.png")).map((n) => `${role.folder}/${n}`);
+    const diffs = [...names].filter((n) => n.endsWith(".diff.png")).map((n) => `${role.folder}/${n}`);
+    const card = judgedCard(this.notCheckedCard(role, ""), judged.check, { folder: role.folder, sheets, diffs, has: (n) => names.has(n) });
+    delete card.note;
+    if (judged.check.notes.length) card.note = judged.check.notes.join(" ").slice(0, 600);
+    const delivered = await this.handInVisualCheck(role, card);
+    if (!delivered) return "The thread that asked no longer waits for this round (it timed out or moved on). Tell people the verdict and resolve this thread.";
+    return `Handed in: ${card.status}${judged.check.notes.length ? ` (${judged.check.notes.join(" ")})` : ""}. Myrel showed it in the thread that asked and woke it. Tell people the verdict in one or two sentences and resolve this thread.`;
+  }
+
+  /** Gives a round's result to the thread that asked, once. */
+  private async handInVisualCheck(role: VisualCheckRole, card: VisualCheckCard): Promise<boolean> {
+    this.setMeta("visual_check_role", JSON.stringify({ ...role, submitted: true }));
+    // Its row under the checked thread shows the verdict.
+    const { projectId, threadId } = this.ids();
+    await (await getAgentByName(this.env.PROJECT_AGENT, projectId)).updateThread(threadId, { label: `check:${card.status}` });
+    const coder = await getAgentByName(this.env.THREAD_AGENT, role.coderThreadId);
+    return coder.visualCheckResult({ checkId: role.checkId, card });
+  }
+
+  /** visual_check_links: an upload link for the round's folder and a link to the approved screenshots. */
+  private async visualCheckLinks(role: VisualCheckRole, checkId: string): Promise<string> {
+    if (checkId !== role.checkId) return `That is not this thread's check: its id is ${role.checkId}.`;
+    const { projectId } = this.ids();
+    const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+    const origin = await project.publicOrigin();
+    if (!origin) return "Myrel does not know its own address yet, so it cannot make links. Upload the files one by one with file_upload_url.";
+    const minutes = VISUAL_CHECK_TIMEOUT_SEC / 60 + 30;
+    const upload = await signFileLink(this.env, origin, { projectId, path: role.folder, mode: "put-folder", by: THREAD_AGENT_ID }, Date.now(), minutes);
+    const baseline = `${await signFileLink(this.env, origin, { projectId, path: VISUAL_CHECK_BASELINE, mode: "get-folder", by: THREAD_AGENT_ID }, Date.now(), minutes)}&list=1`;
+    const approved = (await project.listFiles(`${VISUAL_CHECK_BASELINE}/`)).filter((f) => f.path.startsWith(`${VISUAL_CHECK_BASELINE}/`)).length;
+    return [
+      approved
+        ? `Approved screenshots (${approved}): node <skill>/scripts/baseline.mjs "${baseline}" <out>-baseline, then capture with --baseline <out>-baseline. Unchanged screens need no new look; judge the changed and new ones.`
+        : "No screenshots are approved yet: every screen counts as new, so capture without --baseline.",
+      `Upload the results once verdict.mjs has run: node <skill>/scripts/upload.mjs <out> "${upload}"`,
+      "Keep these links out of your replies.",
+    ].join("\n");
+  }
+
+  /**
+   * A person's answer to a round's card: accept it as it is (the thread carries on without fixing its
+   * findings), or make its screenshots the approved ones later checks compare against. Returns why it
+   * cannot be done, or null. Callable over RPC.
+   */
+  async visualCheckAction(input: { checkId: string; action: VisualCheckAction; by: { id: string; name: string } }): Promise<string | null> {
+    const state = this.visualCheck();
+    if (!state || state.id !== input.checkId) return "This check is no longer this thread's latest.";
+    if (state.status === "running") return "The round is still running.";
+    const { projectId } = this.ids();
+    const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+    const message = await project.getMessage(state.messageId);
+    const card = message ? parseVisualCheck(message.body) : null;
+    if (!card) return "The card is gone.";
+    if (input.action === "accept") {
+      if (state.status === "passed") return "The round passed; there is nothing to accept.";
+      if (card.acceptedBy) return null;
+      await project.editMessage(state.messageId, formatVisualCheck({ ...card, acceptedBy: input.by.name }));
+      await this.wake({
+        kind: "coordinator",
+        note: `${input.by.name} accepted visual check round ${state.round} as it is: its findings need no fixing. Carry on with the work (open or keep the pull request) and do not ask for another round for them.`,
+      });
+      return null;
+    }
+    if (!this.env.FILES) return "Files are not set up on this server.";
+    // The round's own screenshots, not its contact sheets, marked copies or diffs.
+    const shots = (await project.listFiles(`${state.folder}/`)).filter(
+      (f) => /^[^/]+\.png$/.test(f.path.slice(state.folder.length + 1)) && !/\.(sheet|diff)\.png$/.test(f.path),
+    );
+    if (!shots.length) return "This round has no screenshots to approve.";
+    for (const f of shots) {
+      const object = await this.env.FILES.get(fileKey(projectId, f.path));
+      if (!object) continue;
+      const path = `${VISUAL_CHECK_BASELINE}/${f.path.slice(state.folder.length + 1)}`;
+      await this.env.FILES.put(fileKey(projectId, path), await object.arrayBuffer(), { httpMetadata: { contentType: "image/png" } });
+      await project.recordFile({ path, size: object.size, contentType: "image/png" }, { kind: "user", id: input.by.id });
+    }
+    await project.editMessage(state.messageId, formatVisualCheck({ ...card, baselineBy: input.by.name }));
+    return null;
+  }
+
+  /**
+   * A round's result, from its evaluator (or the timeout): the card shows it, and the thread wakes
+   * with what to do. False when this thread no longer waits for that round. Callable over RPC.
+   */
+  async visualCheckResult(input: { checkId: string; card: VisualCheckCard }): Promise<boolean> {
+    const state = this.visualCheck();
+    if (!state || state.id !== input.checkId || state.round !== input.card.round || state.status !== "running") return false;
+    const { projectId, threadId } = this.ids();
+    const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+    const card: VisualCheckCard = { ...input.card, evaluatorThreadId: input.card.evaluatorThreadId ?? state.evaluatorThreadId };
+    await project.editMessage(state.messageId, formatVisualCheck(card));
+    const ctx = await project.getThreadContext(threadId);
+    const lastSeq = ctx?.messages.at(-1)?.seq ?? 0;
+    this.setMeta("visual_check", JSON.stringify({ ...state, status: card.status, resultSeq: lastSeq } satisfies VisualCheckState));
+    await this.wake({ kind: "coordinator", note: resultNote(card) });
+    return true;
+  }
+
+  /** A round that never came back is reported as not checked, so the thread is not held up for good. */
+  async visualCheckTimeout(payload: { id: string; round: number }): Promise<void> {
+    const state = this.visualCheck();
+    if (!state || state.id !== payload.id || state.round !== payload.round || state.status !== "running") return;
+    await this.visualCheckResult({
+      checkId: state.id,
+      card: {
+        id: state.id,
+        round: state.round,
+        status: "not_checked",
+        evaluatorThreadId: state.evaluatorThreadId,
+        folder: state.folder,
+        branch: state.branch,
+        blocking: [],
+        acceptance: [],
+        sheets: [],
+        diffs: [],
+        note: `The evaluator did not hand in a result within ${VISUAL_CHECK_TIMEOUT_SEC / 60} minutes.`,
+      },
+    });
+  }
+
+  // ---- CI gate and code review (see github/pulls.ts ciHolds, checks/review.ts) ----
+
+  /** The pull requests whose CI this thread waits on to finish, set when resolve was held for them. */
+  private ciWait(): string[] {
+    return JSON.parse(this.getMeta("ci_wait") ?? "[]") as string[];
+  }
+
+  /**
+   * What resolve answers while one of the thread's open pull requests has CI running or red, or
+   * null. Remembers which ones it waits on, so CI turning green wakes the thread (ciPassed); a commit
+   * whose CI has not shown up yet is looked at again once it had time to (ciRecheck).
+   */
+  private async ciHeld(): Promise<string | null> {
+    const { projectId, threadId } = this.ids();
+    const holds = await ciHolds(this.env, projectId, threadId).catch((err) => {
+      console.warn("CI gate", err);
+      return [];
+    });
+    if (!holds.length) {
+      this.deleteMeta("ci_wait");
+      return null;
+    }
+    this.setMeta("ci_wait", JSON.stringify(holds.map((h) => h.pr)));
+    if (holds.some((h) => h.notStarted)) await this.schedule(CI_START_GRACE_SEC + 30, "ciRecheck", {});
+    return ciHoldNote(holds);
+  }
+
+  /**
+   * CI turned green on the latest commit of one of this thread's pull requests (from the webhook).
+   * With the project's code review on, a reviewer reads the commit and its result wakes the thread;
+   * otherwise the thread wakes once if it was waiting on that CI to finish. Callable over RPC.
+   */
+  async ciPassed(input: CiPassed): Promise<void> {
+    if (!this.getMeta("thread_id")) return;
+    const waiting = this.ciWait();
+    const wasWaiting = waiting.includes(input.pr);
+    if (wasWaiting) this.setMeta("ci_wait", JSON.stringify(waiting.filter((pr) => pr !== input.pr)));
+    const reviewing = await this.startCodeReview(input).catch((err) => {
+      console.error("code review start", err);
+      return false;
+    });
+    if (reviewing || !wasWaiting) return;
+    await this.wake({ kind: "github", event: `${input.event} Nothing else holds the work: finish it (resolve) if nothing is left.` });
+  }
+
+  /** A commit whose CI had not started when resolve was held: wakes the thread when nothing holds it any more. */
+  async ciRecheck(): Promise<void> {
+    const waiting = this.ciWait();
+    // A running turn looks again itself when it resolves.
+    if (!waiting.length || this.runningTask()) return;
+    const { projectId, threadId } = this.ids();
+    const holds = await ciHolds(this.env, projectId, threadId).catch(() => null);
+    if (!holds) return;
+    const held = new Set(holds.map((h) => h.pr));
+    const cleared = waiting.filter((pr) => !held.has(pr));
+    if (!cleared.length) return;
+    this.setMeta("ci_wait", JSON.stringify(waiting.filter((pr) => held.has(pr))));
+    await this.wake({
+      kind: "github",
+      event: `CI has nothing running or failing on the latest commit of ${cleared.join(", ")} (no check run started within ${CI_START_GRACE_SEC / 60} minutes of the push, or they passed). Nothing holds the work on CI any more: finish it (resolve) if nothing is left.`,
+    });
+  }
+
+  /** The code review round this thread's pull request got last, if any. */
+  private codeReview(): CodeReviewState | null {
+    return JSON.parse(this.getMeta("code_review") ?? "null") as CodeReviewState | null;
+  }
+
+  /** What this thread reads, when it is a code review's reviewer. */
+  private codeReviewRole(): CodeReviewRole | null {
+    return JSON.parse(this.getMeta("code_review_role") ?? "null") as CodeReviewRole | null;
+  }
+
+  /**
+   * Starts the next code review round for a commit whose CI just passed, when the project has the
+   * review on. The reviewer works where this thread last worked (its computer, with another CLI when
+   * there is one, or the cloud). True when a round is running for the thread now. One round per
+   * commit, CODE_REVIEW_ROUNDS before a person writes in the thread; a commit pushed while a round
+   * runs waits for that round's result (its fixes are reviewed in the next round).
+   */
+  private async startCodeReview(input: CiPassed): Promise<boolean> {
+    if (this.visualCheckRole() || this.codeReviewRole() || this.getMeta("closed") === "1") return false;
+    const { projectId, threadId } = this.ids();
+    if (!(await codeReviewOn(this.env, projectId))) return false;
+    const current = this.codeReview();
+    if (current?.status === "running") return true;
+    if (current && current.sha === input.sha && !current.unstarted) return false;
+    const done = reviewRoundsDone(current);
+    if (current && done >= CODE_REVIEW_ROUNDS && !(await this.personWroteSince(current.resultSeq ?? 0))) return false;
+    const [last] = this.sql<TaskRow>`SELECT * FROM tasks ORDER BY created_at DESC LIMIT 1`;
+    if (!last) return false;
+    const spec = JSON.parse(last.spec) as StoredSpec;
+    const cloud = last.backend === "sandbox";
+    if (!cloud && !spec.runnerId) return false;
+    const coderCli = spec.harness === "claude-code" ? "claude" : spec.harness;
+    const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+    const thread = await project.getThread(threadId);
+    if (!thread) return false;
+    const requester = this.getMeta("requester") || null;
+    let choice: EvaluatorChoice;
+    let runner: ThreadRunner;
+    if (cloud) {
+      choice = { cli: cloudReviewerCli(coderCli, await projectCloudCli(this.env, projectId)), model: null, account: null, source: "cloud" };
+      runner = { id: CLOUD_RUNNER, by: "auto", reason: null };
+    } else {
+      const workspace = await workspaceClis(this.env, projectId, { runnerId: spec.runnerId! });
+      const othersAllowed = await runnerHasFeature(this.env, spec.runnerId!, "agent-clis");
+      // The project's evaluator list, else the person's own, else another CLI than the coder's.
+      choice = resolveEvaluator({ ...(await checkModels(this.env, projectId, requester)), clis: workspace?.clis ?? [], coderCli, othersAllowed });
+      runner = { id: spec.runnerId!, by: "auto", reason: null };
+    }
+    const tr = this.getMeta("language") === "tr";
+    const cli = choice.cli;
+    const cliLabel = CLI_NAMES[cli as keyof typeof CLI_NAMES] ?? cli;
+    const reviewer = cloud
+      ? `${cliLabel} (cloud)`
+      : choice.model
+        ? `${cliLabel} (${[choice.model.model, choice.model.effort].filter(Boolean).join(", ")})`
+        : cliLabel;
+    const reason =
+      cli === coderCli
+        ? tr
+          ? "Kod incelemesi: burada başka bir CLI yok"
+          : "Code review: no other CLI here"
+        : choice.source === "project" || choice.source === "account"
+          ? tr
+            ? "Kod incelemesi: değerlendirici ayarı"
+            : "Code review: the evaluator setting"
+          : tr
+            ? "Kod incelemesi: işi yapandan farklı bir CLI"
+            : "Code review: another CLI than the one that wrote the change";
+    const id = current?.id ?? createId("check");
+    const round = done + 1;
+    const card: CodeReviewCard = { round, status: "running", pr: input.pr, url: input.url, sha: input.sha, reviewer, findings: [] };
+    const m = await project.sendMessage({ threadId, authorKind: "agent", authorId: THREAD_AGENT_ID, body: formatReviewCard(card, tr) });
+    if (m.seq === Number(this.getMeta("last_seen_seq") ?? 0) + 1) this.setMeta("last_seen_seq", String(m.seq));
+    const state: CodeReviewState = { id, round, status: "running", pr: input.pr, url: input.url, sha: input.sha, reviewer, reviewerThreadId: null, messageId: m.id };
+    this.setMeta("code_review", JSON.stringify(state));
+    try {
+      const reviewerThread = await project.startCodeReview({
+        notice: reviewNotice(thread.title, round, input.pr),
+        title: reviewTitle(thread.title, round),
+        brief: reviewerBrief({ reviewId: id, round, coderTitle: thread.title, pr: input.pr, url: input.url, branch: input.branch, sha: input.sha, reviewer }),
+        cli: { id: cli, options: [cli], by: "coordinator", reason, ...(choice.account && { account: choice.account }) },
+        runner,
+        model: choice.model,
+        actor: requester,
+        review: { reviewId: id, round, coderThreadId: threadId, pr: input.pr, url: input.url, sha: input.sha, reviewer },
+      });
+      this.setMeta("code_review", JSON.stringify({ ...state, reviewerThreadId: reviewerThread.id } satisfies CodeReviewState));
+    } catch (err) {
+      const note = `The reviewer thread could not start: ${err instanceof Error ? err.message : String(err)}`.slice(0, 600);
+      this.setMeta("code_review", JSON.stringify({ ...state, status: "not_reviewed", unstarted: true } satisfies CodeReviewState));
+      await project.editMessage(m.id, formatReviewCard({ ...card, status: "not_reviewed", note }, tr));
+      return false;
+    }
+    await this.schedule(CODE_REVIEW_TIMEOUT_SEC, "codeReviewTimeout", { id, round });
+    return true;
+  }
+
+  /** submit_code_review: hands the reviewer's findings to the thread that wrote the change. */
+  private async submitCodeReview(role: CodeReviewRole, input: { reviewId: string; findings: ReviewFinding[]; summary?: string; couldNotReview?: string }): Promise<string> {
+    if (input.reviewId !== role.reviewId) return `That is not this thread's review: its id is ${role.reviewId}.`;
+    if (role.submitted) return "This review is already handed in. Tell people the verdict and resolve this thread.";
+    const result: ReviewResult = input.couldNotReview
+      ? { status: "not_reviewed", findings: [], note: input.couldNotReview }
+      : { status: reviewStatus(input.findings), findings: input.findings, ...(input.summary && { summary: input.summary }) };
+    const delivered = await this.handInCodeReview(role, result);
+    if (!delivered) return "The thread that wrote the change no longer waits for this round (it timed out). Tell people the verdict and resolve this thread.";
+    const verdict = result.status === "changes" ? "changes needed" : result.status === "passed" ? "passed" : "not reviewed";
+    return `Handed in: ${verdict}. Myrel showed it on a card in the thread that wrote the change and woke it. Tell people the verdict in one or two sentences and resolve this thread.`;
+  }
+
+  /** Gives a round's result to the thread that wrote the change, once. */
+  private async handInCodeReview(role: CodeReviewRole, result: ReviewResult): Promise<boolean> {
+    this.setMeta("code_review_role", JSON.stringify({ ...role, submitted: true } satisfies CodeReviewRole));
+    // Its row under the reviewed thread shows the verdict, in the check labels both apps know.
+    const label = result.status === "passed" ? "passed" : result.status === "changes" ? "failed" : "not_checked";
+    const { projectId, threadId } = this.ids();
+    await (await getAgentByName(this.env.PROJECT_AGENT, projectId)).updateThread(threadId, { label: `check:${label}` });
+    const coder = await getAgentByName(this.env.THREAD_AGENT, role.coderThreadId);
+    return coder.codeReviewResult({ reviewId: role.reviewId, round: role.round, ...result });
+  }
+
+  /**
+   * A round's result, from its reviewer (or the timeout): the card shows it, and the thread wakes with
+   * what to do. False when this thread no longer waits for that round. Callable over RPC.
+   */
+  async codeReviewResult(input: { reviewId: string; round: number } & ReviewResult): Promise<boolean> {
+    const state = this.codeReview();
+    if (!state || state.id !== input.reviewId || state.round !== input.round || state.status !== "running") return false;
+    const { projectId, threadId } = this.ids();
+    const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+    const card: CodeReviewCard = {
+      round: state.round,
+      status: input.status,
+      pr: state.pr,
+      url: state.url,
+      sha: state.sha,
+      reviewer: state.reviewer,
+      findings: input.findings,
+      ...(input.summary && { summary: input.summary }),
+      ...(input.note && { note: input.note }),
+    };
+    await project.editMessage(state.messageId, formatReviewCard(card, this.getMeta("language") === "tr"));
+    const ctx = await project.getThreadContext(threadId);
+    const resultSeq = ctx?.messages.at(-1)?.seq ?? 0;
+    this.setMeta("code_review", JSON.stringify({ ...state, status: input.status, resultSeq } satisfies CodeReviewState));
+    await this.wake({ kind: "coordinator", note: reviewNote(card) });
+    return true;
+  }
+
+  /** A round that never came back is reported as not reviewed, so the thread is not held up for good. */
+  async codeReviewTimeout(payload: { id: string; round: number }): Promise<void> {
+    const state = this.codeReview();
+    if (!state || state.id !== payload.id || state.round !== payload.round || state.status !== "running") return;
+    await this.codeReviewResult({
+      reviewId: state.id,
+      round: state.round,
+      status: "not_reviewed",
+      findings: [],
+      note: `the reviewer did not hand in a review within ${CODE_REVIEW_TIMEOUT_SEC / 60} minutes`,
+    });
+  }
+
+  /** The thread's research (start_research), from the card asking for it until it ends. */
+  private research(): ResearchState | null {
+    return readResearch(this.researchHost());
+  }
+
+  /** What research/thread.ts needs of this thread. */
+  private researchHost(): ResearchHost {
+    return {
+      env: this.env,
+      getMeta: (key) => this.getMeta(key),
+      setMeta: (key, value) => this.setMeta(key, value),
+      deleteMeta: (key) => this.deleteMeta(key),
+      ids: () => this.ids(),
+      language: () => this.language(),
+      schedule: async (sec, payload) => {
+        await this.schedule(sec, "researchPoll", payload);
+      },
+      wake: (note) => this.wake({ kind: "coordinator", note }),
+      markExternal: (source) => this.markExternal(source),
+    };
+  }
+
+  /** Scheduled while a research runs: its card, and its end. */
+  async researchPoll(payload: { id: string }): Promise<void> {
+    await pollResearch(this.researchHost(), payload);
+  }
+
+  /** Stop on a research's card (see stopResearch). Returns why not, or null. Callable over RPC. */
+  async researchStop(input: { researchId: string; by: { id: string; name: string; admin: boolean } }): Promise<string | null> {
+    return stopResearch(this.researchHost(), input);
   }
 
   /**
@@ -1618,7 +2658,136 @@ export class ThreadAgent extends Agent<Env> {
   }
 
   /** Myrel's thread tools for the agent, acting on this thread and recording what the turn did. */
-  private async agentToolset(): Promise<Tool[]> {
+  /** Where the thread read untrusted or suspicious text, oldest first; empty for a thread that did not. */
+  private externalSources(): string[] {
+    return JSON.parse(this.getMeta("external_seen") ?? "[]") as string[];
+  }
+
+  /**
+   * Marks the thread as having read text from outside the project (see external.ts): from then on
+   * memory and routine changes go to a person on a card. Said once in the thread. Callable over RPC.
+   */
+  async markExternal(source: string): Promise<void> {
+    const seen = this.externalSources();
+    if (seen.includes(source)) return;
+    this.setMeta("external_seen", JSON.stringify([...seen, source].slice(-20)));
+    if (seen.length || !this.getMeta("thread_id")) return;
+    const { projectId, threadId } = this.ids();
+    const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+    const m = await project.sendMessage({ threadId, authorKind: "system", authorId: SYSTEM_ID, body: markedMessage(source, this.language()) });
+    if (m.seq === Number(this.getMeta("last_seen_seq") ?? 0) + 1) this.setMeta("last_seen_seq", String(m.seq));
+  }
+
+  /** The issues this thread opened, by repository and title (see openRepoIssues). */
+  private openedIssues(): Record<string, string> {
+    return JSON.parse(this.getMeta("opened_issues") ?? "{}") as Record<string, string>;
+  }
+
+  private language(): string {
+    return (JSON.parse(this.getMeta("agent_turn") ?? "null") as AgentTurn | null)?.language ?? this.getMeta("language") ?? "en";
+  }
+
+  /**
+   * A guarded tool's call in a marked thread: put to a person on a card instead of run. Myrel runs it
+   * once they allow it (answerExternalApproval), so the agent does not call it again.
+   */
+  private async askExternalApproval(name: string, input: Record<string, unknown>, reason: IssueCardReason | null = null): Promise<string> {
+    const { projectId, threadId } = this.ids();
+    const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+    const open = JSON.parse(this.getMeta("external_approval") ?? "null") as ExternalApproval | null;
+    if (open) {
+      // Only a card people can still answer holds up another: one nobody can tap anymore (a person
+      // wrote after it, in a way that did not reach answerExternalApproval) is closed here.
+      const shown = await project.getMessage(open.messageId);
+      const later = shown ? (await project.threadMessagesAfter(threadId, shown.seq)).messages : [];
+      if (cardStillOpen(shown, later)) return cardOccupiedResult(open, name, input);
+      await this.closeExternalCard(open);
+    }
+    const body = approvalMessage(name, input, this.externalSources(), this.language(), reason === "not_connected");
+    const m = await project.sendMessage({ threadId, authorKind: "agent", authorId: THREAD_AGENT_ID, body });
+    if (m.seq === Number(this.getMeta("last_seen_seq") ?? 0) + 1) this.setMeta("last_seen_seq", String(m.seq));
+    this.setMeta("external_approval", JSON.stringify({ tool: name, input, requester: this.getMeta("requester") || null, messageId: m.id } satisfies ExternalApproval));
+    await project.notifyThread(threadId, "decision", body.split("\n")[0]!);
+    return cardWaitsResult(reason ?? (this.externalSources().length ? "marked" : null));
+  }
+
+  /** Takes a card off the record that people can no longer answer, and says so in the thread. */
+  private async closeExternalCard(request: ExternalApproval): Promise<void> {
+    const { projectId, threadId } = this.ids();
+    const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+    this.deleteMeta("external_approval");
+    await project.sendMessage({ threadId, authorKind: "system", authorId: SYSTEM_ID, body: cardClosedMessage(request.tool, request.input, this.language()) });
+  }
+
+  /**
+   * A person answered the card for a guarded call. "Allow" from the person the thread
+   * works for, or a project owner or admin, runs the call as the agent made it; anyone else's tap is
+   * refused. Neither needs a turn. Returns true when it was an answer.
+   */
+  private async answerExternalApproval(reason: Extract<ThreadWake, { kind: "message" }>): Promise<boolean> {
+    const request = JSON.parse(this.getMeta("external_approval") ?? "null") as ExternalApproval | null;
+    if (!request) return false;
+    // A tap on another card answers that card alone; this one stays open on screen.
+    if (reason.pick && reason.pick.messageId !== request.messageId) return false;
+    const answer = approvalAnswer(reason.body ?? "");
+    // Clients show a card as answered from a message in the person's own words after it, so nobody
+    // can tap it from here on. Keeping it on record would hold up every later card with none on
+    // screen. The message itself carries on to the agent as usual.
+    if (!answer) {
+      await this.closeExternalCard(request);
+      return false;
+    }
+    const { projectId, threadId } = this.ids();
+    const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+    const language = this.language();
+    let body: string;
+    this.deleteMeta("external_approval");
+    if (!(await this.mayAnswerFor(reason.authorId, request.requester))) {
+      body = approvalResultMessage({ forbidden: true }, language);
+    } else {
+      // Clients compact the decision itself after an answer. Keep the original message so the
+      // reason and exact change remain available after either answer.
+      if (answer === "deny") {
+        body = language === "tr" ? "Değişiklik yapılmadı." : "Nothing was changed.";
+      } else {
+        const t = (await this.agentToolset({ guarded: false, approver: reason.authorId })).find((x) => x.name === request.tool);
+        try {
+          if (!t) throw new Error("the tool is not available any more");
+          const out = await t.run(t.input.parse(request.input));
+          body = approvalResultMessage({ tool: request.tool, input: request.input, done: true, output: typeof out === "string" ? out : out.output }, language);
+        } catch (err) {
+          let failed = err instanceof Error ? err.message : String(err);
+          if (err instanceof UnconnectedRepoError) {
+            const back = `/projects/${projectId}/threads/${threadId}`;
+            failed = unconnectedRepoFailure(err.repo, err.reason, `${(await project.publicOrigin()) ?? ""}/api/github/connect?returnTo=${encodeURIComponent(back)}`, language);
+          }
+          body = approvalResultMessage({ tool: request.tool, input: request.input, failed }, language);
+        }
+      }
+    }
+    const line = await project.sendMessage({ threadId, authorKind: "system", authorId: SYSTEM_ID, body });
+    // Neither the answer nor the line after it is news for the next turn, unless someone wrote in between.
+    if (reason.seq !== undefined && reason.seq === Number(this.getMeta("last_seen_seq") ?? 0) + 1 && line.seq <= reason.seq + 1) {
+      this.setMeta("last_seen_seq", String(line.seq));
+      await project.updateThread(threadId, { seenSeq: line.seq });
+    }
+    return true;
+  }
+
+  /** Whether `userId` may answer for this thread: the person it works for, or a project owner or admin. */
+  private async mayAnswerFor(userId: string | undefined, requester: string | null): Promise<boolean> {
+    if (!userId) return false;
+    if (userId === requester) return true;
+    const [row] = await createDb(this.env.DB)
+      .select({ role: schema.projectMembers.role })
+      .from(schema.projectMembers)
+      .where(and(eq(schema.projectMembers.projectId, this.ids().projectId), eq(schema.projectMembers.userId, userId)))
+      .limit(1);
+    return row?.role === "owner" || row?.role === "admin";
+  }
+
+  private async agentToolset(opts: { guarded?: boolean; approver?: string } = {}): Promise<Tool[]> {
+    const guarded = opts.guarded ?? true;
     const { projectId, threadId } = this.ids();
     const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
     const turn = () => JSON.parse(this.getMeta("agent_turn") ?? "null") as AgentTurn;
@@ -1627,6 +2796,18 @@ export class ThreadAgent extends Agent<Env> {
     // which makes it this agent's (opened with gh, say); an older one may not be this thread's.
     const track = (url: string, credit?: PullCredit) => trackPullRequest(this.env, projectId, threadId, url, credit);
     const local = this.runningTask()?.backend === "local";
+    // An evaluator thread hands in its check; any other thread of a project with the check on asks for one.
+    const role = this.visualCheckRole();
+    // A code review's reviewer only hands in its findings.
+    const reviewRole = this.codeReviewRole();
+    const checker = !!role || !!reviewRole;
+    // Side by side: each is a query, and every tools/list and call waits for them.
+    const [checksOn, ssh, researchOn] = await Promise.all([
+      !checker && visualCheckOn(this.env, projectId).catch(() => false),
+      local ? this.sshRunTool() : null,
+      // Research is paid from a member's own Anthropic key, so it is offered only when one has one.
+      !checker && memberHasKey(this.env, projectId, "anthropic").catch(() => false),
+    ]);
     const reply = async (text: string, needs?: ReplyNeeds, files?: string[]): Promise<Message> => {
       // Checked before anything is sent, so a wrong path fails the call and the agent can fix it.
       const attachments = files?.length ? await project.attachmentsFor(files) : [];
@@ -1658,26 +2839,34 @@ export class ThreadAgent extends Agent<Env> {
       for (const url of urls) await track(url, credit).catch((err) => console.warn("tracking pull request failed", url, err));
       return m;
     };
+    // What the thread wrote on GitHub's issues: it spots a repeat after a restart and counts towards the limit.
+    const issueWrites = {
+      get: (key: string) => this.openedIssues()[key],
+      add: (key: string, url: string) => this.setMeta("opened_issues", JSON.stringify({ ...this.openedIssues(), [key]: url })),
+    };
     const tools: Tool[] = [
       ...threadTools({
         reply,
-        askDecision: async ({ decision, context, askPerson }) => {
-          const card = decisionCard(decision, context);
-          // One card waits on the coordinator at a time; another one goes straight to the person.
+        askDecision: async ({ decisions, context, askPerson }) => {
+          // One ask waits on the coordinator at a time; another one goes straight to the person.
           if (askPerson || this.getMeta("pending_question")) {
-            await reply(card, "decision");
+            await reply(decisionCard(decisions, context), "decision");
             return "person";
           }
-          const id = createId("question");
-          this.setMeta("pending_question", JSON.stringify({ id, card, question: decision.question } satisfies PendingQuestion));
+          // Each question is the coordinator's to settle on its own; the person gets the rest together.
+          const questions = decisions.map((d) => ({ id: createId("question"), card: formatDecision(d), question: d.question }));
+          this.setMeta("pending_question", JSON.stringify({ context, questions } satisfies QuestionSet));
           save({ questioned: true });
-          // Whatever happens to the coordinator's turn, the card reaches the person in the end.
-          await this.schedule(QUESTION_TIMEOUT_SEC, "questionTimeout", { id });
-          try {
-            await project.askCoordinator(threadId, { questionId: id, question: renderQuestion(decision, context) });
-          } catch (err) {
-            console.warn("asking the coordinator failed; asking the person", err);
-            await this.escalateQuestion(id);
+          // Whatever happens to the coordinator's turn, the cards reach the person in the end.
+          await this.schedule(QUESTION_TIMEOUT_SEC, "questionTimeout", { id: questions[0]!.id });
+          for (const [i, q] of questions.entries()) {
+            const together = questions.length > 1 ? `\n  (Question ${i + 1} of ${questions.length} the agent asked together; settle each on its own.)` : "";
+            try {
+              await project.askCoordinator(threadId, { questionId: q.id, question: renderQuestion(decisions[i]!, context) + together });
+            } catch (err) {
+              console.warn("asking the coordinator failed; asking the person", err);
+              await this.escalateQuestion(q.id);
+            }
           }
           return "coordinator";
         },
@@ -1709,14 +2898,57 @@ export class ThreadAgent extends Agent<Env> {
         // and their answer wakes it, instead of reading as finished.
         resolve: async () => {
           const t = turn();
+          if (this.visualCheck()?.status === "running") {
+            return "Not resolved: a visual check of this work is running, and its result will wake you. End your turn without resolving.";
+          }
+          const review = this.codeReview();
+          if (review?.status === "running") {
+            return `Not resolved: a code review of ${review.pr} is running, and its result will wake you. End your turn without resolving.`;
+          }
+          const research = this.research();
+          if (research) {
+            return `Not resolved: the research "${research.title}" ${research.status === "asking" ? "waits for people to start it" : "is running"}, and its end will wake you. End your turn without resolving.`;
+          }
+          // Work whose pull requests change what people see, with no check run on it: asked once.
+          if (checksOn && !this.visualCheck()) {
+            const unchecked = await this.uncheckedChange().catch((err) => {
+              console.warn("visual check reminder", err);
+              return null;
+            });
+            if (unchecked) return unchecked;
+          }
           if (t.needs || t.published || t.questioned) {
             return "Not resolved: this turn asked the person something or presented work for their feedback, so the thread waits on their answer. End your turn without resolving; it shows as waiting for them.";
+          }
+          // The work is not finished while its pull request's CI runs or is red; green wakes the thread.
+          if (!checker) {
+            const held = await this.ciHeld();
+            if (held) return held;
           }
           save({ resolved: true });
           return null;
         },
         listRepoFiles: (repo, path, ref) => listRepoFiles(this.env, projectId, repo, path, ref),
         readRepoFile: (repo, path, ref) => readRepoFile(this.env, projectId, repo, path, ref),
+        // Issue text from outside the repository's people marks the thread before it reaches the agent.
+        listRepoIssues: async (repo, opts) => {
+          const read = await listRepoIssues(this.env, projectId, repo, opts);
+          if (read.external) await this.markExternal(read.external);
+          return read.text;
+        },
+        readRepoIssue: async (repo, number, page) => {
+          const read = await readRepoIssue(this.env, projectId, repo, number, page);
+          if (read.external) await this.markExternal(read.external);
+          return read.text;
+        },
+        openIssues: async (repo, issues) => openRepoIssues(this.env, projectId, repo, issues, await this.pullCredit(), issueWrites, opts.approver ?? null),
+        commentOnIssue: async (input) => commentOnIssue(this.env, projectId, input, await this.pullCredit(), issueWrites),
+        updateIssue: async (input) => {
+          const out = await updateIssue(this.env, projectId, input, await this.pullCredit());
+          issueWrites.add(`update\n${input.repo}#${input.number}\n${Date.now()}`, out);
+          return out;
+        },
+        linkPullRequest: (input) => linkPullRequest(this.env, projectId, input),
         trackPullRequest: async (url) => {
           const pr = await track(url, await this.pullCredit());
           if (!pr) throw new Error("That is not a pull request on a repository connected to this project.");
@@ -1754,6 +2986,13 @@ export class ThreadAgent extends Agent<Env> {
           return `${done} A card asks the person whether to delete its branch ${branch.branch}; Myrel deletes it if they say so, without you. Do not ask again.`;
         },
       }),
+      ...(researchOn ? researchTools({ start: (input) => requestResearch(this.researchHost(), input, reply) }) : []),
+      ...codeReviewTools({ submit: reviewRole ? (input) => this.submitCodeReview(reviewRole, input) : undefined }),
+      ...visualCheckTools({
+        request: checker ? undefined : checksOn ? (input) => this.requestVisualCheck(input) : undefined,
+        submit: role ? (input) => this.submitVisualCheck(role, input) : undefined,
+        links: role ? (id) => this.visualCheckLinks(role, id) : undefined,
+      }),
       ...suggestionTools({
         search: (q) => searchOffers(this.env, q),
         find: (ids) => findOffers(this.env, ids),
@@ -1789,9 +3028,74 @@ export class ThreadAgent extends Agent<Env> {
         threadId,
       }),
     ];
+    // A call a person allowed runs as made, without delivering news to a turn (there may be none).
+    if (!guarded) return tools;
+    // In a thread that read outside text, memory and routine changes wait for a person's card; files
+    // people uploaded (often from outside) come back as data.
+    const checked = tools.map((t): Tool => {
+      // A connected repository, a turn that works for a person, nothing read from outside: opened
+      // like a pull request. Otherwise a card; see issueCardReason.
+      if (t.name === "open_issues") {
+        return {
+          ...t,
+          run: async (input) => {
+            const { repo, issues } = input as { repo: string; issues: NewIssue[] };
+            checkNewIssues(issues);
+            const requester = this.getMeta("requester") || null;
+            const connected = await isConnectedRepo(this.env, projectId, repo);
+            // No card for what could not be done after all. A stale sign-in cannot tell yet: the card's answer does.
+            if (!connected && requester) {
+              const found = await findUserRepo(this.env, requester, repo);
+              if (!found.ok && found.reason === "not_installed") throw new UnconnectedRepoError(repo, found.reason);
+            }
+            const card = issueCardReason({
+              connected,
+              marked: this.externalSources().length > 0,
+              requester,
+              overLimit: Object.keys(this.openedIssues()).length + issues.length > MAX_THREAD_ISSUES,
+            });
+            return card ? this.askExternalApproval(t.name, input as Record<string, unknown>, card) : t.run(input);
+          },
+        };
+      }
+      // The same for the writes on existing issues, and a card too when it changes what an outsider wrote.
+      if (ISSUE_WRITE_TOOLS.has(t.name)) {
+        return {
+          ...t,
+          run: async (input) => {
+            const outsider = await checkIssueWrite(this.env, projectId, t.name as "comment_on_issue" | "update_issue" | "link_pull_request", input as IssueComment | IssueUpdate | PullLink);
+            const card = issueCardReason({
+              connected: true, // checkIssueWrite refused any other.
+              marked: this.externalSources().length > 0,
+              requester: this.getMeta("requester") || null,
+              overLimit: Object.keys(this.openedIssues()).length >= MAX_THREAD_ISSUES,
+              outsider,
+            });
+            return card ? this.askExternalApproval(t.name, input as Record<string, unknown>, card) : t.run(input);
+          },
+        };
+      }
+      if (GUARDED_TOOLS.has(t.name)) {
+        return { ...t, run: async (input) => (this.externalSources().length ? this.askExternalApproval(t.name, input as Record<string, unknown>) : t.run(input)) };
+      }
+      if (t.name === "read_file") {
+        return {
+          ...t,
+          run: async (input) => {
+            const out = await t.run(input);
+            const path = String((input as { path?: unknown }).path ?? "").replace(/^\/+/, "");
+            if (typeof out !== "string" || !path.startsWith("uploads/") || out.includes(" is a binary file (")) return out;
+            const wrapped = wrapExternal({ source: "project-upload", ref: path, trust: "member" }, out);
+            if (wrapped.taints) await this.markExternal(`project-upload:${path}`);
+            return wrapped.text;
+          },
+        };
+      }
+      return t;
+    });
     // What people wrote since the turn started reaches it with its next call to Myrel, without stopping it.
     // The folder-approval tool is left out: the CLI reads its answer as JSON.
-    const delivering = tools.map(
+    const delivering = checked.map(
       (t): Tool => ({
         ...t,
         run: async (input) => {
@@ -1803,7 +3107,6 @@ export class ThreadAgent extends Agent<Env> {
         },
       }),
     );
-    const ssh = local ? await this.sshRunTool() : null;
     return [...(local ? [this.approveAccessTool()] : []), ...(ssh ? [ssh] : []), ...delivering];
   }
 
@@ -1947,6 +3250,9 @@ export class ThreadAgent extends Agent<Env> {
     const inputTokens = Math.max(0, mark.inputTokens - start.inputTokens);
     const outputTokens = Math.max(0, mark.outputTokens - start.outputTokens);
     const costUsd = Math.max(0, mark.costUsd - start.costUsd);
+    const since = (key: "cachedInputTokens" | "modelMs" | "waitMs") => Math.round(Math.max(0, (mark[key] ?? 0) - (start[key] ?? 0)));
+    const modelMs = since("modelMs");
+    const waitMs = since("waitMs");
     const runtime = taskRuntime(row.backend);
     const model = spec.model?.id ?? progress.model ?? "";
     const stats: MessageStats = {
@@ -1954,7 +3260,7 @@ export class ThreadAgent extends Agent<Env> {
       durationMs: Math.max(0, mark.at - start.at),
       calls: 0,
       inputTokens,
-      cachedInputTokens: 0,
+      cachedInputTokens: since("cachedInputTokens"),
       outputTokens,
       // A person's own CLI runs on their own account, so Myrel puts no price on it.
       costMicros: runtime === "local" ? null : taskCostMicros(this.env, model || null, { inputTokens, outputTokens, costUsd }),
@@ -1962,6 +3268,9 @@ export class ThreadAgent extends Agent<Env> {
       ...(runtime === "local" && spec.computer && { computer: spec.computer }),
       harness: spec.harness,
       ...(spec.promptSize && { prompt: spec.promptSize }),
+      turn: row.id,
+      ...(modelMs && { modelMs }),
+      ...(waitMs && { waitMs }),
     };
     return { stats, from: start, mark };
   }
@@ -1977,8 +3286,25 @@ export class ThreadAgent extends Agent<Env> {
     const inputTokens = Math.max(0, usage.inputTokens - progress.usage.inputTokens);
     const outputTokens = Math.max(0, usage.outputTokens - progress.usage.outputTokens);
     const newModel = usage.model && usage.model !== progress.model ? usage.model : undefined;
-    if (inputTokens === 0 && outputTokens === 0 && !newModel) return;
-    await this.taskEvents(taskId, [{ type: "usage", inputTokens, outputTokens, ...(newModel && { model: newModel }) }]);
+    const more = (key: "cachedInputTokens" | "modelMs") => (usage[key] === undefined ? {} : { [key]: Math.max(0, usage[key] - (progress.usage[key] ?? 0)) });
+    const extra = { ...more("cachedInputTokens"), ...more("modelMs") };
+    if (inputTokens === 0 && outputTokens === 0 && !newModel && !Object.values(extra).some((v) => v > 0)) return;
+    await this.taskEvents(taskId, [{ type: "usage", inputTokens, outputTokens, ...extra, ...(newModel && { model: newModel }) }]);
+  }
+
+  /**
+   * The statistics rows of this thread's finished turns, for the ones that ended before turn_stats
+   * existed, each with the computer it ran on (whose owner it worked for). Callable over RPC.
+   */
+  turnHistory(): { row: TurnRow; runnerId: string | null }[] {
+    const projectId = this.getMeta("project_id");
+    const threadId = this.getMeta("thread_id");
+    if (!projectId || !threadId) return [];
+    const rows = this.sql<TaskRow>`SELECT * FROM tasks WHERE status != 'running' AND finished_at IS NOT NULL ORDER BY created_at`;
+    return rows.map((row) => ({
+      row: turnRow(row, { projectId, threadId }, JSON.parse(row.progress) as TaskProgress),
+      runnerId: (JSON.parse(row.spec) as StoredSpec).runnerId ?? null,
+    }));
   }
 
   // ---- Runs -----------------------------------------------------------------
@@ -2062,13 +3388,23 @@ export class ThreadAgent extends Agent<Env> {
       const step = events.findLast((e) => e.type === "tool");
       if (step?.type === "tool") await project.setActivity(threadId, true, step.title.slice(0, 200));
     }
+    if (!finished && spec.agent && events.some((e) => e.type === "usage")) await this.checkBudget(taskId);
     if (finished) {
+      let cost = { costMicros: 0, unpricedCalls: 0 };
       if (spec.model) {
         const ctx = { projectId, threadId, taskId, provider: spec.model.provider, model: spec.model.id };
         const ms = Date.now() - Date.parse(row.created_at);
-        await recordTaskUsage(this.env, ctx, progress.usage, ms, this.unpricedCalls(taskId)).catch((err) => console.error("task usage", err));
+        cost = await recordTaskUsage(this.env, ctx, progress.usage, ms, this.unpricedCalls(taskId)).catch((err) => {
+          console.error("task usage", err);
+          return cost;
+        });
         this.deleteMeta(`unpriced_calls:${taskId}`);
       }
+      await recordTurn(this.env.DB, {
+        ...turnRow({ ...row, status, finished_at: new Date().toISOString() }, { projectId, threadId }, progress),
+        userId: this.getMeta("requester") || null,
+        ...cost,
+      }).catch((err) => console.error("turn stats", err));
       if (row.backend === "sandbox") {
         const run = { taskId, projectId, threadId, startedAt: new Date(row.created_at), endedAt: new Date() };
         await recordSandboxRun(this.env.DB, run).catch((err) => console.error("sandbox run", err));
@@ -2095,6 +3431,27 @@ export class ThreadAgent extends Agent<Env> {
   /** Every task in this thread with its recent terminal output. Callable over RPC. */
   getTasks(): TaskWithLog[] {
     return this.taskRows().map((row) => ({ ...this.toTask(row), log: this.taskLog(row.id, 500) }));
+  }
+
+  /**
+   * Every task in this thread, with terminal output only for the ones a terminal shows open: the
+   * running ones and the newest. A long thread has hundreds of turns, and sending every turn's lines
+   * at once (tens of MB) froze the phone opening it or failed outright; the rest load when opened
+   * (getTaskLog). Callable over RPC.
+   */
+  getTaskList(): (Task & { log?: TerminalLine[] })[] {
+    const rows = this.taskRows();
+    const newest = rows.at(-1)?.id;
+    return rows.map((row) => {
+      const task = this.toTask(row);
+      return task.status === "running" || row.id === newest ? { ...task, log: this.taskLog(row.id, 500) } : task;
+    });
+  }
+
+  /** One task's recent terminal output, or null when the thread has no such task. Callable over RPC. */
+  getTaskLog(taskId: string): TerminalLine[] | null {
+    if (!this.sql<{ id: string }>`SELECT id FROM tasks WHERE id = ${taskId}`.length) return null;
+    return this.taskLog(taskId, 500);
   }
 
   /** Cancels a task on a person's request. Callable over RPC. */
@@ -2186,6 +3543,7 @@ export class ThreadAgent extends Agent<Env> {
     this.deleteMeta("resume_pending");
     this.deleteMeta("auto_resume");
     this.deleteMeta("reconnect_wait");
+    this.deleteMeta("folder_wait");
     const row = this.runningTask();
     if (!row) {
       const { projectId, threadId } = this.ids();
@@ -2321,9 +3679,9 @@ export class ThreadAgent extends Agent<Env> {
     if (!github) return;
     const runner = await getAgentByName(this.env.RUNNER_AGENT, runnerId);
     const sent = await runner.renewGithub(row.id, github);
-    if (!sent.ok) return void (await revokeInstallationToken(github.token).catch(() => {}));
+    if (!sent.ok) return void (await Promise.all(taskGithubTokens(github).map((t) => revokeInstallationToken(t).catch(() => {}))));
     // The last one stays valid until the turn ends or it expires, so a push already under way finishes.
-    this.githubTokens.set(row.id, [...(this.githubTokens.get(row.id) ?? []), github.token]);
+    this.githubTokens.set(row.id, [...(this.githubTokens.get(row.id) ?? []), ...taskGithubTokens(github)]);
     await this.schedule(GITHUB_RENEW_SEC, "renewGithub", payload);
   }
 
@@ -2335,6 +3693,20 @@ export class ThreadAgent extends Agent<Env> {
   }
 
   async taskWatchdog(payload: { taskId: string }): Promise<void> {
+    const [row] = this.sql<TaskRow>`SELECT * FROM tasks WHERE id = ${payload.taskId}`;
+    if (!row || row.status !== "running") return;
+    if (row.backend === "local") {
+      // No time limit on a person's computer: the turn goes on while its runner is there to stop it
+      // (it stops a CLI quiet for an hour) or while the CLI still shows work.
+      const [last] = this.sql<{ at: number | null }>`SELECT MAX(at) AS at FROM task_log WHERE task_id = ${row.id}`;
+      const quietSec = (Date.now() - (last?.at ?? Date.parse(row.created_at))) / 1000;
+      const runnerId = (JSON.parse(row.spec) as StoredSpec).runnerId;
+      const online = runnerId ? await (await getAgentByName(this.env.RUNNER_AGENT, runnerId)).isOnline().catch(() => false) : false;
+      if (quietSec < (online ? LOCAL_LOST_SEC : LOCAL_IDLE_SEC + WATCHDOG_GRACE_SEC)) {
+        await this.schedule(LOCAL_WATCHDOG_SEC, "taskWatchdog", payload);
+        return;
+      }
+    }
     await this.taskEvents(payload.taskId, [
       { type: "done", ok: false, error: "The runner stopped answering, so the task was given up." },
     ]);
@@ -2431,6 +3803,179 @@ export class ThreadAgent extends Agent<Env> {
     if (!row || !projectId) return;
     const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
     await project.broadcastTask({ type: "task.updated", task: this.toTask(row) });
+  }
+
+  // ---- Budget ---------------------------------------------------------------
+
+  /** The budget the thread works within, as of its last turn or change; null: none. */
+  private budget(): UsageBudget | null {
+    const raw = this.getMeta("budget");
+    const parsed = raw ? UsageBudgetSchema.safeParse(JSON.parse(raw)) : null;
+    return parsed?.success ? parsed.data : null;
+  }
+
+  /** Reads the project's thread budget again and keeps the one this thread works within (its own wins). */
+  private async refreshBudget(own: UsageBudget | null): Promise<UsageBudget | null> {
+    const budget = threadBudget((await projectBudgets(this.env, this.ids().projectId)).thread, own);
+    if (budget) this.setMeta("budget", JSON.stringify(budget));
+    else this.deleteMeta("budget");
+    return budget;
+  }
+
+  /** The finished turns' part of threadSpend, kept while their number stays the same. In memory only. */
+  private spendBase: { tasks: number; spend: BudgetSpend } | null = null;
+
+  /**
+   * What the thread's turns used so far, the running one included: every turn's tokens, and the cost of
+   * the turns Myrel prices (a person's own CLI is never priced, as on the stats line).
+   */
+  private threadSpend(): BudgetSpend {
+    const rows = this.sql<Pick<TaskRow, "backend" | "spec" | "progress" | "status">>`SELECT backend, spec, progress, status FROM tasks`;
+    const done = rows.filter((r) => r.status !== "running");
+    if (this.spendBase?.tasks !== done.length) this.spendBase = { tasks: done.length, spend: this.spendOf(done) };
+    const live = this.spendOf(rows.filter((r) => r.status === "running"));
+    return { tokens: this.spendBase.spend.tokens + live.tokens, costMicros: this.spendBase.spend.costMicros + live.costMicros };
+  }
+
+  private spendOf(rows: Pick<TaskRow, "backend" | "spec" | "progress">[]): BudgetSpend {
+    const spend = { tokens: 0, costMicros: 0 };
+    for (const r of rows) {
+      const progress = JSON.parse(r.progress) as TaskProgress;
+      spend.tokens += progress.usage.inputTokens + progress.usage.outputTokens;
+      if (r.backend === "local") continue;
+      const model = (JSON.parse(r.spec) as StoredSpec).model?.id ?? progress.model ?? null;
+      spend.costMicros += taskCostMicros(this.env, model || null, progress.usage) ?? 0;
+    }
+    return spend;
+  }
+
+  /**
+   * As a turn reports usage: past BUDGET_WARN of the budget one line says so (once per budget); at the
+   * full budget the turn stops the way Stop does, and its end puts the card to the person.
+   */
+  private async checkBudget(taskId: string): Promise<void> {
+    const budget = this.budget();
+    if (!budget || this.getMeta("budget_stop_task") === taskId || this.getMeta("stopped_task") === taskId) return;
+    const spend = this.threadSpend();
+    const share = budgetShare(budget, spend) ?? 0;
+    if (share >= 1) {
+      this.setMeta("budget_stop_task", taskId);
+      // Nothing continues it on its own: the card decides.
+      this.deleteMeta("resume_pending");
+      this.deleteMeta("auto_resume");
+      const cancelled = await this.cancelTask(taskId);
+      if (!cancelled.ok) this.deleteMeta("budget_stop_task");
+      return;
+    }
+    const key = JSON.stringify(budget);
+    if (share >= BUDGET_WARN && this.getMeta("budget_warned") !== key) {
+      this.setMeta("budget_warned", key);
+      await this.systemLine(budgetWarnMessage(budget, spend, share, this.language()));
+    }
+  }
+
+  /** A line from Myrel in the thread that is no news for the agent. */
+  private async systemLine(body: string): Promise<Message> {
+    const { projectId, threadId } = this.ids();
+    const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+    const m = await project.sendMessage({ threadId, authorKind: "system", authorId: SYSTEM_ID, body });
+    if (m.seq === Number(this.getMeta("last_seen_seq") ?? 0) + 1) this.setMeta("last_seen_seq", String(m.seq));
+    return m;
+  }
+
+  /** The card at a full budget, to the person the thread works for; the thread waits on it. */
+  private async postBudgetCard(budget: UsageBudget, extra: Pick<NewMessage, "artifacts" | "stats"> = {}): Promise<void> {
+    const { projectId, threadId } = this.ids();
+    const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+    const language = this.language();
+    const body = budgetCardMessage(budget, this.threadSpend(), language);
+    const m = await project.sendMessage({ threadId, authorKind: "agent", authorId: THREAD_AGENT_ID, body, ...extra });
+    if (m.seq === Number(this.getMeta("last_seen_seq") ?? 0) + 1) this.setMeta("last_seen_seq", String(m.seq));
+    this.setMeta("budget_card", m.id);
+    await project.updateThread(threadId, { status: "review_ready", needs: "decision" });
+    await project.notifyThread(threadId, "decision", body.split("\n")[0]!);
+  }
+
+  /**
+   * A turn was due while the thread is at its full budget: the card again, unless one is open, or the
+   * person chose to leave it stopped and nobody wrote since (a CI event or a note asks nobody).
+   */
+  private async overBudget(budget: UsageBudget, lastAsk: number): Promise<void> {
+    if (this.getMeta("budget_card")) return;
+    if (this.getMeta("budget_declined") && lastAsk <= Number(this.getMeta("budget_asked_seq") ?? 0)) return;
+    this.deleteMeta("budget_declined");
+    this.setMeta("budget_asked_seq", String(lastAsk));
+    await this.postBudgetCard(budget);
+  }
+
+  /**
+   * A tap on the budget card: +50% or +100% raises the thread's own budget and the work goes on where it
+   * stopped; Stop leaves it stopped. Only the person it works for, or a project owner or admin, answers
+   * it. A message in their own words closes the card (as clients show it) and goes on to the next turn,
+   * which puts a new card while the budget is still full.
+   */
+  private async answerBudget(reason: Extract<ThreadWake, { kind: "message" }>): Promise<boolean> {
+    const cardId = this.getMeta("budget_card");
+    if (!cardId || reason.edited) return false;
+    if (reason.pick && reason.pick.messageId !== cardId) return false;
+    const answer = reason.pick?.own ? null : budgetAnswer(reason.body ?? "");
+    this.deleteMeta("budget_card");
+    if (!answer) return false;
+    const { projectId, threadId } = this.ids();
+    const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+    const language = this.language();
+    const thread = await project.getThread(threadId);
+    const budget = await this.refreshBudget(thread?.budget ?? null);
+    if (!(await this.mayAnswerFor(reason.authorId, this.getMeta("requester") || null))) {
+      await this.systemLine(budgetForbiddenMessage(language));
+      // The tap shows the card answered: a fresh one for someone who may answer it.
+      if (budget) await this.postBudgetCard(budget);
+      return true;
+    }
+    // Neither the tap nor Myrel's line after it is news for the next turn, unless someone wrote in between.
+    const seen = async (upTo: number) => {
+      if (reason.seq === undefined || reason.seq !== Number(this.getMeta("last_seen_seq") ?? 0) + 1) return;
+      this.setMeta("last_seen_seq", String(upTo));
+      await project.updateThread(threadId, { seenSeq: upTo });
+    };
+    if (answer === "stop" || !budget) {
+      if (answer === "stop") {
+        this.setMeta("budget_declined", "1");
+        this.setMeta("budget_asked_seq", String(reason.seq ?? 0));
+        await project.updateThread(threadId, { needs: null });
+        await seen(reason.seq ?? 0);
+        return true;
+      }
+      // Budgets were turned off meanwhile: nothing holds the work back.
+      this.setMeta("wake_other", "1");
+      await this.markDirty();
+      return true;
+    }
+    const raised = raisedBudget(budget, this.threadSpend(), answer);
+    this.setMeta("budget", JSON.stringify(raised));
+    this.deleteMeta("budget_declined");
+    this.setMeta("budget_resume", JSON.stringify(raised));
+    await project.updateThread(threadId, { budget: raised, status: "working", needs: null });
+    const line = await project.sendMessage({ threadId, authorKind: "system", authorId: SYSTEM_ID, body: budgetRaisedMessage(raised, language) });
+    if (line.seq === (reason.seq ?? 0) + 1) await seen(line.seq);
+    this.setMeta("wake_other", "1");
+    await this.markDirty();
+    return true;
+  }
+
+  /**
+   * Sets the thread's own budget from its statistics (null: the project's again), for the person it
+   * works for or a project owner or admin. Returns why it could not, or null. Callable over RPC.
+   */
+  async setOwnBudget(userId: string, budget: UsageBudget | null): Promise<string | null> {
+    const { projectId, threadId } = this.ids();
+    if (!(await projectBudgets(this.env, projectId)).thread) return "This project has thread budgets off.";
+    const requester = this.getMeta("requester") || this.getMeta("start_actor") || null;
+    if (!(await this.mayAnswerFor(userId, requester))) return "Only the person the thread works for, or a project owner or admin, can change its budget.";
+    const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+    await project.updateThread(threadId, { budget });
+    await this.refreshBudget(budget);
+    return null;
   }
 
   /** Why a running cloud turn must stop now (its plan's limits, counting the turn so far), or null. */

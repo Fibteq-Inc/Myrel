@@ -1,3 +1,4 @@
+import { type ChecklistItem, checklistProgress, parseChecklist } from "@myrel/protocol";
 import {
   type Artifact,
   type ConversationPage,
@@ -13,6 +14,7 @@ import {
   type Thread,
   type ThreadSummary,
 } from "@myrel/protocol";
+import { compareIso } from "./tasks";
 
 /**
  * Client-side view of a project's live channel. Pure functions so web and
@@ -91,6 +93,24 @@ export const threadPullRequests = (s: ProjectState, threadId: string) =>
   Object.values(s.pullRequests).filter((pr) => pr.threadId === threadId);
 
 /**
+ * A thread's pull requests for its PR tab: the one Myrel started following last comes first.
+ * Ones without a start time (from an older server) keep their order, reversed, after the rest.
+ */
+export const newestPullRequestsFirst = (prs: PullRequest[]) =>
+  [...prs].reverse().sort((a, b) => compareIso(b.createdAt ?? "", a.createdAt ?? ""));
+
+/** The PR tab shows this many pull requests at first, and this many more on each "show older". */
+export const PULL_REQUESTS_PAGE = 10;
+/** A diff shows this many lines at first; the rest wait for a tap, so one huge file stays light. */
+export const PATCH_PREVIEW_LINES = 400;
+
+/** The first `max` lines of a diff and how many lines it has in all. */
+export function patchPreview(patch: string, max = PATCH_PREVIEW_LINES): { text: string; lines: number } {
+  const lines = patch.split("\n");
+  return { text: lines.length > max ? lines.slice(0, max).join("\n") : patch, lines: lines.length };
+}
+
+/**
  * Splits a run of pull requests into the cards worth showing and the rest,
  * so a thread that opened many does not stack a card for each. Open ones
  * stay out (they still need someone); with none open, the one updated last
@@ -100,7 +120,7 @@ export function foldPullRequests(prs: PullRequest[]): { shown: PullRequest[]; fo
   if (prs.length <= 2) return { shown: prs, folded: [] };
   const open = prs.filter((pr) => pr.state === "open");
   const keep = new Set(
-    open.length ? open : [prs.reduce((a, b) => (b.updatedAt.localeCompare(a.updatedAt) >= 0 ? b : a))],
+    open.length ? open : [prs.reduce((a, b) => (compareIso(b.updatedAt, a.updatedAt) >= 0 ? b : a))],
   );
   return { shown: prs.filter((pr) => keep.has(pr)), folded: prs.filter((pr) => !keep.has(pr)) };
 }
@@ -108,7 +128,7 @@ export function foldPullRequests(prs: PullRequest[]): { shown: PullRequest[]; fo
 export const threadTasks = (s: ProjectState, threadId: string) =>
   Object.values(s.tasks)
     .filter((t) => t.threadId === threadId)
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    .sort((a, b) => compareIso(a.createdAt, b.createdAt));
 
 export function applyMessage(state: ProjectState, message: Message): ProjectState {
   return applyMessages(state, [message]);
@@ -236,7 +256,7 @@ function addReactions(current: Record<string, Reaction[]>, added: Reaction[]) {
 
 /** The project's artifacts, most recently updated first (the Library). */
 export const artifactList = (s: ProjectState) =>
-  Object.values(s.artifacts).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  Object.values(s.artifacts).sort((a, b) => compareIso(b.updatedAt, a.updatedAt));
 
 const EMPTY: Message[] = [];
 const byThreadCache = new WeakMap<Message[], Map<string | null, Message[]>>();
@@ -305,6 +325,24 @@ export function threadReplyCount(s: ProjectState, threadId: string): number {
   return threadSummary(s, threadId).replies;
 }
 
+/**
+ * Threads Myrel opened to check another thread's work (Thread.parentId), by that thread, oldest
+ * first: they show under it rather than as threads of their own.
+ */
+export function threadChildren(s: ProjectState): Map<string, Thread[]> {
+  const out = new Map<string, Thread[]>();
+  for (const t of Object.values(s.threads).sort((a, b) => compareIso(a.createdAt, b.createdAt))) {
+    if (!t.parentId) continue;
+    out.set(t.parentId, [...(out.get(t.parentId) ?? []), t]);
+  }
+  return out;
+}
+
+/** The visual check status an evaluator thread's label carries (`check:<status>`), once it handed in. */
+export function checkLabelStatus(t: Thread): string | null {
+  return t.label?.startsWith("check:") ? t.label.slice("check:".length) : null;
+}
+
 export function threadByRoot(s: ProjectState): Map<string, Thread> {
   return new Map(Object.values(s.threads).map((t) => [t.rootMessageId, t]));
 }
@@ -317,40 +355,6 @@ export function threadByCard(s: ProjectState): Map<string, Thread> {
   return new Map(Object.values(s.threads).map((t) => [t.ackMessageId ?? t.rootMessageId, t]));
 }
 
-export type ChecklistItem = {
-  state: "done" | "active" | "todo" | "skipped" | "failed";
-  text: string;
-  /** 0 for a step of the agent's plan; 1 and 2 for the steps of a task nested under it. */
-  depth: number;
-};
-
-/**
- * Parses a thread's checklist: a header line, then ✓ / ✱ / ○ steps (✗ marks a
- * failed step, – one the agent decided to skip). Indented steps belong to the
- * step above them.
- */
-export function parseChecklist(text: string): { title: string; items: ChecklistItem[] } {
-  const marks: Record<string, ChecklistItem["state"]> = { "✓": "done", "✱": "active", "○": "todo", "–": "skipped", "✗": "failed" };
-  const items: ChecklistItem[] = [];
-  let title = "";
-  for (const raw of text.split("\n")) {
-    const indent = raw.length - raw.trimStart().length;
-    // The just-finished step may be bolded: **✓ step**.
-    const line = raw.trim().replace(/^\*\*(.*)\*\*$/, "$1").trim();
-    if (!line) continue;
-    const state = marks[line[0]!];
-    if (state) items.push({ state, text: line.slice(1).trim(), depth: Math.min(2, Math.floor(indent / 2)) });
-    else if (!title && items.length === 0) title = line;
-  }
-  return { title, items };
-}
-
-/** How far a checklist is: its top-level steps done, out of those not skipped. */
-export function checklistProgress(items: ChecklistItem[]): { done: number; total: number } {
-  const steps = items.filter((i) => i.depth === 0 && i.state !== "skipped");
-  return { done: steps.filter((i) => i.state === "done").length, total: steps.length };
-}
-
 /**
  * The plan's top-level steps the person has not seen yet: those whose text is
  * not in `seen`, the step texts they had in view last time. A step the agent
@@ -359,3 +363,5 @@ export function checklistProgress(items: ChecklistItem[]): { done: number; total
 export function freshSteps(items: ChecklistItem[], seen: ReadonlySet<string>): Set<string> {
   return new Set(items.filter((i) => i.depth === 0 && !seen.has(i.text)).map((i) => i.text));
 }
+
+export { type ChecklistItem, checklistProgress, parseChecklist };

@@ -1,13 +1,17 @@
 import { isThemePreference, THEME_PREFERENCES } from "@myrel/client";
 import { LOCALE_NAMES, LOCALES, isLocale } from "@myrel/i18n";
 import { useI18n, useT } from "@myrel/i18n/react";
-import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import { type CheckModels, modelsOf, REVIEW_CLIS, type ReviewModels } from "@myrel/protocol";
+import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
 import { type FormEvent, useState } from "react";
 import { AppUpdateSection } from "../../../components/app-update";
+import { cliName } from "../../../components/chat/cli-picker";
+import { EvaluatorPicker, mergeClis } from "../../../components/evaluator-picker";
+import { HomeSettingsSections } from "../../../components/home-settings";
 import { Field, Notice, Section, Select } from "../../../components/settings";
 import { ConfirmDialog } from "../../../components/ui/confirm-dialog";
-import { api, meQuery, platform, sessionQuery } from "../../../lib/api";
+import { api, billingQuery, meQuery, platform, runnersQuery, serverInfoQuery, sessionQuery } from "../../../lib/api";
 import { drafts } from "../../../lib/drafts";
 import { currentPushSubscription } from "../../../lib/push";
 import { setThemePreference, useThemePreference } from "../../../lib/theme";
@@ -129,11 +133,85 @@ function AccountSettings() {
 
       <ThemeSection />
 
+      <EvaluatorSection value={me.checkModels ?? {}} />
+
+      <ReviewModelSection value={me.reviewModels ?? {}} />
+
+      <HomeSettingsSections />
+
       {platform.updater && <AppUpdateSection updater={platform.updater} />}
 
       <DeleteAccount email={me.email} />
     </>
   );
+}
+
+/**
+ * The CLIs that may judge the visual checks of this person's projects that list none (CheckModels),
+ * from the CLIs of their computers; each change saves.
+ */
+function EvaluatorSection({ value }: { value: CheckModels }) {
+  const t = useT();
+  const queryClient = useQueryClient();
+  const { data: runners = [] } = useQuery(runnersQuery);
+  const save = useMutation({
+    mutationFn: (next: CheckModels) => api.setCheckModels(next),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: meQuery.queryKey }),
+  });
+  return (
+    <Section title={t("evaluator.title")} description={t("evaluator.accountHint")}>
+      <EvaluatorPicker
+        clis={mergeClis(runners.map((r) => r.clis))}
+        value={save.isPending ? (save.variables ?? value) : value}
+        onChange={(next) => save.mutate(next)}
+        disabled={save.isPending}
+      />
+      {save.error && <Notice>{errorMessage(save.error, t)}</Notice>}
+    </Section>
+  );
+}
+
+/** The models that judge CLIs' commands at auto access in this person's projects that pick none; each change saves. */
+function ReviewModelSection({ value }: { value: ReviewModels }) {
+  const t = useT();
+  const queryClient = useQueryClient();
+  const { data: runners = [] } = useQuery(runnersQuery);
+  const save = useMutation({
+    mutationFn: (next: ReviewModels) => api.setReviewModels(next),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: meQuery.queryKey }),
+  });
+  const saved = save.isPending ? (save.variables ?? value) : value;
+  return REVIEW_CLIS.map((cli) => {
+    const models = modelsOf(cli, runners);
+    const picked = saved[cli];
+    if (models.length === 0 && !picked) return null;
+    const title = t("reviewModel.title", { cli: cliName(cli) });
+    return (
+      <Section key={cli} title={title} description={t("reviewModel.accountHint")}>
+        <div className="max-w-80">
+          <Select
+            aria-label={title}
+            value={picked ?? ""}
+            disabled={save.isPending}
+            onChange={(e) => {
+              const { [cli]: _, ...rest } = saved;
+              save.mutate(e.target.value ? { ...rest, [cli]: e.target.value } : rest);
+            }}
+          >
+            <option value="">{t("reviewModel.accountDefault")}</option>
+            {/* A pick no computer lists any more stays visible until it is changed. */}
+            {picked && !models.some((m) => m.id === picked) && <option value={picked}>{picked}</option>}
+            {models.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.name}
+              </option>
+            ))}
+          </Select>
+        </div>
+        {save.error && <Notice>{errorMessage(save.error, t)}</Notice>}
+      </Section>
+    );
+  });
 }
 
 const THEME_LABELS = { system: "settings.themeSystem", light: "settings.themeLight", dark: "settings.themeDark" } as const;
@@ -167,6 +245,10 @@ function DeleteAccount({ email }: { email: string }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [confirming, setConfirming] = useState(false);
+  // On a server that sells plans, someone paying on the web is told the plan ends with the account.
+  const { data: info } = useQuery(serverInfoQuery);
+  const { data: billing } = useQuery({ ...billingQuery, enabled: Boolean(info?.billing) });
+  const webPlan = billing?.source === "stripe" && billing.owner && (billing.plan === "pro" || billing.plan === "team") ? billing.plan : null;
   const remove = useMutation({
     mutationFn: async () => {
       await api.deleteAccount();
@@ -196,7 +278,17 @@ function DeleteAccount({ email }: { email: string }) {
       {confirming && (
         <ConfirmDialog
           title={t("deleteAccount.confirmTitle")}
-          body={t("deleteAccount.confirmBody", { email })}
+          body={
+            <>
+              <p>{t("deleteAccount.confirmBody", { email })}</p>
+              {webPlan && (
+                <p className="mt-2">
+                  {t("deleteAccount.confirmWebPlan", { plan: t(`billing.plan.${webPlan}`) })}
+                  {webPlan === "team" && ` ${t("deleteAccount.confirmWebTeam")}`}
+                </p>
+              )}
+            </>
+          }
           confirmLabel={t("deleteAccount.confirm")}
           busyLabel={t("deleteAccount.deleting")}
           typeToConfirm={email}

@@ -12,6 +12,8 @@ import {
   emptyProjectState,
   findMessage,
   foldPullRequests,
+  newestPullRequestsFirst,
+  patchPreview,
   freshSteps,
   parseChecklist,
   projectChat,
@@ -45,6 +47,7 @@ const thread = (rootMessageId: string, patch: Partial<Thread> = {}): Thread => (
   title: "T",
   status: "working",
   statusText: null,
+  needs: null,
   resolved: false,
   closeReason: null,
   duplicateOf: null,
@@ -52,6 +55,8 @@ const thread = (rootMessageId: string, patch: Partial<Thread> = {}): Thread => (
   runner: null,
   model: null,
   seenSeq: null,
+  parentId: null,
+  budget: null,
   summary: null,
   label: null,
   createdAt: now,
@@ -102,7 +107,7 @@ describe("project state", () => {
   });
 
   it("keeps the standing goal from events, and from a sync only when the server sends one", () => {
-    const goal = { text: "Keep going.", until: now, createdBy: "u1", createdAt: now, wakes: 0, threads: 1, idle: 0 };
+    const goal = { text: "Keep going.", until: now, createdBy: "u1", createdAt: now, wakes: 0, threads: 1, idle: 0, budget: null, spent: { tokens: 0, costMicros: 0 } };
     const sync = { type: "sync.result" as const, messages: [], hasMore: false, threads: [], reactions: [], artifacts: [], routines: [] };
     let s = applyEvent(emptyProjectState, { type: "goal.updated", goal });
     expect(s.goal).toEqual(goal);
@@ -218,7 +223,7 @@ describe("thread usage", () => {
 
   it("takes the server's summary over the messages it holds, which may be only the newest", () => {
     const root = msg(1);
-    const summary = { replies: 40, usage: { tokens: 9000, durationMs: 60_000, costMicros: 1200 }, planMessageId: null };
+    const summary = { replies: 40, usage: { tokens: 9000, durationMs: 60_000, costMicros: 1200 }, planMessageId: null, waiting: 0 };
     const th = thread(root.id, { summary });
     let s = applyEvent(emptyProjectState, { type: "thread.updated", thread: th });
     s = applyMessages(s, [root, msg(2, th.id)]);
@@ -296,7 +301,7 @@ describe("tasks", () => {
 });
 
 describe("pull request folding", () => {
-  const pr = (number: number, state: PullRequest["state"], updatedAt = now): PullRequest => ({
+  const pr = (number: number, state: PullRequest["state"], updatedAt = now, createdAt: string | null = null): PullRequest => ({
     repo: "a/b",
     number,
     url: `https://github.com/a/b/pull/${number}`,
@@ -311,6 +316,7 @@ describe("pull request folding", () => {
     additions: null,
     deletions: null,
     changedFiles: null,
+    createdAt,
     updatedAt,
   });
   const numbers = (prs: PullRequest[]) => prs.map((p) => p.number);
@@ -329,6 +335,20 @@ describe("pull request folding", () => {
     const prs = [pr(1, "merged", "2026-10-22T10:00:00Z"), pr(2, "merged", "2026-10-22T12:00:00Z"), pr(3, "merged", "2026-10-22T11:00:00Z")];
     const { shown, folded } = foldPullRequests(prs);
     expect([numbers(shown), numbers(folded)]).toEqual([[2], [1, 3]]);
+  });
+
+  it("lists the newest first in the PR tab, whatever order they arrived in", () => {
+    const at = (h: number) => `2026-11-15T${String(h).padStart(2, "0")}:00:00.000Z`;
+    const prs = [pr(3, "open", now, at(12)), pr(1, "merged", now, at(9)), pr(2, "closed", now, at(10))];
+    expect(numbers(newestPullRequestsFirst(prs))).toEqual([3, 2, 1]);
+    // Without start times (an older server) the arrival order is reversed.
+    expect(numbers(newestPullRequestsFirst([pr(1, "merged"), pr(2, "open")]))).toEqual([2, 1]);
+    expect(numbers(prs)).toEqual([3, 1, 2]);
+  });
+
+  it("shows the start of a long diff and counts its lines", () => {
+    expect(patchPreview("a\nb\nc", 2)).toEqual({ text: "a\nb", lines: 3 });
+    expect(patchPreview("a\nb", 2)).toEqual({ text: "a\nb", lines: 2 });
   });
 });
 

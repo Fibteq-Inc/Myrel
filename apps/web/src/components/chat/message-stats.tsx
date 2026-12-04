@@ -1,6 +1,6 @@
 import type { Locale } from "@myrel/i18n";
 import { useI18n, useT } from "@myrel/i18n/react";
-import { CLI_NAMES, type MessageStats, type Runtime } from "@myrel/protocol";
+import { CLI_NAMES, COORDINATOR_FALLBACK_REASONS, type CoordinatorFallback, type MessageStats, type Runtime } from "@myrel/protocol";
 import { Cloud, Laptop } from "lucide-react";
 import { useState } from "react";
 import { useFormat } from "../../lib/format";
@@ -41,6 +41,7 @@ export function MessageStatsLine({ stats }: { stats: MessageStats }) {
   const where = (r: Runtime) => t(r === "local" ? "stats.local" : "stats.cloud");
   const model = modelName(task?.model ?? stats.model);
   const harness = task?.harness ?? stats.harness;
+  const { fallback } = stats;
 
   return (
     <div className="text-xs text-subtle">
@@ -60,6 +61,14 @@ export function MessageStatsLine({ stats }: { stats: MessageStats }) {
           <RuntimeIcon size={12} aria-hidden="true" className="flex-none" />
           <span className="max-w-[18ch] truncate">{stats.computer ?? where(stats.runtime)}</span>
         </span>
+        {fallback && (
+          <>
+            <Dot />
+            <span className="text-warn" title={fallbackReason(fallback, t)}>
+              {t("stats.fallback", { cli: fallbackCli(fallback, t) })}
+            </span>
+          </>
+        )}
         {model && (
           <>
             <Dot />
@@ -109,6 +118,8 @@ export function MessageStatsLine({ stats }: { stats: MessageStats }) {
               <hr className="col-span-2 my-1 border-line" />
             </>
           )}
+          {fallback && <Row label={t("stats.fallbackWhy")} value={fallbackReason(fallback, t)} wrap />}
+          {fallback?.detail && <Row label={t("stats.fallbackDetail")} value={fallback.detail} mono wrap />}
           {stats.computer && <Row label={t("stats.computer")} value={stats.computer} />}
           {stats.harness && <Row label={t("stats.harness")} value={harnessName(stats.harness)} />}
           {stats.model && <Row label={t("stats.model")} value={modelName(stats.model)} mono />}
@@ -124,6 +135,18 @@ export function MessageStatsLine({ stats }: { stats: MessageStats }) {
       )}
     </div>
   );
+}
+
+/** The CLI a coordinator was set to run with, by name. */
+function fallbackCli(fallback: CoordinatorFallback, t: ReturnType<typeof useT>) {
+  return fallback.cli ? harnessName(fallback.cli) : t("stats.fallbackCli");
+}
+
+/** Why the server's model wrote a coordinator message instead of its CLI, in a sentence. */
+export function fallbackReason(fallback: CoordinatorFallback, t: ReturnType<typeof useT>) {
+  const known = (COORDINATOR_FALLBACK_REASONS as readonly string[]).includes(fallback.reason);
+  const reason = (known ? fallback.reason : "other") as (typeof COORDINATOR_FALLBACK_REASONS)[number] | "other";
+  return t(`stats.fallback.${reason}`, { cli: fallbackCli(fallback, t), computer: fallback.computer ?? t("stats.fallbackComputer") });
 }
 
 /** The reply's cost with its task's, or null when any part has no known price. */
@@ -145,11 +168,12 @@ export function duration(ms: number, t: ReturnType<typeof useT>, locale: Locale)
   return t("duration.hours", { hours: Math.floor(total / 3600), minutes: Math.floor((total % 3600) / 60) });
 }
 
-function Row({ label, value, mono = false }: { label: string; value: string; mono?: boolean }) {
+/** A figure and its label; `wrap` for a sentence, which would otherwise be cut at the box's edge. */
+function Row({ label, value, mono = false, wrap = false }: { label: string; value: string; mono?: boolean; wrap?: boolean }) {
   return (
     <>
       <dt className="text-subtle">{label}</dt>
-      <dd className={mono ? "truncate font-mono text-[11px] text-body" : "truncate text-body"}>{value}</dd>
+      <dd className={`${wrap ? "break-words" : "truncate"} text-body ${mono ? "font-mono text-[11px]" : ""}`}>{value}</dd>
     </>
   );
 }
@@ -169,7 +193,7 @@ export function ThreadUsageLabel({ usage }: { usage: { tokens: number; durationM
   const { locale } = useI18n();
   const tokens = fmt.tokens(usage.tokens);
   return (
-    <span className="flex-none tabular-nums text-subtle" title={t("stats.threadTotal", { tokens, time: duration(usage.durationMs, t, locale) })}>
+    <span className="min-w-0 shrink-[999] truncate tabular-nums text-subtle" title={t("stats.threadTotal", { tokens, time: duration(usage.durationMs, t, locale) })}>
       {t("stats.tokens", { tokens })}
       {usage.costMicros !== null && usage.costMicros > 0 && ` · ${fmt.cost(usage.costMicros)}`}
     </span>

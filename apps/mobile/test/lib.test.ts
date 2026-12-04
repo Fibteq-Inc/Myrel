@@ -1,8 +1,9 @@
 import type { Message } from "@myrel/protocol";
 import { describe, expect, it } from "vitest";
-import { chosenOption, decisionAnswers, parseDecision } from "../src/lib/decision";
+import { appPage } from "../src/lib/app-page";
+import { chosenOption, decisionState, parseDecision } from "../src/lib/decision";
 import { dataUrlBase64, displayName, fileKind } from "../src/lib/files";
-import { surelyLong } from "../src/lib/fold";
+import { foldedStart, surelyLong } from "../src/lib/fold";
 import { notificationNavigation, notificationPath } from "../src/lib/push-target";
 import { unwrapHref, wrapHref } from "../src/lib/raw-href";
 import { secureKey } from "../src/lib/secure-key";
@@ -53,9 +54,17 @@ describe("decisions", () => {
       seq,
       createdAt: new Date(seq * 1000).toISOString(),
     });
-    const answers = decisionAnswers([msg("a1", "agent", "q", 1), msg("u1", "user", "Redirect", 2), msg("a2", "agent", "q2", 3)]);
-    expect(answers.get("a1")).toBe("Redirect");
-    expect(answers.has("a2")).toBe(false);
+    const card = "```decision\n" + json + "\n```";
+    const { answers } = decisionState([
+      msg("a1", "agent", card, 1),
+      msg("a2", "agent", card, 2),
+      { ...msg("u1", "user", "Close", 3), pick: { messageId: "a2", card: 0 } },
+      msg("a3", "agent", "no card", 4),
+    ]);
+    // Only the card that was tapped is answered.
+    expect(answers.get("a1")).toEqual([undefined]);
+    expect(answers.get("a2")).toEqual(["Close"]);
+    expect(answers.has("a3")).toBe(false);
   });
 });
 
@@ -103,6 +112,16 @@ describe("surelyLong", () => {
     expect(surelyLong("line\n".repeat(25), 10)).toBe(true);
     expect(surelyLong("a".repeat(45 * 21), 10)).toBe(true);
   });
+
+  it("keeps a folded message's start, itself surely long, with an open code block closed", () => {
+    expect(foldedStart("short note", 10)).toBe("short note");
+    const lines = Array.from({ length: 100 }, (_, i) => `line ${i}`);
+    const start = foldedStart(lines.join("\n"), 10);
+    expect(start).toBe(lines.slice(0, 21).join("\n"));
+    expect(surelyLong(start, 10)).toBe(true);
+    const code = ["intro", "```ts", ...lines, "```", "after"].join("\n");
+    expect(foldedStart(code, 10)).toBe(["intro", "```ts", ...lines.slice(0, 19), "```"].join("\n"));
+  });
 });
 
 describe("files", () => {
@@ -129,5 +148,13 @@ describe("files", () => {
   it("takes the payload of a data URL", () => {
     expect(dataUrlBase64("data:image/png;base64,iVBORw0K")).toBe("iVBORw0K");
     expect(dataUrlBase64("nonsense")).toBe("");
+  });
+});
+
+describe("appPage", () => {
+  it("marks a server page ?app, keeping its own query and fragment", () => {
+    expect(appPage("https://myrel.test/devices")).toBe("https://myrel.test/devices?app");
+    expect(appPage("https://myrel.test/settings/projects/p1?tab=github")).toBe("https://myrel.test/settings/projects/p1?tab=github&app");
+    expect(appPage("https://myrel.test/privacy/#en")).toBe("https://myrel.test/privacy/?app#en");
   });
 });

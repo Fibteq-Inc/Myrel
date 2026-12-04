@@ -10,9 +10,9 @@ import {
   threadUsage,
 } from "@myrel/client";
 import { useT } from "@myrel/i18n/react";
-import { decisionPicks, lastPromptSize, parsePlanUpdate, planChecklist, waitsForAgent } from "@myrel/protocol";
+import { decisionState, lastPromptSize, parsePlanUpdate, planChecklist, waitingMessages, waitsForAgent } from "@myrel/protocol";
 import { useQuery } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { ChartColumn, CircleCheck, GitPullRequest, Maximize2, MessageSquareText, Minimize2, RotateCcw, X } from "lucide-react";
 import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useRef, useState } from "react";
 import { api, projectSettingsQuery } from "../../lib/api";
@@ -22,7 +22,6 @@ import { ArtifactCards, ThreadOutputs } from "../artifacts";
 import {
   ChatSkeleton,
   Composer,
-  decisionAnswers,
   EarlierMessages,
   mentionedPullRequests,
   MessageView,
@@ -35,7 +34,10 @@ import {
   useHistoryWindow,
 } from "../chat";
 import { ThreadCliNote, ThreadRunnerNote, ThreadSettingsPicker, useOwnWorkspaces, usePickableClis } from "../chat/cli-picker";
+import { ContextPicker } from "../chat/context-gauge";
 import { ThreadUsageLabel } from "../chat/message-stats";
+import { ThreadStatsPicker } from "../chat/thread-stats";
+import { waitingAnchor } from "../chat/waiting-cards";
 import { threadStatus, ThreadStatusIcon } from "../chat/thread-status";
 import { withTasks } from "../workspace/tasks";
 import { defaultWorkspaceTabs, EmptyTab, type WorkspaceTab } from "../workspace/workspace-panel";
@@ -232,7 +234,22 @@ export function ThreadPanel({
             <div className="ml-1.5 flex min-w-0 flex-1 flex-col leading-tight">
               <h2 className="truncate text-[14px] font-semibold">{thread.title}</h2>
               <span className="flex min-w-0 items-center gap-1.5 text-[11px]">
-                <span className={cn("truncate", threadStatus(thread, t).tone)}>{threadStatus(thread, t).label}</span>
+                {/* A visual check's evaluator says which thread's work it checks, and leads back to it. */}
+                {thread.parentId && state.threads[thread.parentId] && (
+                  <>
+                    <Link
+                      to="/projects/$projectId/threads/$threadId"
+                      params={{ projectId: project.id, threadId: thread.parentId }}
+                      className="truncate text-link hover:underline"
+                    >
+                      {t("visualCheck.checksThread", { title: state.threads[thread.parentId]!.title })}
+                    </Link>
+                    <span aria-hidden="true" className="text-edge-strong">
+                      ·
+                    </span>
+                  </>
+                )}
+                <span className={cn("min-w-0 truncate", threadStatus(thread, t).tone)}>{threadStatus(thread, t).label}</span>
                 {usage && usage.tokens > 0 && (
                   <>
                     <span aria-hidden="true" className="text-edge-strong">
@@ -336,6 +353,7 @@ export function ThreadPanel({
               me={me}
               wide={measured > 900}
               openArtifact={artifact}
+              onUsage={() => openTool("usage")}
               className={current ? "hidden" : "flex"}
             />
             {current && <div className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-sunken">{current.content}</div>}
@@ -351,12 +369,15 @@ function Conversation({
   me,
   wide,
   openArtifact,
+  onUsage,
   className = "",
 }: {
   threadId: string;
   me: string;
   wide: boolean;
   openArtifact?: string;
+  /** Opens the Usage tab. */
+  onUsage: () => void;
   className?: string;
 }) {
   const t = useT();
@@ -377,13 +398,19 @@ function Conversation({
     hasEarlier: held.hasEarlier,
     load: () => loadConversation(thread.id, messages[0]?.seq),
   });
-  const answers = decisionAnswers(messages);
-  // A tap on a card is shown on the card itself, not again as a bubble.
-  const picks = decisionPicks(messages);
-  const choose = useCallback((label: string) => send(label, threadId), [send, threadId]);
+  // Each card has its own answer; a tap on a card is shown on the card itself, not again as a bubble.
+  const { answers, picks } = decisionState(messages);
+  // Cards still waiting for people: a pill over the end of the conversation leads to them.
+  const waitingIds = waitingMessages(messages, answers);
+  const waitingCards = new Set(waitingIds);
+  const choose = useCallback(
+    (messageId: string, card: number, label: string) => send(label, threadId, [], [], { messageId, card }),
+    [send, threadId],
+  );
   // Each pull request shows under the message that links it; one no message linked yet shows at the end.
   const pullRequests = threadPullRequests(state, thread.id);
   const unmentioned = pullRequests.filter((pr) => !messages.some((m) => m.body.includes(pr.url)));
+  const prompt = lastPromptSize(messages);
   const active = !!state.active[thread.id];
   const last = messages.at(-1);
   const working = thread.status === "working" && !thread.resolved;
@@ -419,6 +446,7 @@ function Conversation({
         busy={active}
         mine={last?.authorKind === "user" && last.authorId === me}
         className="flex-1 overflow-y-auto"
+        waiting={held.loaded ? { ids: waitingIds, reveal: history.reveal } : undefined}
       >
         {!held.loaded ? (
           // The thread's shape while its newest messages load, at the bottom where they will be.
@@ -459,14 +487,14 @@ function Conversation({
                   <PlanUpdateNote key={m.id} update={update} onOpenPlan={thread.statusText ? () => setPlanOpen(true) : undefined} />
                 );
               }
-              return (
+              const view = (
                 <MessageView
                   key={m.id}
                   message={m}
                   me={me}
                   names={names}
                   reactions={state.reactions[m.id]}
-                  decision={{ answer: answers.get(m.id), onChoose: choose }}
+                  decision={{ answers: answers.get(m.id), onChoose: (label, card) => choose(m.id, card, label) }}
                   onEdit={(body) => emit({ type: "message.edit", messageId: m.id, body })}
                   onInterrupt={m.id === waiting?.id ? () => api.interruptThread(project.id, thread.id) : undefined}
                 >
@@ -481,6 +509,12 @@ function Conversation({
                   ) : null}
                   {m.authorKind === "agent" && <PullRequestCards pullRequests={mentionedPullRequests(m.body, pullRequests)} />}
                 </MessageView>
+              );
+              // The same element while it waits and after, so answering it does not redraw the message.
+              return (
+                <div key={m.id} id={waitingCards.has(m.id) ? waitingAnchor(m.id) : undefined} className="scroll-my-6 transition-shadow">
+                  {view}
+                </div>
               );
             })}
             <PullRequestCards pullRequests={unmentioned} />
@@ -502,17 +536,30 @@ function Conversation({
           onSend={(body, attachments) => send(body, thread.id, attachments)}
           onUpload={(file) => api.upload(project.id, file.name, file)}
           tools={
-            <ThreadSettingsPicker
-              project={project}
-              pickable={pickable}
-              workspaces={ownWorkspaces}
-              placeable={placeable}
-              thread={thread}
-              prompt={lastPromptSize(messages)}
-              onRunner={(runnerId) => emit({ type: "thread.runner", threadId: thread.id, runnerId })}
-              onCli={(cli) => emit({ type: "thread.cli", threadId: thread.id, cli })}
-              onModel={(pick) => emit({ type: "thread.model", threadId: thread.id, ...pick })}
-            />
+            <>
+              <ThreadSettingsPicker
+                project={project}
+                pickable={pickable}
+                workspaces={ownWorkspaces}
+                placeable={placeable}
+                thread={thread}
+                onRunner={(runnerId) => emit({ type: "thread.runner", threadId: thread.id, runnerId })}
+                onCli={(cli, account) => emit({ type: "thread.cli", threadId: thread.id, cli, ...(account && { account }) })}
+                onModel={(pick) => emit({ type: "thread.model", threadId: thread.id, ...pick })}
+              />
+              {prompt && <ContextPicker prompt={prompt} />}
+              <ThreadStatsPicker
+                projectId={project.id}
+                threadId={thread.id}
+                messages={messages}
+                complete={!held.hasEarlier}
+                version={JSON.stringify(thread.summary?.usage ?? null)}
+                thread={thread}
+                merged={pullRequests.filter((pr) => pr.state === "merged").length}
+                onBudget={(budget) => emit({ type: "thread.budget", threadId: thread.id, budget })}
+                onDetails={onUsage}
+              />
+            </>
           }
         />
       </div>

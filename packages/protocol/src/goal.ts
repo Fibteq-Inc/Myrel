@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { UsageBudget } from "./budget";
 
 /**
  * A standing goal: a person told the coordinator to keep going ("work through the night", "keep at
@@ -18,6 +19,10 @@ export const Goal = z.object({
   threads: z.number().int().nonnegative(),
   /** Wakes in a row that started no work. */
   idle: z.number().int().nonnegative(),
+  /** What it may use in all, the coordinator's turns and its threads' together; null: no limit. Older servers never send it. */
+  budget: UsageBudget.nullable().default(null),
+  /** What it used so far, counted the same way (cost: priced turns only). */
+  spent: z.object({ tokens: z.number().int().nonnegative(), costMicros: z.number().int().nonnegative() }).default({ tokens: 0, costMicros: 0 }),
 });
 export type Goal = z.infer<typeof Goal>;
 

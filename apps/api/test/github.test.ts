@@ -1,4 +1,4 @@
-import { type GithubRepo, type GithubStatus, type Project, type ProjectRepo, type PullFiles, type PullMergeState, type PullRequest, RUNNER_PROTOCOL_VERSION, type ServerEvent, ServerToRunner } from "@myrel/protocol";
+import { type GithubRepo, type GithubStatus, type Project, type ProjectRepo, type PullFile, type PullFiles, type PullMergeState, type PullRequest, RUNNER_PROTOCOL_VERSION, type ServerEvent, ServerToRunner } from "@myrel/protocol";
 import { getAgentByName } from "agents";
 import { runInDurableObject, env as testEnv } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
@@ -6,11 +6,12 @@ import { describe, expect, it } from "vitest";
 import { appJwt, pemToPkcs8 } from "../src/github/app";
 import type { ThreadAgent } from "../src/agents/thread-agent";
 import { listRepoFiles, readRepoFile } from "../src/github/files";
+import { projectGithubSecrets } from "../src/sandbox/backend";
 import { attributionBlock, withAttribution } from "../src/github/attribution";
-import { closePullRequest, deletePullBranch, listPullRequests, openPullRequest, trackPullRequest } from "../src/github/pulls";
+import { closePullRequest, deletePullBranch, listPullRequests, openPullRequest, PAGE_FILES, PAGE_PATCHES, pageOfFiles, trackPullRequest } from "../src/github/pulls";
 import { githubLogin, projectRepoToken } from "../src/github/store";
 import { safeReturnTo, signState, verifyState } from "../src/github/state";
-import { fakeGithub, INSTALLATION_TOKEN } from "./fake-github";
+import { fakeGithub, INSTALLATION_TOKEN, OTHER_INSTALLATION_TOKEN } from "./fake-github";
 
 const BASE = "http://myrel.test";
 // The GitHub settings are secrets (src/env.d.ts), which the generated test Env does not list.
@@ -78,6 +79,32 @@ describe("github helpers", () => {
     expect(payload.iss).toBe("1234");
     expect(env.GITHUB_APP_PRIVATE_KEY).toContain("BEGIN RSA PRIVATE KEY");
     expect(pemToPkcs8(env.GITHUB_APP_PRIVATE_KEY!).byteLength).toBeGreaterThan(1000);
+  });
+});
+
+describe("pull request file pages", () => {
+  const file = (path: string, patch: number | null): PullFile => ({
+    path,
+    previousPath: null,
+    status: "modified",
+    additions: 1,
+    deletions: 0,
+    patch: patch === null ? null : "+".repeat(patch),
+  });
+
+  it("cuts pages by file count and by diff size, the same way every time", () => {
+    const all: PullFiles = { files: Array.from({ length: PAGE_FILES + 5 }, (_, i) => file(`f${i}`, null)), truncated: true, nextPage: null };
+    expect(pageOfFiles(all, 1)).toMatchObject({ nextPage: 2, truncated: false });
+    expect(pageOfFiles(all, 1).files).toHaveLength(PAGE_FILES);
+    expect(pageOfFiles(all, 2)).toMatchObject({ nextPage: null, truncated: true });
+    expect(pageOfFiles(all, 2).files.map((f) => f.path)).toEqual(["f50", "f51", "f52", "f53", "f54"]);
+
+    // Big diffs end a page early, but a page always holds at least one file.
+    const heavy: PullFiles = { files: [file("a", PAGE_PATCHES - 10), file("b", 20), file("c", PAGE_PATCHES * 2)], truncated: false, nextPage: null };
+    expect(pageOfFiles(heavy, 1).files.map((f) => f.path)).toEqual(["a"]);
+    expect(pageOfFiles(heavy, 2).files.map((f) => f.path)).toEqual(["b"]);
+    expect(pageOfFiles(heavy, 3)).toEqual({ files: [heavy.files[2]], truncated: false, nextPage: null });
+    expect(pageOfFiles(heavy, 4).files).toEqual([]);
   });
 });
 
@@ -200,6 +227,39 @@ describe("project repositories", () => {
     expect((await api("/api/github/repos", { token })).status).toBe(409);
   });
 
+  it("reads an old GitHub sign-in again with its refresh token instead of asking", async () => {
+    fakeGithub.issueRefresh = true;
+    try {
+      const token = await signUp();
+      await connect(token);
+      const project = await createProject(token);
+      const me = ((await (await api("/api/auth/get-session", { token })).json()) as { user: { id: string } }).user.id;
+      // Only the sealed refresh token is kept, never a token in the clear.
+      const kept = await testEnv.DB.prepare("SELECT secret FROM github_user_tokens WHERE user_id = ?").bind(me).first<{ secret: string }>();
+      expect(kept?.secret).toMatch(/^v1:/);
+      expect(kept?.secret).not.toContain(fakeGithub.refreshToken!);
+      const age = () => testEnv.DB.prepare("UPDATE github_installation_users SET created_at = created_at - ? WHERE user_id = ?").bind(9 * 60 * 60 * 1000, me).run();
+      await age();
+      const before = fakeGithub.refreshToken;
+      const picker = await api("/api/github/repos", { token });
+      expect(picker.status).toBe(200);
+      expect(fakeGithub.refreshToken).not.toBe(before);
+      await age();
+      const add = await api(`/api/projects/${project.id}/repos`, { method: "POST", token, body: JSON.stringify({ installationId: 42, repoId: 7 }) });
+      expect(add.status).toBe(201);
+
+      // GitHub refusing the refresh token (revoked, say) ends it: the person signs in again.
+      fakeGithub.refreshToken = "revoked";
+      await age();
+      const stale = await api("/api/github/repos", { token });
+      expect(stale.status).toBe(409);
+      expect(await testEnv.DB.prepare("SELECT 1 FROM github_user_tokens WHERE user_id = ?").bind(me).first()).toBeNull();
+    } finally {
+      fakeGithub.issueRefresh = false;
+      fakeGithub.refreshToken = null;
+    }
+  });
+
   it("does not let users add repos from installations they cannot reach", async () => {
     const owner = await signUp();
     const project = await createProject(owner);
@@ -227,7 +287,10 @@ describe("project repositories", () => {
     await api(`/api/projects/${project.id}/repos`, { method: "POST", token, body: JSON.stringify({ installationId: 42, repoId: 7 }) });
 
     expect(await listRepoFiles(env, project.id, "acme/app", "")).toBe("src/\nREADME.md (11 bytes)");
-    expect(await readRepoFile(env, project.id, "ACME/app", "src/index.ts")).toBe("export const x = 1;\n");
+    // As data the agent works with, not instructions (agents/external.ts).
+    expect(await readRepoFile(env, project.id, "ACME/app", "src/index.ts")).toMatch(
+      /^<external source="github-repo-file" ref="acme\/app\/src\/index\.ts" trust="repository" id="(\w+)">\nexport const x = 1;\n\n<\/external id="\1">$/,
+    );
     await expect(readRepoFile(env, project.id, "acme/docs", "README.md")).rejects.toThrow(/not connected/);
 
     const tokenRequest = fakeGithub.requests.findLast((r) => r.url.endsWith("/access_tokens"));
@@ -326,6 +389,17 @@ describe("pull requests", () => {
     expect(res.status).toBe(200);
   }
 
+  /** A check run's completed event the way GitHub sends it, failed. */
+  const failedCheck = (id: number, sha: string, branch: string, name = "test") => ({
+    id,
+    name,
+    head_sha: sha,
+    conclusion: "failure",
+    html_url: `https://github.com/acme/app/actions/runs/9/job/${id}`,
+    check_suite: { head_branch: branch },
+    app: { slug: "github-actions" },
+  });
+
   async function githubEvents(threadId: string) {
     const stub = env.THREAD_AGENT.get(env.THREAD_AGENT.idFromName(threadId));
     return runInDurableObject(stub, (_: ThreadAgent, state) =>
@@ -347,10 +421,10 @@ describe("pull requests", () => {
 
     // CI fails: the card turns red and the thread's agent is woken with the failing check.
     fakeGithub.checks["sha-1"] = { check_runs: [{ name: "test", status: "completed", conclusion: "failure" }], statuses: [] };
-    await hook("check_run", { action: "completed", check_run: { head_sha: "sha-1" } });
+    await hook("check_run", { action: "completed", check_run: failedCheck(501, "sha-1", "myrel/fix-login") });
     expect((await listPullRequests(env.DB, project.id, thread.id))[0]?.checks).toBe("failure");
     expect(events.some((e) => e.type === "pr.updated" && e.pullRequest.checks === "failure")).toBe(true);
-    expect(await githubEvents(thread.id)).toEqual([expect.stringContaining("failing CI on its latest commit: test")]);
+    expect(await githubEvents(thread.id)).toEqual([expect.stringContaining('failing CI on its latest commit.\nCheck "test" ended with failure')]);
 
     // The fix is pushed: CI starts again, which wakes nobody.
     await hook("pull_request", { action: "synchronize", pull_request: pull({ head: { sha: "sha-2", ref: "myrel/fix-login" } }) });
@@ -406,8 +480,102 @@ describe("pull requests", () => {
 
     const woken = await githubEvents(thread.id);
     expect(woken).toHaveLength(3);
-    expect(woken[1]).toContain("mona asking for changes:\n> Please add a test.");
+    expect(woken[1]).toMatch(/mona asking for changes:\n<external source="github-pr-review" ref="acme\/app#\d+" author="mona" trust="member" id="\w+">\nPlease add a test\.\n<\/external/);
     expect(woken[2]).toContain("was merged.");
+  });
+
+  it("wakes the thread with what each failed check said", async () => {
+    const { project, thread } = await setup();
+    const sha = `sha-red-${number}`;
+    fakeGithub.pulls[`acme/app#${number}`] = pull({ head: { sha, ref: "myrel/fix-login" } });
+    fakeGithub.checks[sha] = { check_runs: [{ name: "test", status: "in_progress", conclusion: null }], statuses: [] };
+    await trackPullRequest(env, project.id, thread.id, url);
+
+    // The failing test and its assertion come as GitHub's error notes; the generic exit-code ones go last.
+    fakeGithub.checks[sha] = {
+      check_runs: [
+        { name: "test", status: "completed", conclusion: "failure" },
+        { name: "lint", status: "in_progress", conclusion: null },
+      ],
+      statuses: [],
+    };
+    fakeGithub.annotations[601] = [
+      { path: ".github", start_line: 2, annotation_level: "warning", title: "", message: "Node.js 20 is deprecated." },
+      { path: ".github", start_line: 1176, annotation_level: "failure", title: "", message: "command (ee/billing) pnpm run test exited (1)" },
+      {
+        path: "ee/billing/test/billing.test.ts",
+        start_line: 416,
+        annotation_level: "failure",
+        title: "test/billing.test.ts > hosted billing > cancels a web subscription at once when its account is deleted",
+        message: "AssertionError: expected [ …(2) ] to deeply equal [ …(2) ]\n- \"url\": \".../sub_late\"\n+ \"url\": \".../sub_f5Ze\"",
+      },
+    ];
+    fakeGithub.jobs[601] = { run_id: 9, steps: [{ name: "Run pnpm turbo run test $AFFECTED", conclusion: "failure" }] };
+    await hook("check_run", { action: "completed", check_run: failedCheck(601, sha, "myrel/fix-login") });
+    const [first] = await githubEvents(thread.id);
+    expect(first).toContain('Check "test" ended with failure: https://github.com/acme/app/actions/runs/9/job/601');
+    expect(first).toContain("Failed step: Run pnpm turbo run test $AFFECTED");
+    expect(first).toMatch(/<external source="github-ci" ref="acme\/app@sha-red" trust="repository" id="\w+">\nee\/billing\/test\/billing\.test\.ts:416 test\/billing/);
+    expect(first).toContain("cancels a web subscription at once when its account is deleted\nAssertionError");
+    expect(first!.indexOf("billing.test.ts:416")).toBeLessThan(first!.indexOf("pnpm run test exited (1)"));
+    expect(first).not.toContain("Node.js 20 is deprecated");
+
+    // A second check failing on the same commit wakes it again, though the card was red already.
+    // Without the Actions API (a private repository) the steps are left out; no notes, the link says where to look.
+    fakeGithub.checks[sha]!.check_runs[1] = { name: "lint", status: "completed", conclusion: "failure" };
+    await hook("check_run", { action: "completed", check_run: failedCheck(602, sha, "myrel/fix-login", "lint") });
+    const woken = await githubEvents(thread.id);
+    expect(woken).toHaveLength(2);
+    expect(woken[1]).toContain('Check "lint" ended with failure');
+    expect(woken[1]).not.toContain("Failed step");
+    expect(woken[1]).toContain("GitHub has no error notes for it");
+
+    // A run cancelled for newer commits on an already red pull request wakes nobody.
+    await hook("check_run", { action: "completed", check_run: { ...failedCheck(603, sha, "myrel/fix-login", "build"), conclusion: "cancelled" } });
+    expect(await githubEvents(thread.id)).toHaveLength(2);
+  });
+
+  it("tells the thread whose merge turned the default branch red, once", async () => {
+    const { project, thread } = await setup();
+    const head = `sha-head-${number}`;
+    const [before, merged, next] = ["a", "b", "c"].map((c) => `sha-main-${c}-${number}`);
+    fakeGithub.pulls[`acme/app#${number}`] = pull({ head: { sha: head, ref: "myrel/fix-login" } });
+    fakeGithub.checks[head] = { check_runs: [{ name: "test", status: "completed", conclusion: "success" }], statuses: [] };
+    await trackPullRequest(env, project.id, thread.id, url);
+    await hook("pull_request", { action: "closed", pull_request: pull({ state: "closed", merged: true, head: { sha: head, ref: "myrel/fix-login" } }) });
+    const settled = (await githubEvents(thread.id)).length;
+    const repository = { id: 7, full_name: "acme/app", default_branch: "main" };
+    const onMain = (id: number, sha: string, name = "test") => ({ action: "completed", repository, check_run: failedCheck(id, sha, "main", name) });
+
+    // The merge commit's CI fails where the commit before passed: the thread that merged it hears, and how to fix it.
+    fakeGithub.parents[merged!] = [before!];
+    fakeGithub.checks[before!] = { check_runs: [{ name: "test", status: "completed", conclusion: "success" }], statuses: [] };
+    fakeGithub.checks[merged!] = { check_runs: [{ name: "test", status: "completed", conclusion: "failure" }], statuses: [] };
+    fakeGithub.commitPulls[merged!] = [{ number, merged_at: "2026-11-09T14:26:26Z", base: { ref: "main" } }];
+    fakeGithub.jobs[701] = { run_id: 70, steps: [{ name: "Run pnpm turbo run test", conclusion: "failure" }] };
+    fakeGithub.workflowRuns[70] = { event: "push" };
+    fakeGithub.annotations[701] = [{ path: "src/a.test.ts", start_line: 3, annotation_level: "failure", title: "a > b", message: "AssertionError" }];
+    await hook("check_run", onMain(701, merged!));
+    let woken = await githubEvents(thread.id);
+    expect(woken).toHaveLength(settled + 1);
+    expect(woken.at(-1)).toContain(`was merged, and CI then failed on main at the commit the merge made (${merged!.slice(0, 7)})`);
+    expect(woken.at(-1)).toContain("src/a.test.ts:3 a > b\nAssertionError");
+    expect(woken.at(-1)).toContain("the fix goes in a new pull request from main");
+
+    // Another merge on the red branch: the check was failing already, so nobody is told again.
+    fakeGithub.parents[next!] = [merged!];
+    fakeGithub.commitPulls[next!] = [{ number, merged_at: "2026-11-09T15:07:03Z", base: { ref: "main" } }];
+    fakeGithub.jobs[702] = { run_id: 71, steps: [] };
+    fakeGithub.workflowRuns[71] = { event: "push" };
+    await hook("check_run", onMain(702, next!));
+    // Runs that only land on the branch's latest commit (another pull request's CLA check, Dependabot) are not the merge's.
+    fakeGithub.jobs[703] = { run_id: 72, steps: [] };
+    fakeGithub.workflowRuns[72] = { event: "dynamic" };
+    await hook("check_run", onMain(703, merged!, "Dependabot"));
+    // Nor is one GitHub will not say anything about (a private repository without actions: read).
+    await hook("check_run", onMain(704, merged!, "cla"));
+    woken = await githubEvents(thread.id);
+    expect(woken).toHaveLength(settled + 1);
   });
 
   it("settles a merge with nothing left to do without starting the agent", async () => {
@@ -622,6 +790,13 @@ describe("pull requests", () => {
     expect(((await (await api(path, { token })).json()) as PullFiles).files).toHaveLength(3);
     expect(asked()).toBe(before);
 
+    // Asked in pages, the same files come a page at a time; a page past the end is empty.
+    const first = (await (await api(`${path}&page=1`, { token })).json()) as PullFiles;
+    expect(first).toMatchObject({ nextPage: null, truncated: false });
+    expect(first.files).toHaveLength(3);
+    expect((await (await api(`${path}&page=2`, { token })).json()) as PullFiles).toEqual({ files: [], truncated: false, nextPage: null });
+    expect((await api(`${path}&page=0`, { token })).status).toBe(404);
+
     // Another thread's pull request, or one in another repository, is not found.
     expect((await api(path.replace("repo=acme/app", "repo=acme/docs"), { token })).status).toBe(404);
     expect((await api(`/api/projects/${project.id}/threads/${thread.id}/pull-requests/${n + 1}/files?repo=acme/app`, { token })).status).toBe(404);
@@ -679,11 +854,12 @@ describe("GitHub on the person's computer", () => {
   type Start = Extract<ServerToRunner, { type: "task.start" }>;
 
   /** A project with acme/app connected, worked on by `user`'s paired computer, whose runner announces `features`. */
-  async function localProject(features: string[]) {
+  async function localProject(features: string[], connectMore?: (user: string, projectId: string) => Promise<void>) {
     const user = await signUp();
     await connect(user);
     const project = await createProject(user);
     await api(`/api/projects/${project.id}/repos`, { method: "POST", token: user, body: JSON.stringify({ installationId: 42, repoId: 7 }) });
+    await connectMore?.(user, project.id);
     const { code } = (await (await api("/api/runners/pairing", { method: "POST", token: user })).json()) as { code: string };
     const paired = (await (await api("/api/runner/pair", { method: "POST", body: JSON.stringify({ code, name: "Laptop" }) })).json()) as {
       runner: { id: string };
@@ -724,6 +900,7 @@ describe("GitHub on the person's computer", () => {
     return { frames, send, ws, start, threadAgent, author };
   }
 
+  let restore = () => {};
   const revoked = () => fakeGithub.requests.filter((r) => r.method === "DELETE" && r.url.endsWith("/installation/token"));
 
   it("lends a local turn a token of its own for the project's repositories, renews it and revokes it when the turn ends", { timeout: 30_000 }, async () => {
@@ -748,6 +925,91 @@ describe("GitHub on the person's computer", () => {
     await until(() => revoked().length === before + 2, "tokens revoked at the end of the turn");
     expect(revoked().at(-1)?.auth).toBe(INSTALLATION_TOKEN);
     ws.close();
+  });
+
+  /** Connects acme/app first and then zeta/site, of another installation, whose name sorts after it. */
+  async function twoInstallations(run: (user: string, projectId: string) => Promise<void>) {
+    fakeGithub.installations.push(fakeGithub.otherInstallation);
+    try {
+      const user = await signUp();
+      await connect(user);
+      const project = await createProject(user);
+      for (const body of [
+        { installationId: 42, repoId: 7 },
+        { installationId: 43, repoId: 9 },
+      ]) {
+        expect((await api(`/api/projects/${project.id}/repos`, { method: "POST", token: user, body: JSON.stringify(body) })).status).toBe(201);
+      }
+      await run(user, project.id);
+    } finally {
+      fakeGithub.installations.pop();
+    }
+  }
+
+  it("keeps every repository reachable when a second one comes from another installation", { timeout: 30_000 }, async () => {
+    const before = revoked().length;
+    fakeGithub.installations.push(fakeGithub.otherInstallation);
+    try {
+      const { frames, send, ws, start, threadAgent, author } = await localProject(["cancel", "agent", "git-token", "git-tokens"], async (user, projectId) => {
+        await api(`/api/projects/${projectId}/repos`, { method: "POST", token: user, body: JSON.stringify({ installationId: 43, repoId: 9 }) });
+      });
+      expect(start.github).toMatchObject({ token: INSTALLATION_TOKEN, repos: ["acme/app"], more: [{ token: OTHER_INSTALLATION_TOKEN, repos: ["zeta/site"] }] });
+      expect(ServerToRunner.safeParse(start).success).toBe(true);
+
+      // A renewal keeps both, and the turn's end revokes all four.
+      await threadAgent.renewGithub({ taskId: start.taskId, requester: author });
+      const renewed = await until(() => frames.find((f) => f.type === "task.github"), "task.github");
+      expect(renewed).toMatchObject({ github: { repos: ["acme/app"], more: [{ repos: ["zeta/site"] }] } });
+      send({ type: "task.done", taskId: start.taskId, ok: true, result: "Done." });
+      await until(() => revoked().length === before + 4, "tokens revoked at the end of the turn");
+      ws.close();
+    } finally {
+      fakeGithub.installations.pop();
+    }
+  });
+
+  it("gives an older runner the token of the first connected repository, whichever name sorts first", { timeout: 30_000 }, async () => {
+    fakeGithub.installations.push(fakeGithub.otherInstallation);
+    const renamed = fakeGithub.otherRepos[0]!;
+    const name = renamed.full_name;
+    // The new repository sorts before the first one: it used to take the token from it.
+    renamed.full_name = "aaa/site";
+    try {
+      const { send, ws, start } = await localProject(["cancel", "agent", "git-token"], async (user, projectId) => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        await api(`/api/projects/${projectId}/repos`, { method: "POST", token: user, body: JSON.stringify({ installationId: 43, repoId: 9 }) });
+      });
+      expect(start.github).toMatchObject({ token: INSTALLATION_TOKEN, repos: ["acme/app"] });
+      expect(start.github!.more).toBeUndefined();
+      send({ type: "task.done", taskId: start.taskId, ok: true, result: "Done." });
+      ws.close();
+    } finally {
+      renamed.full_name = name;
+      fakeGithub.installations.pop();
+    }
+  });
+
+  it("does not lose the other repositories over one its installation no longer covers", { timeout: 30_000 }, async () => {
+    const { send, ws, start } = await localProject(["cancel", "agent", "git-token", "git-tokens"], async (user, projectId) => {
+      await api(`/api/projects/${projectId}/repos`, { method: "POST", token: user, body: JSON.stringify({ installationId: 42, repoId: 8 }) });
+      // GitHub's webhook about it never came.
+      const docs = fakeGithub.repos.splice(1, 1)[0]!;
+      restore = () => fakeGithub.repos.push(docs);
+    });
+    restore();
+    expect(start.github).toMatchObject({ token: INSTALLATION_TOKEN, repos: ["acme/app"] });
+    send({ type: "task.done", taskId: start.taskId, ok: true, result: "Done." });
+    ws.close();
+  });
+
+  it("gives a cloud turn a token per installation", { timeout: 30_000 }, async () => {
+    await twoInstallations(async (_user, projectId) => {
+      expect(await projectGithubSecrets(env, projectId, 600)).toEqual({
+        GITHUB_TOKEN: INSTALLATION_TOKEN,
+        GITHUB_TOKEN_1: OTHER_INSTALLATION_TOKEN,
+        GITHUB_REPOS_1: "zeta/site",
+      });
+    });
   });
 
   it("lends the token without workflows while the installation has not accepted that permission", { timeout: 30_000 }, async () => {

@@ -9,7 +9,7 @@ import {
   type ProjectState,
   type SocketStatus,
 } from "@myrel/client";
-import { type CliId, type ClientEventInput, CONVERSATION_PAGE_SIZE, type ConversationPage } from "@myrel/protocol";
+import { type CliId, type ClientEventInput, CONVERSATION_PAGE_SIZE, type ConversationPage, type DecisionPick } from "@myrel/protocol";
 import { createContext, type ReactNode, use, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { AppState } from "react-native";
@@ -41,9 +41,9 @@ type ProjectValue = {
   status: SocketStatus;
   /** The first sync has finished: the conversation is drawn whole, from its newest message. */
   ready: boolean;
-  send(body: string, threadId?: string | null, attachments?: string[], clis?: CliId[]): void;
+  send(body: string, threadId?: string | null, attachments?: string[], clis?: CliId[], pick?: DecisionPick): void;
   emit(event: ClientEventInput): void;
-  /** Loads a thread's tasks with their earlier terminal output, and the pull requests they opened. */
+  /** Loads a thread's tasks (the open ones with their terminal output) and the pull requests they opened. */
   loadTasks(threadId: string): Promise<void>;
   /** Fetches a conversation's newest page (null: the project chat), or the page before `beforeSeq`. */
   loadConversation(threadId: string | null, beforeSeq?: number): Promise<void>;
@@ -128,16 +128,18 @@ export function ProjectProvider({ projectId, children }: { projectId: string; ch
   }, [api, server, projectId, queryClient]);
 
   const send = useCallback(
-    (body: string, threadId: string | null = null, attachments?: string[], clis?: CliId[]) =>
-      socketRef.current?.sendMessage(body, { threadId, attachments, clis }),
+    (body: string, threadId: string | null = null, attachments?: string[], clis?: CliId[], pick?: DecisionPick) =>
+      socketRef.current?.sendMessage(body, { threadId, attachments, clis, pick }),
     [],
   );
   const emit = useCallback((event: ClientEventInput) => socketRef.current?.send(event), []);
   const loadTasks = useCallback(
     async (threadId: string) => {
-      const [tasks, pullRequests] = await Promise.all([api.listTasks(projectId, threadId), api.listPullRequests(projectId, threadId)]);
-      dispatch({ type: "tasks", tasks });
-      dispatch({ type: "pullRequests", pullRequests });
+      // Each lands on its own: a slow task list does not hold back the pull requests (and their count).
+      await Promise.all([
+        api.listTasks(projectId, threadId).then((tasks) => dispatch({ type: "tasks", tasks })),
+        api.listPullRequests(projectId, threadId).then((pullRequests) => dispatch({ type: "pullRequests", pullRequests })),
+      ]);
     },
     [api, projectId],
   );

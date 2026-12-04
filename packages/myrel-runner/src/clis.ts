@@ -3,14 +3,21 @@ import { mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { type CliId, type CliLimits, type CliModel, type LineAgent, type RunnerCli, type TaskModel, unwrapShell } from "@myrel/protocol";
-import type { AcpMcpServer, AcpTurn, AcpTurnOptions } from "./acp";
+import type { AcpMcpServer, AcpSubagent, AcpToolCall, AcpTurn, AcpTurnOptions } from "./acp";
 import type { AppServerTurn, AppServerTurnOptions } from "./app-server";
 import { BRIDGE_VAR, type BridgeRun, ensureBridge } from "./bridge";
 import type { ClaudeStreamTurn } from "./claude-stream";
 import { type Access, childEnv } from "./config";
 import { claudeLimits, readCodexLimits } from "./limits";
+import { reviewPlugin } from "./opencode-review";
 import { refreshPath } from "./path";
 import { type AgentNote, agentUsage, endAgent, type SubAgent, startAgent, step } from "./subagents";
+
+/** What a run used: cachedInputTokens and modelMs only where the CLI reports them. */
+export type RunUsage = { inputTokens: number; outputTokens: number; cachedInputTokens?: number; modelMs?: number };
+
+/** Claude Code's running totals for a session: time in model calls, and output tokens of every model. */
+export type ClaudeSessionTotals = { apiMs: number; output: number };
 
 /** What a CLI's output told us so far. */
 export type ParseState = {
@@ -28,25 +35,42 @@ export type ParseState = {
   result?: string;
   /** True when the CLI reported a failure in its own output. */
   failed?: boolean;
+  /** The CLI finished its work, so exit code 1 is not a failure (see OPENCODE_CANCELLED). */
+  completed?: boolean;
   /** The last error the CLI reported, which may have been one it recovered from. */
   error?: string;
   /** Tokens the CLI reported using so far, summed. */
-  usage?: { inputTokens: number; outputTokens: number };
+  usage?: RunUsage;
+  /** What Claude Code's running totals for the session were before this run (see claudeModelMs). */
+  claudeSession?: ClaudeSessionTotals & { fresh?: boolean };
+  /** The session's totals by the run's end, for the next run to start from. */
+  claudeTotals?: ClaudeSessionTotals;
+  /** The output tokens of the run's results so far. */
+  claudeOutput?: number;
   /** The model the CLI says it uses. */
   model?: string;
   /** Model calls already counted, for CLIs that repeat a call's usage on each of its parts. */
   counted?: Set<string>;
   /** The subscription limits the CLI reported in its output (Claude Code's rate_limit_event). */
   limits?: CliLimits;
+  /** Steps that ended, each a line of its own, sent before the latest step (an ACP agent's finished messages). */
+  lines?: string[];
   /** An answer still arriving in pieces, and the step it belongs to (Antigravity CLI, Muse Code). */
   draft?: string;
   draftStep?: unknown;
+  /** The last model call ended the turn rather than asking for a tool (OpenCode). */
+  draftDone?: boolean;
   /** The ACP conversation of this run, for CLIs that speak ACP (see CliAdapter.acp). */
   acp?: AcpTurn;
   /** The app server turn of this run, when Codex runs as `codex app-server` (see CliAdapter.appServer). */
   appServer?: AppServerTurn;
   /** Claude Code's streaming input of this run (see CliAdapter.streamInput). */
   claudeStream?: ClaudeStreamTurn;
+  /**
+   * How Claude Code found Myrel's MCP server when it started without it ("failed", "needs-auth"):
+   * without Myrel's tools its first step fails (approve_access not found), so the run is stopped.
+   */
+  mcpDown?: string;
 };
 
 /**
@@ -91,7 +115,7 @@ export type CliAdapter = {
    * installed version has one (see hasAppServer). `asks`: steps the sandbox does not allow can be put
    * to the person, so the app server may ask instead of failing them.
    */
-  appServer?(opts: { access: Access; dirs: string[]; asks: boolean }): Pick<AppServerTurnOptions, "sandbox" | "approvalPolicy" | "config">;
+  appServer?(opts: { access: Access; dirs: string[]; asks: boolean }): Pick<AppServerTurnOptions, "sandbox" | "approvalPolicy" | "approvalsReviewer" | "config">;
   /**
    * For Claude Code: the prompt goes in as streaming input on a stdin that stays open (see
    * claude-stream.ts), so new messages can go in mid-turn, when the installed version takes it
@@ -104,7 +128,18 @@ export type CliAdapter = {
   models?(): Promise<CliModel[] | undefined>;
   /** The flags that run this model and effort, both already checked with safeModelArg. */
   modelArgs?(model: TaskModel): string[];
+  /**
+   * For a CLI that can work as the project's coordinator (task.start's `coordinator`): its whole command
+   * line for one turn, before the model flags, with none of its built-in tools, only Myrel's
+   * coordinator server, `system` instead of its own system prompt and no session kept. `dir` is a
+   * private folder for config files, deleted after the run. Null when the installed version cannot run
+   * without its tools; a CLI without it never works as the coordinator.
+   */
+  coordinator?(opts: CoordinatorRun): Promise<{ args: string[]; env?: Record<string, string> } | null>;
 };
+
+/** What a coordinator turn's CLI connects to (see CliAdapter.coordinator). */
+export type CoordinatorRun = { url: string; token: string; dir: string; system: string };
 
 /**
  * Whether a model id or effort from the server may go on the command line. Windows runs the CLI
@@ -221,10 +256,14 @@ export type AgentMcp = {
   access?: Access;
   /** The project's other folders, for CLIs that take them in their config rather than as flags. */
   dirs?: string[];
+  /** The model that judges opencode 2's commands at auto access (see opencode-review.ts); absent: the run's own. */
+  reviewModel?: string;
 };
 
 /** Claude Code's permission prompt tool on Myrel's MCP server. */
 export const APPROVE_TOOL = "mcp__myrel__approve_access";
+/** An MCP server's statuses in Claude Code's init event that mean it started without that server ("pending" may still connect). */
+const MCP_DOWN = new Set(["failed", "needs-auth"]);
 
 /** How long Claude Code waits on one Myrel tool call: the person may take a few minutes to answer. */
 const ASK_TIMEOUT_MS = 15 * 60 * 1000;
@@ -252,6 +291,9 @@ async function privateFile(dir: string, name: string, content: unknown): Promise
 }
 
 /** Commands that open a connection to another computer over SSH. */
+/** gh commands that change an issue: Myrel's tools do that, with their card. Reading stays allowed. */
+const GH_ISSUE_WRITES = ["create", "comment", "edit", "close", "reopen", "delete"].map((c) => `Bash(gh issue ${c}:*)`);
+
 const SSH_COMMANDS = ["ssh", "scp", "sftp", "rsync"].map((c) => `Bash(${c}:*)`);
 /** The person's SSH keys and the ones Myrel keeps for its SSH servers. */
 const SSH_KEY_READS = ["~/.ssh/**", "~/.myrel-runner/ssh/**"].flatMap((p) => [`Read(${p})`, `Edit(${p})`]);
@@ -298,7 +340,7 @@ const claude: CliAdapter = {
     return {
       // Strict: only the servers above. With --mcp-config, `claude -p` waits for every MCP server the
       // person set up for themselves too before its first model call, up to 30s for one that hangs.
-      // Pull requests go through Myrel's open_pull_request tool (the GitHub App), never the person's gh.
+      // Pull requests and issues go through Myrel's tools (the GitHub App), never the person's gh.
       args: [
         "--mcp-config",
         config,
@@ -306,7 +348,7 @@ const claude: CliAdapter = {
         "--allowedTools",
         allowed.join(","),
         "--disallowedTools",
-        ["Bash(gh pr create:*)", ...(asks ? [] : SSH_COMMANDS)].join(","),
+        ["Bash(gh pr create:*)", ...GH_ISSUE_WRITES, ...(asks ? [] : SSH_COMMANDS)].join(","),
         "--settings",
         settings,
         ...skillArgs,
@@ -320,12 +362,54 @@ const claude: CliAdapter = {
     };
   },
   streamInput: true,
+  async coordinator({ url, token, dir, system }) {
+    if (!(await hasToolsSwitch("claude"))) return null;
+    const config = await privateFile(dir, "mcp.json", {
+      mcpServers: { [MYREL_MCP_SERVER]: { type: "http", url, headers: { Authorization: `Bearer ${token}` }, alwaysLoad: true } },
+    });
+    // A file, not the command line: Windows runs the CLI through a shell, whose command line is short.
+    const prompt = join(dir, "system.md");
+    await writeFile(prompt, system, { mode: 0o600 });
+    return {
+      args: [
+        "-p",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        // No built-in tool at all (no commands, files, web or subagents), whatever the computer's access level.
+        "--tools",
+        // Windows: through the shell, an empty argument needs its quotes or it is dropped.
+        process.platform === "win32" ? '""' : "",
+        // Anything not allowed below is refused, never asked about: nobody could answer.
+        "--permission-mode",
+        "dontAsk",
+        "--mcp-config",
+        config,
+        "--strict-mcp-config",
+        "--allowedTools",
+        `mcp__${MYREL_MCP_SERVER}`,
+        "--system-prompt-file",
+        quotePath(prompt),
+        "--disable-slash-commands",
+        "--no-session-persistence",
+      ],
+      env: {
+        ENABLE_CLAUDEAI_MCP_SERVERS: "false",
+        ...(!process.env.MCP_TIMEOUT && { MCP_TIMEOUT: String(MCP_START_TIMEOUT_MS) }),
+      },
+    };
+  },
   line(line, state) {
     const event = parseJson(line);
     if (!event) return;
     state.claudeStream?.receive(event);
     if (typeof event.session_id === "string") state.sessionId = event.session_id;
     if (event.type === "system" && typeof event.model === "string") state.model = event.model;
+    // Claude Code does not wait for a slow MCP server (5 s per request) and starts without it.
+    if (event.type === "system" && event.subtype === "init" && Array.isArray(event.mcp_servers)) {
+      const myrel = (event.mcp_servers as Array<{ name?: unknown; status?: unknown }>).find((s) => s?.name === MYREL_MCP_SERVER);
+      if (typeof myrel?.status === "string" && MCP_DOWN.has(myrel.status)) state.mcpDown = myrel.status;
+    }
     if (event.type === "rate_limit_event") state.limits = claudeLimits(event.rate_limit_info, state.limits);
     // A subagent's messages name the Agent tool use that started it.
     const parent = typeof event.parent_tool_use_id === "string" && event.parent_tool_use_id ? event.parent_tool_use_id : undefined;
@@ -371,8 +455,16 @@ const claude: CliAdapter = {
       // The run's own totals, when they say more than what was summed along the way.
       if (event.usage) {
         const total = claudeUsage(event.usage);
+        // A message put in mid-turn gets a result of its own, so the run's output is all of them.
+        state.claudeOutput = (state.claudeOutput ?? 0) + total.outputTokens;
         const sum = state.usage ?? { inputTokens: 0, outputTokens: 0 };
-        state.usage = { inputTokens: Math.max(sum.inputTokens, total.inputTokens), outputTokens: Math.max(sum.outputTokens, total.outputTokens) };
+        state.usage = {
+          ...sum,
+          inputTokens: Math.max(sum.inputTokens, total.inputTokens),
+          outputTokens: Math.max(sum.outputTokens, state.claudeOutput),
+          cachedInputTokens: Math.max(sum.cachedInputTokens ?? 0, total.cachedInputTokens ?? 0),
+        };
+        claudeModelMs(event, state);
       }
       state.result = typeof event.result === "string" ? event.result : "";
       state.failed = event.is_error === true || (typeof event.subtype === "string" && event.subtype !== "success");
@@ -382,7 +474,7 @@ const claude: CliAdapter = {
   modelArgs: ({ model, effort }) => [...(model ? ["--model", model] : []), ...(effort ? ["--effort", effort] : [])],
 };
 
-/** Codex's sandbox for each access level: auto stays in the workspace like edit, asking about the rest where it can. */
+/** Auto keeps edit's sandbox; its app server uses Codex's reviewer for boundary approvals. */
 const CODEX_SANDBOX = { read: "read-only", edit: "workspace-write", auto: "workspace-write", full: "danger-full-access" } as const;
 
 const codex: CliAdapter = {
@@ -431,13 +523,14 @@ const codex: CliAdapter = {
     if (access && access !== "read") args.push("-c", 'apps._default.default_tools_approval_mode="approve"');
     return { args, env: { [TOKEN_VAR]: token } };
   },
-  // The sandbox is as with exec; below full access, a step it does not allow is asked about in the
-  // thread instead of failing. Full access has no sandbox, so nothing to ask.
+  // Auto uses Approve for me inside edit's sandbox. Explicitly reset the reviewer for other levels,
+  // including resumed sessions, so switching back to edit restores the person's approval prompts.
   // The other folders go in the session's config, not on the command line, where a shell could split them.
   appServer: ({ access, dirs, asks }) => ({
     ...(dirs.length && { config: { "sandbox_workspace_write.writable_roots": dirs } }),
     sandbox: CODEX_SANDBOX[access],
-    approvalPolicy: asks && (access === "edit" || access === "auto") ? "on-request" : "never",
+    approvalPolicy: access === "auto" || (asks && access === "edit") ? "on-request" : "never",
+    approvalsReviewer: access === "auto" ? "auto_review" : "user",
   }),
   line(line, state) {
     if (state.appServer) return state.appServer.receive(line);
@@ -452,7 +545,7 @@ const codex: CliAdapter = {
     }
     if (event.type === "turn.completed" && event.usage) {
       const u = event.usage as Record<string, unknown>;
-      addUsage(state, { inputTokens: count(u.input_tokens), outputTokens: count(u.output_tokens) });
+      addUsage(state, { inputTokens: count(u.input_tokens), outputTokens: count(u.output_tokens), ...cached(u.cached_input_tokens) });
     }
     // Codex also reports errors it recovers from this way ("Reconnecting... 1/5"), so only a failed
     // turn (or its exit code) fails the run; a turn that completes after an error is fine.
@@ -555,7 +648,8 @@ const antigravity: CliAdapter = {
 
 /**
  * What opencode may do at each access level. They are its last permission rules, so they win over the
- * person's own for these tools. Commands are never sandboxed in opencode, so they need full access.
+ * person's own for these tools. Commands are never sandboxed in opencode, so they need full access; on
+ * opencode 2 at auto, the review plugin decides about each one instead (see opencode-review.ts).
  */
 const OPENCODE_ACCESS: Record<Access, Record<string, string>> = {
   read: { edit: "deny", bash: "deny" },
@@ -563,6 +657,13 @@ const OPENCODE_ACCESS: Record<Access, Record<string, string>> = {
   auto: { edit: "allow", bash: "deny" },
   full: { edit: "allow", bash: "allow" },
 };
+
+/**
+ * opencode 2 remembers a form it had to cancel (the web search consent it asks before the first search)
+ * and reports it once the run ended, exiting with 1, although the agent went on without it and answered.
+ * It hides a real failure the same way, so it is forgiven only after a model call that ended the turn.
+ */
+const OPENCODE_CANCELLED = "Cancelled a request for input this run cannot answer";
 
 const opencode: CliAdapter = {
   id: "opencode",
@@ -578,7 +679,8 @@ const opencode: CliAdapter = {
     ...extra,
   ],
   // Servers, permissions and skills for one run, in the environment: nothing goes into the person's config.
-  async agent({ url, token, connectors = [], skills, access = "edit", dirs = [] }) {
+  async agent({ url, token, dir, connectors = [], skills, access = "edit", dirs = [], reviewModel }) {
+    const version = await cliVersion("opencode");
     const auth = { Authorization: `Bearer {env:${TOKEN_VAR}}` };
     const servers: Record<string, unknown> = { [MYREL_MCP_SERVER]: { type: "remote", url, headers: auth, oauth: false } };
     for (const c of connectors) {
@@ -587,21 +689,31 @@ const opencode: CliAdapter = {
           ? { type: "remote", url: c.url, headers: auth, oauth: false }
           : { type: "local", command: [c.command, ...c.args], environment: c.env };
     }
-    // Its tools are <server>_<tool>. Without an allow rule, a tool the person's config asks about is declined.
-    const permission: Record<string, unknown> = { ...OPENCODE_ACCESS[access] };
-    for (const name of Object.keys(servers)) permission[`${name}_*`] = "allow";
     const folders = [...dirs, ...(skills ? [skills.dir] : [])];
-    if (folders.length) permission.external_directory = Object.fromEntries(folders.flatMap((d) => [[d, "allow"], [join(d, "*"), "allow"]]));
-    const config = {
-      mcp: servers,
-      permission,
-      ...(skills && { skills: { paths: [skills.dir] } }),
-      // Headless, a step that would ask is declined; by default that also ends the run with no answer.
-      experimental: { continue_loop_on_deny: true },
-    };
+    let config: Record<string, unknown>;
+    if (opencodeMajor(version) >= 2) {
+      config = opencodeV2Config(servers, access, folders, skills?.dir);
+      // Auto: each command is judged before it runs, and the person is asked about the rest. The last rule wins.
+      if (access === "auto") {
+        (config.permissions as unknown[]).push({ action: "shell", resource: "*", effect: "ask" });
+        config.plugins = [await reviewPlugin(dir, { url, folders, ...(safeModelArg(reviewModel) && { reviewModel }) })];
+      }
+    } else {
+      // Its tools are <server>_<tool>. Without an allow rule, a tool the person's config asks about is declined.
+      const permission: Record<string, unknown> = { ...OPENCODE_ACCESS[access] };
+      for (const name of Object.keys(servers)) permission[`${name}_*`] = "allow";
+      if (folders.length) permission.external_directory = Object.fromEntries(folders.flatMap((d) => [[d, "allow"], [join(d, "*"), "allow"]]));
+      config = {
+        mcp: servers,
+        permission,
+        ...(skills && { skills: { paths: [skills.dir] } }),
+        // Headless, a step that would ask is declined; by default that also ends the run with no answer.
+        experimental: { continue_loop_on_deny: true },
+      };
+    }
     return {
       // opencode 2 runs through its background service otherwise, which ignores the run's config.
-      args: opencodeServerArgs(await cliVersion("opencode")),
+      args: opencodeServerArgs(version),
       env: { OPENCODE_CONFIG_CONTENT: JSON.stringify(config), [TOKEN_VAR]: token },
     };
   },
@@ -620,16 +732,25 @@ const opencode: CliAdapter = {
       state.result = state.draft;
       state.progress = clip(part.text);
     }
+    if (event.type === "step_start" || event.type === "step_finish") state.draftDone = event.type === "step_finish" && part.reason === "stop";
     // Each model call's tokens; input leaves out cache reads and writes, which Myrel counts as input.
     if (event.type === "step_finish") {
       const t = (part.tokens ?? {}) as Record<string, unknown>;
       const cache = (t.cache ?? {}) as Record<string, unknown>;
-      addUsage(state, { inputTokens: count(t.input) + count(cache.read) + count(cache.write), outputTokens: count(t.output) + count(t.reasoning) });
+      addUsage(state, {
+        inputTokens: count(t.input) + count(cache.read) + count(cache.write),
+        outputTokens: count(t.output) + count(t.reasoning),
+        ...cached(cache.read),
+      });
     }
     // opencode 1 puts the message under data, opencode 2 on the error itself.
     if (event.type === "error") {
       const error = (event.error ?? {}) as { name?: unknown; message?: unknown; data?: { message?: unknown } };
       const message = [error.data?.message, error.message, error.name].find((m) => typeof m === "string" && m);
+      if (state.draftDone && typeof message === "string" && message.startsWith(OPENCODE_CANCELLED)) {
+        state.completed = true;
+        return;
+      }
       state.failed = true;
       state.result = typeof message === "string" ? message : "opencode reported an error.";
     }
@@ -639,9 +760,41 @@ const opencode: CliAdapter = {
 };
 
 /** `opencode --version` prints "1.19.4"; opencode 2 prints "opencode v2.0.28": the first number is the major. */
+export function opencodeMajor(version: string | null): number {
+  return Number(/\d+/.exec(version ?? "")?.[0] ?? 0);
+}
+
 export function opencodeServerArgs(version: string | null): string[] {
-  const major = Number(/\d+/.exec(version ?? "")?.[0] ?? 0);
-  return major >= 2 ? ["--standalone"] : [];
+  return opencodeMajor(version) >= 2 ? ["--standalone"] : [];
+}
+
+/**
+ * The same run in opencode 2's native config shape. Servers sit under `mcp.servers` with Code Mode
+ * off, so the run's tools stay tools of their own instead of calls inside one `execute` script, and
+ * skills are one array. Permissions are ordered rules where the last match wins; its `bash` action
+ * is `shell` there. opencode 2 ignores `continue_loop_on_deny` and allows folders outside the
+ * project by default, so below full access outside folders are denied first and the run's own
+ * folders allowed after; full access keeps --auto's reach, which never overrides a deny.
+ */
+function opencodeV2Config(servers: Record<string, unknown>, access: Access, folders: string[], skillsDir?: string): Record<string, unknown> {
+  const permissions: Array<{ action: string; resource: string; effect: string }> = [];
+  if (access !== "full") permissions.push({ action: "external_directory", resource: "*", effect: "deny" });
+  for (const dir of folders) {
+    permissions.push({ action: "external_directory", resource: dir, effect: "allow" });
+    permissions.push({ action: "external_directory", resource: join(dir, "*"), effect: "allow" });
+  }
+  const accessRules = OPENCODE_ACCESS[access];
+  permissions.push({ action: "edit", resource: "*", effect: accessRules.edit! });
+  permissions.push({ action: "shell", resource: "*", effect: accessRules.bash! });
+  // Its tools are <server>_<tool>. Without an allow rule, a tool the person's config asks about is declined.
+  for (const name of Object.keys(servers)) permissions.push({ action: `${name}_*`, resource: "*", effect: "allow" });
+  const native: Record<string, unknown> = {};
+  for (const [name, server] of Object.entries(servers)) native[name] = { ...(server as Record<string, unknown>), codemode: false };
+  return {
+    mcp: { servers: native },
+    permissions,
+    ...(skillsDir && { skills: [skillsDir] }),
+  };
 }
 
 /**
@@ -779,7 +932,8 @@ const cursor: CliAdapter = {
       // Its input tokens leave out cache reads and writes, which Myrel counts as input.
       const u = (event.usage ?? {}) as Record<string, unknown>;
       const input = count(u.inputTokens) + count(u.cacheReadTokens) + count(u.cacheWriteTokens);
-      if (input || count(u.outputTokens)) state.usage = { inputTokens: input, outputTokens: count(u.outputTokens) };
+      // Its duration_api_ms is the whole run, commands included, so it is no model time.
+      if (input || count(u.outputTokens)) state.usage = { inputTokens: input, outputTokens: count(u.outputTokens), ...cached(u.cacheReadTokens) };
     }
   },
   models: async () => parseModelLines((await output("cursor-agent", ["models"])) ?? ""),
@@ -821,6 +975,15 @@ const MUSE_ACCESS: Record<Access, string[]> = {
   full: ["--yolo"],
 };
 
+/**
+ * Muse Code puts a temp folder with a new random name into its instructions on every start, ahead of the
+ * conversation, so a resumed turn's first model call finds none of the session in the provider's prompt
+ * cache and reads all of it again: about 2.5 minutes at 350k tokens. Its own compaction waits until 75%
+ * of a 1M window; summarizing from 15% (about 150k tokens) keeps that first call under a minute. Soft
+ * compaction runs in the background during a turn and takes effect on the next one.
+ */
+const MUSE_COMPACTION = ["--context-compaction-soft-threshold", "0.15"];
+
 /** Env var that carries the Authorization header for Muse Code, which takes a secret only as a whole `${VAR}`. */
 const MUSE_AUTH_VAR = "MYREL_MCP_AUTH";
 
@@ -832,6 +995,7 @@ const muse: CliAdapter = {
   args: ({ access, resume, extra = [], promptFile }) => [
     "exec",
     "--json",
+    ...MUSE_COMPACTION,
     ...MUSE_ACCESS[access],
     ...(resume ? ["--session-id", resume] : []),
     ...extra,
@@ -898,7 +1062,8 @@ const muse: CliAdapter = {
         const models = Array.isArray(p.models) ? (p.models as Array<Record<string, unknown>>) : [];
         const input = models.reduce((n, m) => n + count(m.input_tokens), 0);
         const output = models.reduce((n, m) => n + count(m.output_tokens), 0);
-        if (input || output) state.usage = { inputTokens: input, outputTokens: output };
+        const read = models.some((m) => typeof m.cached_tokens === "number") ? models.reduce((n, m) => n + count(m.cached_tokens), 0) : undefined;
+        if (input || output) state.usage = { inputTokens: input, outputTokens: output, ...cached(read) };
         break;
       }
       default:
@@ -986,6 +1151,95 @@ const kimi: CliAdapter = {
 };
 
 /**
+ * What Qwen Code is told below full access. Nobody can answer its approval questions mid-run, so they
+ * are declined; 0.x then ends the whole turn, 1.x goes on without the step.
+ */
+const QWEN_LIMITED: Record<Access, string | null> = {
+  read: "(myrel-runner: this run may only read. Do not change files or run commands: steps that need approval are declined, and a declined step may end your run at once. Answer with Myrel's tools.)",
+  edit: "(myrel-runner: in this run shell commands, web pages and anything else that needs approval are declined, and a declined step may end your run at once. Read and edit the files here and use Myrel's tools. If a command is essential, say so in a reply: it needs full access on this computer, which the person sets in Myrel > Devices.)",
+  auto: "(myrel-runner: in this run a step Qwen Code's safety check does not let through is declined, and a declined step may end your run at once. Keep to this folder and Myrel's tools. If a blocked command is essential, say so in a reply: it needs full access on this computer, which the person sets in Myrel > Devices.)",
+  full: null,
+};
+
+/**
+ * The tools Qwen Code 0.x would ask about at each access. There a declined step ends the whole turn with
+ * no answer, so they are left out of the run instead. Its question tool is left out everywhere: people
+ * are asked through Myrel, and its questions would only be declined.
+ */
+const QWEN0_EXCLUDED: Record<Access, string[]> = {
+  read: ["run_shell_command", "monitor", "web_fetch", "write_file", "edit", "notebook_edit", "ask_user_question"],
+  edit: ["run_shell_command", "monitor", "web_fetch", "ask_user_question"],
+  auto: ["ask_user_question"],
+  full: ["ask_user_question"],
+};
+
+/**
+ * Flags that depend on the installed Qwen Code: `qwen --version` prints "0.27.4", or "1.0.0-preview.2"
+ * for the 1.x previews. 1.x has no --exclude-tools, and declining a step there does not end the turn.
+ */
+export function qwenVersionArgs(version: string | null, access: Access): string[] {
+  const major = Number(/^v?(\d+)\./.exec(version ?? "")?.[1] ?? 0);
+  return major >= 1 ? [] : QWEN0_EXCLUDED[access].flatMap((tool) => ["--exclude-tools", tool]);
+}
+
+/** The tool name Qwen Code gives a tool call: `_meta.qwen.toolName` in 1.x, `_meta.toolName` in 0.x. */
+function qwenTool(call: AcpToolCall): string | undefined {
+  const meta = (call._meta ?? {}) as { toolName?: unknown; qwen?: { toolName?: unknown } };
+  const name = meta.qwen?.toolName ?? meta.toolName;
+  return typeof name === "string" ? name : undefined;
+}
+
+/**
+ * The line for a Qwen Code step. Its CodeMode tool runs a script that calls other tools, and no step
+ * of the script is reported on its own: the line names the tools the script calls.
+ */
+export function qwenStep(call: AcpToolCall): string | undefined {
+  const code = call.rawInput?.code;
+  if (qwenTool(call) !== "CodeMode" || typeof code !== "string") return undefined;
+  const called = [...code.matchAll(/\btools(?:\.([A-Za-z_$][\w$]*)|\[\s*(["'`])([^"'`]+)\2\s*\])/g)].map((m) => m[1] ?? m[3]!);
+  const tools = [...new Set(called)];
+  const first = code.trim().split("\n")[0] ?? "";
+  return `CodeMode: ${tools.length ? tools.slice(0, 10).join(", ") : first}`;
+}
+
+/** Qwen Code's subagent tool (Agent in 1.x, agent in 0.x), which runs in the background when asked or in 0.x's ACP. */
+export function qwenSubagent(call: AcpToolCall): AcpSubagent | undefined {
+  const name = qwenTool(call) ?? call.title;
+  if (name !== "Agent" && name !== "agent") return undefined;
+  const input = call.rawInput ?? {};
+  const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+  return { label: text(input.subagent_type) || "Agent", purpose: text(input.description), background: input.run_in_background === true };
+}
+
+const qwen: CliAdapter = {
+  id: "qwen",
+  bin: "qwen",
+  // Its ACP server takes MCP servers per session and speaks the same in 0.x and 1.x, whose -p flags
+  // differ. The other folders go in as flags too, for 0.x, whose session takes none.
+  args: ({ extra = [], dirs = [] }) => ["--acp", ...dirs.flatMap((d) => ["--add-dir", quotePath(d)]), ...extra],
+  acp: (access) => ({
+    // default asks about edits and commands (declined here). Edits without asking: 1.x calls it
+    // acceptEdits, 0.x auto-edit. auto: its safety classifier decides; yolo: nothing asks.
+    mode: { read: "default", edit: ["acceptEdits", "auto-edit"], auto: "auto", full: "yolo" }[access],
+    allow: access === "full",
+    // It asks about every MCP tool, naming it mcp__<server>__<tool> in the request's _meta: the run's own are allowed.
+    serverTools: (server) => `mcp__${server}__`,
+    describe: qwenStep,
+    subagent: qwenSubagent,
+  }),
+  input: (prompt, access) => (QWEN_LIMITED[access] ? `${prompt}\n\n${QWEN_LIMITED[access]}` : prompt),
+  agent: async (mcp) => ({
+    // Its workspace takes in the skills' folder, so it may read them.
+    args: [...qwenVersionArgs(await cliVersion("qwen"), mcp.access ?? "edit"), ...(mcp.skills ? ["--add-dir", quotePath(mcp.skills.dir)] : [])],
+    mcpServers: acpServers(mcp),
+  }),
+  line: (line, state) => state.acp?.receive(line),
+  isMine: (version) => /^v?\d+\.\d+/.test(version),
+  // No models: 0.x cannot list them, and 1.x's ACP session offers only its current model (it takes
+  // neither another one nor -m), so a pick would be dropped. It runs on the model set in Qwen Code.
+};
+
+/**
  * `kimi provider list --json`: the model aliases the person set up or got with their login, with the
  * thinking levels each takes. The providers next to them (with their keys) are left alone.
  */
@@ -1008,7 +1262,7 @@ export function parseKimiModels(json: string): CliModel[] | undefined {
   }
 }
 
-export const ADAPTERS: Record<CliId, CliAdapter> = { claude, codex, antigravity, opencode, hermes, cursor, muse, kimi };
+export const ADAPTERS: Record<CliId, CliAdapter> = { claude, codex, antigravity, opencode, hermes, cursor, muse, kimi, qwen };
 
 /** How long `<bin> --version` may take: a first start on Windows, behind a virus scan, can be slow. */
 const VERSION_TIMEOUT = process.platform === "win32" ? 30_000 : 10_000;
@@ -1060,6 +1314,24 @@ export async function hasStreamInput(bin: string): Promise<boolean> {
   return known;
 }
 
+/** Whether each Claude Code version can run with none of its tools, by version. */
+const toolSwitches = new Map<string, Promise<boolean>>();
+
+/**
+ * Whether this computer's Claude Code can run with none of its built-in tools and refuse whatever
+ * was not allowed (`--tools ""`, permission mode dontAsk), asked once per version.
+ */
+export async function hasToolsSwitch(bin: string): Promise<boolean> {
+  const version = await cliVersion(bin);
+  if (!version) return false;
+  let known = toolSwitches.get(version);
+  if (!known) {
+    known = output(bin, ["--help"], 10_000).then((help) => !!help?.includes("--tools <") && help.includes("dontAsk"));
+    toolSwitches.set(version, known);
+  }
+  return known;
+}
+
 /** A CLI that was not found, and what running it said. */
 export type MissingCli = { id: CliId; reason: string };
 
@@ -1098,18 +1370,45 @@ function count(v: unknown): number {
 }
 
 /** Claude's input tokens leave out cache reads and writes; Myrel counts all of them as input. */
-function claudeUsage(usage: unknown): { inputTokens: number; outputTokens: number } {
+function claudeUsage(usage: unknown): RunUsage {
   const u = (usage ?? {}) as Record<string, unknown>;
   return {
     inputTokens: count(u.input_tokens) + count(u.cache_read_input_tokens) + count(u.cache_creation_input_tokens),
     outputTokens: count(u.output_tokens),
+    ...cached(u.cache_read_input_tokens),
   };
 }
 
-function addUsage(state: ParseState, add: { inputTokens: number; outputTokens: number }) {
+/**
+ * The run's time in model calls, from Claude Code's result. Its duration_api_ms is the session's running
+ * total, also across processes: a resumed session starts from what its earlier runs added up to. So the
+ * run's own time is what the total grew by. A session an older Claude Code resumes starts from zero
+ * instead, which its output token total tells. Nothing is said when the start is not known (the session
+ * last ran under an older runner, or a run was cut off before its result): a guess would mix turns.
+ */
+function claudeModelMs(event: Record<string, unknown>, state: ParseState) {
+  const ms = event.duration_api_ms;
+  if (typeof ms !== "number" || !(ms >= 0)) return;
+  const models = Object.values((event.modelUsage ?? {}) as Record<string, { outputTokens?: unknown }>);
+  const output = models.length ? models.reduce((n, m) => n + count(m?.outputTokens), 0) : undefined;
+  if (output !== undefined) state.claudeTotals = { apiMs: ms, output };
+  const before = state.claudeSession;
+  if (!before || !state.usage) return;
+  const carried = !before.fresh && output !== undefined && ms >= before.apiMs && output >= before.output + (state.claudeOutput ?? 0);
+  if (!before.fresh && output === undefined) return;
+  state.usage.modelMs = Math.round(carried ? ms - before.apiMs : ms);
+}
+
+/** The cached part of the input, when the CLI says what it was. */
+function cached(tokens: unknown): { cachedInputTokens?: number } {
+  return typeof tokens === "number" ? { cachedInputTokens: count(tokens) } : {};
+}
+
+function addUsage(state: ParseState, add: RunUsage) {
   const u = (state.usage ??= { inputTokens: 0, outputTokens: 0 });
   u.inputTokens += add.inputTokens;
   u.outputTokens += add.outputTokens;
+  if (add.cachedInputTokens !== undefined) u.cachedInputTokens = (u.cachedInputTokens ?? 0) + add.cachedInputTokens;
 }
 
 function parseJson(line: string): Record<string, unknown> | null {

@@ -29,6 +29,14 @@ export const user = sqliteTable("user", {
   onboardedAt: integer("onboarded_at", { mode: "timestamp_ms" }),
   /** The one-time tips (TipId in @myrel/protocol) the person has seen, as a JSON array; null: none yet. */
   tipsSeen: text("tips_seen", { mode: "json" }).$type<string[]>(),
+  /** The CLIs that may judge the visual checks of this person's projects that list none, JSON CheckModels in @myrel/protocol; null: none. */
+  checkModels: text("check_models"),
+  /** The models that judge CLIs' commands at auto access in this person's projects that pick none, JSON ReviewModels in @myrel/protocol; null: none. */
+  reviewModels: text("review_models"),
+  /** Which model the person's home coordinator works with, JSON in apps/api src/home/settings.ts; null: the server's model. */
+  homeAgent: text("home_agent"),
+  /** The home coordinator's morning summary, JSON HomeSummarySettings in @myrel/protocol; null: off. */
+  homeSummary: text("home_summary"),
   ...timestamps,
 });
 
@@ -122,10 +130,46 @@ export const projects = sqliteTable("projects", {
   taskTarget: text("task_target").notNull().default("auto"),
   /** The CLI cloud turns run with (CloudCli in @myrel/protocol); null = OpenCode. */
   cloudCli: text("cloud_cli"),
+  /** Interface work gets a visual check by a separate evaluator thread before its pull request (off by default). */
+  visualCheck: integer("visual_check", { mode: "boolean" }).notNull().default(false),
+  /** The CLIs that may judge its visual checks, JSON CheckModels in @myrel/protocol; null: the person's own list, else any other CLI. */
+  checkModels: text("check_models"),
+  /**
+   * Each new commit of a thread's pull request, once its CI is green, is read by a reviewer thread on
+   * another CLI, at most two rounds (off by default; see apps/api/src/checks/review.ts).
+   */
+  codeReview: integer("code_review", { mode: "boolean" }).notNull().default(false),
+  /**
+   * In a git repository, each thread works on the person's computer in its own worktree and branch (on by
+   * default). Off: threads work in the project's folder itself, one turn at a time per computer unless
+   * folderQueue is off.
+   */
+  worktrees: integer("worktrees", { mode: "boolean" }).notNull().default(true),
+  /**
+   * With worktrees off: one turn of the project at a time per computer, the others queued (on by default).
+   * Off: its threads' turns work in the folder side by side.
+   */
+  folderQueue: integer("folder_queue", { mode: "boolean" }).notNull().default(true),
+  /** The turns that ended before turn_stats existed have been copied into it (see projects/turn-history.ts). */
+  turnHistory: integer("turn_history", { mode: "boolean" }).notNull().default(false),
+  /**
+   * The coordinator works with a CLI on a member's computer: JSON { mode: "cli", runnerId, cli, model,
+   * effort, account, by } (CoordinatorSettings in @myrel/protocol, without the computer's name). null: with the
+   * server's model, as always.
+   */
+  coordinator: text("coordinator"),
+  /** What each thread may use before it stops and asks, JSON UsageBudget in @myrel/protocol; null = off (the default). */
+  threadBudget: text("thread_budget"),
+  /** What a standing goal may use in all unless its setter named another, JSON UsageBudget; null = off (the default). */
+  goalBudget: text("goal_budget"),
   /** Agents working right now (coordinator + threads), kept by ProjectAgent for the project list. */
   activeCount: integer("active_count").notNull().default(0),
   /** Open threads waiting on a person (a decision, approval or blocker), kept by ProjectAgent. */
   waitingCount: integer("waiting_count").notNull().default(0),
+  /** When an agent last started or stopped working here, kept by ProjectAgent; null = nothing since the project was made. */
+  lastActivityAt: integer("last_activity_at", { mode: "timestamp_ms" }),
+  /** Threads at work or waiting on a person, JSON LiveThread[] in @myrel/protocol, kept by ProjectAgent; null until it first syncs. */
+  liveThreads: text("live_threads"),
   ...timestamps,
 });
 
@@ -161,7 +205,7 @@ export const usageEvents = sqliteTable(
     threadId: text("thread_id"),
     /** The person whose message started the turn, when there was one. */
     userId: text("user_id"),
-    agent: text("agent", { enum: ["coordinator", "thread"] }).notNull(),
+    agent: text("agent", { enum: ["coordinator", "thread", "home"] }).notNull(),
     /** Groups the model calls of one agent turn. */
     turnId: text("turn_id").notNull(),
     provider: text("provider").notNull(),
@@ -211,6 +255,47 @@ export const sandboxRuns = sqliteTable(
     billedTo: text("billed_to"),
   },
   (t) => [index("sandbox_runs_project_ended_idx").on(t.projectId, t.endedAt), index("sandbox_runs_billed_ended_idx").on(t.billedTo, t.endedAt)],
+);
+
+/**
+ * One row per agent turn, for statistics: threads' turns on people's computers and in the cloud, and
+ * the coordinator's turns with a CLI. Apart from usage_events on purpose: that is the billing ledger,
+ * where a row without a price is charged a flat amount, and a person's own CLI costs the service
+ * nothing. Figures only, never contents. No foreign keys, like usage_events.
+ */
+export const turnStats = sqliteTable(
+  "turn_stats",
+  {
+    /** The task's id, which usage_events calls the turn's id. */
+    id: text("id").primaryKey(),
+    projectId: text("project_id").notNull(),
+    /** null = the coordinator's turn. */
+    threadId: text("thread_id"),
+    /** The person the turn worked for, when there was one. */
+    userId: text("user_id"),
+    runtime: text("runtime", { enum: ["local", "cloud"] }).notNull(),
+    /** The CLI that did the work (CliId, or a cloud harness). */
+    harness: text("harness").notNull(),
+    /** Cloud turns: the provider whose model ran. */
+    provider: text("provider"),
+    /** Empty when the CLI did not say. */
+    model: text("model").notNull(),
+    startedAt: integer("started_at", { mode: "timestamp_ms" }).notNull(),
+    endedAt: integer("ended_at", { mode: "timestamp_ms" }).notNull(),
+    outcome: text("outcome", { enum: ["done", "failed", "cancelled"] }).notNull(),
+    inputTokens: integer("input_tokens").notNull(),
+    /** null: the CLI does not say. */
+    cachedInputTokens: integer("cached_input_tokens"),
+    outputTokens: integer("output_tokens").notNull(),
+    /** Time in model calls; null when it was not measured. */
+    modelMs: integer("model_ms"),
+    /** Time waiting for a person to allow a step. */
+    waitMs: integer("wait_ms").notNull().default(0),
+    /** Cloud turns: what the model calls cost, as in usage_events; 0 for a person's own CLI. */
+    costMicros: integer("cost_micros").notNull().default(0),
+    unpricedCalls: integer("unpriced_calls").notNull().default(0),
+  },
+  (t) => [index("turn_stats_project_ended_idx").on(t.projectId, t.endedAt), index("turn_stats_user_idx").on(t.userId)],
 );
 
 /**
@@ -314,6 +399,23 @@ export const githubAccounts = sqliteTable("github_accounts", {
     .references(() => user.id, { onDelete: "cascade" }),
   githubId: integer("github_id").notNull(),
   login: text("login").notNull(),
+  updatedAt: timestamps.updatedAt,
+});
+
+/**
+ * The refresh token of a person's last GitHub sign-in, sealed (bound to the user), so Myrel can read
+ * their installations and repositories again without asking them to sign in (see github/grant.ts).
+ * Their access tokens are never kept.
+ */
+export const githubUserTokens = sqliteTable("github_user_tokens", {
+  userId: text("user_id")
+    .primaryKey()
+    .references(() => user.id, { onDelete: "cascade" }),
+  secret: text("secret").notNull(),
+  /** When GitHub said the refresh token stops working; null when it did not say. */
+  expiresAt: integer("expires_at", { mode: "timestamp_ms" }),
+  /** Until when one caller holds the renewal: GitHub honours a refresh token once. */
+  renewingUntil: integer("renewing_until", { mode: "timestamp_ms" }),
   updatedAt: timestamps.updatedAt,
 });
 
@@ -424,7 +526,7 @@ export const projectWorkspaces = sqliteTable(
     /** JSON array of other folders on the same runner the agent may work in too. */
     folders: text("folders").notNull().default("[]"),
     /** A CLI Myrel dropped since (e.g. "gemini") may still be stored; such a folder must pick a CLI again. */
-    cli: text("cli", { enum: ["claude", "codex", "antigravity", "opencode", "hermes", "cursor", "muse", "kimi"] }).notNull(),
+    cli: text("cli", { enum: ["claude", "codex", "antigravity", "opencode", "hermes", "cursor", "muse", "kimi", "qwen"] }).notNull(),
     createdBy: text("created_by")
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
@@ -666,6 +768,10 @@ export const connectors = sqliteTable(
     status: text("status", { enum: ["unknown", "ok", "error", "needs_auth"] }).notNull().default("unknown"),
     lastError: text("last_error"),
     tools: text("tools", { mode: "json" }).$type<{ name: string; description?: string }[]>().notNull().default([]),
+    /** An OAuth sign-in's access token expiry (copied out of `secret`), so the hourly cron finds the ones to renew. */
+    tokenExpiresAt: integer("token_expires_at", { mode: "timestamp_ms" }),
+    /** Until when one caller holds the OAuth renewal: refresh tokens are honoured once, so only one may renew at a time. */
+    renewingUntil: integer("renewing_until", { mode: "timestamp_ms" }),
     createdBy: text("created_by").references(() => user.id, { onDelete: "set null" }),
     ...timestamps,
   },
@@ -798,4 +904,59 @@ export const errorGroups = sqliteTable(
     lastSeenAt: integer("last_seen_at", { mode: "timestamp_ms" }).notNull(),
   },
   (t) => [index("error_groups_last_seen_idx").on(t.lastSeenAt)],
+);
+
+/**
+ * Content a person reported from the apps (a message or an artifact), for the server's admins to
+ * review; each report is also emailed to them. `excerpt` is a copy of what was reported, taken when
+ * it was reported, so a later edit or delete cannot hide it. No foreign keys on the project or the
+ * content: a report outlives them. One report per person and target.
+ */
+export const contentReports = sqliteTable(
+  "content_reports",
+  {
+    /** rep_… */
+    id: text("id").primaryKey(),
+    /** Who reported it; null once their account is gone. */
+    reporterId: text("reporter_id").references(() => user.id, { onDelete: "set null" }),
+    projectId: text("project_id").notNull(),
+    threadId: text("thread_id"),
+    kind: text("kind", { enum: ["message", "artifact"] }).notNull(),
+    /** The message or artifact id. */
+    targetId: text("target_id").notNull(),
+    /** Artifacts: the version reported. */
+    version: integer("version"),
+    /** Messages: "user" (a person, `authorId` their user id), "agent" or "system". Artifacts: "agent". */
+    authorKind: text("author_kind").notNull(),
+    authorId: text("author_id").notNull(),
+    /** ReportReason in @myrel/protocol. */
+    reason: text("reason").notNull(),
+    note: text("note"),
+    /** The reported text, or the artifact's title, cut to 4000 characters. */
+    excerpt: text("excerpt").notNull(),
+    createdAt: timestamps.createdAt,
+  },
+  (t) => [
+    index("content_reports_created_idx").on(t.createdAt),
+    uniqueIndex("content_reports_once_idx").on(t.reporterId, t.kind, t.targetId),
+  ],
+);
+
+/**
+ * People a person blocked. The apps hide a blocked person's messages from the one who blocked them,
+ * in every project they share; `projectId` is where it was done, whose owners were told.
+ */
+export const userBlocks = sqliteTable(
+  "user_blocks",
+  {
+    blockerId: text("blocker_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    blockedId: text("blocked_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    projectId: text("project_id"),
+    createdAt: timestamps.createdAt,
+  },
+  (t) => [primaryKey({ columns: [t.blockerId, t.blockedId] })],
 );

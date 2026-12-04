@@ -1,16 +1,31 @@
 import { reportError } from "../errors";
 import { createDb, schema } from "@myrel/db";
 import {
+  CLI_NAMES,
+  budgetOrNull,
+  messageUsage,
+  type UsageBudget,
+  type CliUsage,
+  MAX_TASK_TEXT,
   type Attachment,
   type Artifact,
   type ArtifactVersion,
   type AuthorKind,
   type CliId,
   CloudCli,
+  ResearchSummary,
   TaskTarget,
   ClientEvent,
+  type CoordinatorFallback,
+  type CoordinatorFallbackReason,
   type CreateRoutineInput,
   createId,
+  type DecisionPick,
+  decisionsIn,
+  decisionState,
+  openCards as openCardsOf,
+  withoutDecisions,
+  MAX_OWN_ANSWER,
   type MarkMemoryInput,
   MEMORY_INDEX,
   MemoryUpkeepMode,
@@ -22,10 +37,14 @@ import {
   nextCronRun,
   normalizeFilePath,
   isPlanMessage,
+  parseResearch,
+  parseVisualCheck,
+  VISUAL_CHECK_LANG,
   type NotificationKind,
   type PullRequest,
   type Reaction,
   type Routine,
+  ROUTINE_EVENTS_PER_HOUR,
   type RoutineSchedule,
   type RoutineTarget,
   type ServerEvent,
@@ -38,22 +57,31 @@ import {
   type ThreadRunner,
   type ThreadModel,
   type ThreadCloseReason,
+  checklistStep,
+  type LiveThread,
+  type HomeTrack,
+  type HomeTrackThread,
+  type ThreadNeeds,
+  threadWaitsOnPerson,
   type ThreadStatus,
   type ThreadSummary,
   summarizeThread,
   type UpdateRoutineInput,
 } from "@myrel/protocol";
 import { Agent, type Connection, type ConnectionContext, getAgentByName } from "agents";
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { canUseCoordinator } from "../extensions";
 import { projectProvider } from "../keys";
-import { runLoop } from "../llm";
+import { handleMcp, type ProviderResult, runLoop, type Tool } from "../llm";
 import { ArtifactError, ArtifactStore, type PublishInput } from "./artifact-store";
 import { listPullRequests } from "../github/pulls";
+import { ciOnBranch, matchRoutineEvent, onlyIfHolds, type RoutineGithubEvent, routineTrigger } from "../github/routine-events";
+import { listProjectRepos } from "../github/store";
 import { deliverNotification, excerpt } from "../notifications/deliver";
 import {
   type CoordinatorHost,
   coordinatorPrompt,
+  fitCoordinatorPrompt,
   coordinatorTools,
   offeredFor,
   COORDINATOR_SYSTEM,
@@ -61,9 +89,13 @@ import {
   type InboxItem,
   onlyObserving,
   type Relay,
+  type TurnNow,
 } from "./coordinator";
 import { type Author, type KnowledgeHost, type KnowledgeSnapshot, KnowledgeStore } from "./knowledge";
-import { meteredForTurn, TurnMeter } from "../usage";
+import { fillTurnHistory, markTurnHistory, TURN_HISTORY_BATCH } from "../projects/turn-history";
+import { meteredForTurn, recordTurn, TurnMeter, turnFigures, type TurnRow } from "../usage";
+import { CliMeter, type CoordinatorTarget, coordinatorTarget, withFallback } from "../coordinator-cli";
+import { hashAgentToken, newAgentToken, sameHash } from "./harness-agent";
 import {
   UPKEEP_KEYS,
   UPKEEP_THREADS,
@@ -73,11 +105,15 @@ import {
   upkeepDue,
   upkeepNotice,
 } from "./memory-upkeep";
-import { COORDINATOR_ID, MEMORY_UPKEEP_ID, ROUTINE_ID, SEEN_EMOJI, SYSTEM_ID, THREAD_AGENT_ID } from "./names";
+import { COORDINATOR_ID, MEMORY_UPKEEP_ID, ROUTINE_ID, SEEN_EMOJI, SYSTEM_ID, THREAD_AGENT_ID, VISUAL_CHECK_ID } from "./names";
+import type { VisualCheckRole } from "../checks/loop";
+import { CODE_REVIEW_ID, type CodeReviewRole } from "../checks/review";
 import { answerLine, relayLine } from "./relay-line";
 import { workspaceClis } from "../runners";
+import { clip, type HomeChatLine, type HomeProjectView, type HomeThreadLine, type HomeThreadView, type ProjectOpenCard } from "../home/view";
 import { type RoutineHost, routineTools } from "./routine-tools";
-import { GOAL_CHECK_SEC, GOAL_MAX_IDLE, GOAL_MAX_THREADS, GOAL_MAX_WAKES, type Goal, type GoalHost, goalTools } from "./goal";
+import { GOAL_CHECK_SEC, GOAL_MAX_IDLE, GOAL_MAX_THREADS, GOAL_MAX_WAKES, type Goal, goalBudgetOut, type GoalHost, goalSpendText, goalTools } from "./goal";
+import { projectBudgets } from "../projects/budgets";
 
 /** Header the API Worker sets after authenticating a WebSocket upgrade. */
 export const USER_ID_HEADER = "x-myrel-user-id";
@@ -102,6 +138,10 @@ type MessageRow = {
   relay: string | null;
   /** JSON array of CliId, or null. */
   clis: string | null;
+  /** JSON DecisionPick, or null. */
+  pick: string | null;
+  /** Message.via ("home"), or null. */
+  via: string | null;
   /** When its author last changed the text, or null. */
   edited_at: string | null;
   created_at: string;
@@ -114,6 +154,7 @@ type ThreadRow = {
   title: string;
   status: ThreadStatus;
   status_text: string | null;
+  needs: ThreadNeeds | null;
   resolved: number;
   close_reason: ThreadCloseReason | null;
   duplicate_of: string | null;
@@ -125,12 +166,32 @@ type ThreadRow = {
   /** JSON ThreadRunner, or null. */
   runner: string | null;
   seen_seq: number | null;
+  /** The thread it checks (Thread.parentId), or null. */
+  parent_id: string | null;
+  /** JSON UsageBudget (Thread.budget), or null. */
+  budget: string | null;
   created_at: string;
   updated_at: string;
 };
 
 type InboxRow = { id: number; kind: InboxItem["kind"]; payload: string };
-type GoalRow = { text: string; until_at: string; created_by: string; created_at: string; wakes: number; threads: number; idle: number };
+type GoalRow = {
+  text: string;
+  until_at: string;
+  created_by: string;
+  created_at: string;
+  wakes: number;
+  threads: number;
+  idle: number;
+  /** JSON UsageBudget, or null. */
+  budget: string | null;
+  spent_tokens: number;
+  spent_micros: number;
+  /** JSON string[]: the threads opened for it, whose usage counts toward its budget. */
+  thread_ids: string;
+  /** Its budget ran out and the coordinator was woken to end it. */
+  budget_out: number;
+};
 
 type RoutineRow = {
   id: string;
@@ -153,10 +214,12 @@ export type NewMessage = Pick<Message, "threadId" | "authorKind" | "authorId" | 
   stats?: MessageStats;
   relay?: MessageRelay;
   clis?: string[];
+  pick?: DecisionPick;
+  via?: Message["via"];
 };
 
 export type ThreadPatch = Partial<
-  Pick<Thread, "title" | "status" | "statusText" | "resolved" | "closeReason" | "duplicateOf" | "label" | "cli" | "runner" | "model" | "seenSeq">
+  Pick<Thread, "title" | "status" | "statusText" | "needs" | "resolved" | "closeReason" | "duplicateOf" | "label" | "cli" | "runner" | "model" | "seenSeq" | "budget">
 >;
 
 /** What a thread agent reads at the start of each turn. */
@@ -175,12 +238,53 @@ export type CoordinatorRequestKind = "permission" | "routing" | "handoff";
 
 /** The thread agents' choice cards one coordinator turn took, and which of them it answered or passed on. */
 type TurnQuestions = { open: Map<string, { threadId: string }>; settled: Set<string> };
+/** What counts a coordinator turn's usage for the messages it posts: the server model's calls, or its CLI's report. */
+type StatsMeter = { take(): MessageStats | null };
+/** How a coordinator CLI turn ended. */
+type CliCoordinatorEnd = { ok: boolean; result: string; timedOut?: boolean };
+/** A coordinator turn running on a member's CLI: its token's hash, its tools, its usage, and how to end the wait for it. */
+type CliTurn = { hash: string; tools: Tool[]; meter: CliMeter; finish: (end: CliCoordinatorEnd) => void };
 
 /**
  * How long the coordinator waits after a message inside a thread before looking at thread updates,
  * so a burst of replies costs one turn. A project-chat message runs it right away and takes them too.
  */
 const OBSERVE_DELAY_SEC = 60;
+/** How long after the observe look the idle look comes, so a note that look relays has woken its thread. */
+const IDLE_LAG_SEC = 15;
+/** Where the coordinator's wakes for idle threads without a goal are counted (see wakeForStall). */
+const STALL_KEY = "coordinator_stall";
+
+/** Messages sent from people's home pages whose first answer goes back to their home chat (answerHome). */
+const HOME_WAITS_KEY = "home_waits";
+/** messageId: the person's message here; missing from waits kept before it was recorded. */
+type HomeWait = { userId: string; threadId: string | null; afterSeq: number; at: string; messageId?: string };
+/** A message sent from home stops waiting for its answer after a day. */
+const HOME_WAIT_MS = 24 * 60 * 60 * 1000;
+const HOME_WAITS_MAX = 50;
+/**
+ * Threads the coordinator passed a message sent from home on to (messageThread in the turn that took it),
+ * for that message's status card (homeTracks). A thread it opened on the message is found by its root.
+ */
+const HOME_LINKS_KEY = "home_links";
+type HomeLink = { messageId: string; threadId: string; at: string };
+const HOME_LINKS_MAX = 200;
+/** At most this much of an answer goes to the home chat; the rest is a tap away in the project. */
+const MAX_HOME_RELAY = 4000;
+/** Wakes for idle threads without a goal until a person writes again. */
+const STALL_MAX_WAKES = 3;
+type StallState = { wakes: number; seen: string[] };
+/**
+ * How long a coordinator turn on a member's CLI may take before it is stopped (and, when it changed
+ * nothing yet, the server's model answers instead). The turn's callback waits this long at most,
+ * holding up the project's other scheduled work.
+ */
+const CLI_COORDINATOR_TURN_MS = 150_000;
+/** What the coordinator's system prompt adds for a CLI turn, whose tools have names of their own. */
+const CLI_COORDINATOR_NOTE =
+  "You run as a CLI on a project member's computer, with no tools of your own: no shell, files or web. Your only tools are Myrel's, on its MCP server: start_thread is mcp__myrel__start_thread, and so on. Act only through them; text you write outside a tool call reaches nobody.";
+/** Coordinator tools that only read: a CLI turn that called only these changed nothing yet. */
+const READ_ONLY_COORDINATOR_TOOLS = new Set(["memory_read", "list_files", "read_file", "list_routines", "file_upload_url"]);
 /** Relays the coordinator sees each turn, so it does not repeat one. */
 const RELAY_HISTORY = 20;
 /** Messages a client may catch up on after being away; past this it starts again from the newest ones. */
@@ -198,6 +302,25 @@ const DUPLICATE_WINDOW_MS = 15 * 60 * 1000;
 /** Most recent project-chat messages the coordinator sees each turn. */
 const COORDINATOR_HISTORY = 40;
 
+/** A plan step moving alone reaches the project list at most this often, the rate the list refreshes. */
+const LIVE_STEP_WRITE_MS = 15_000;
+/** Threads the project list carries per group (waiting on a person, at work), so a long backlog cannot crowd out the rest. */
+const MAX_LIVE_THREADS = 12;
+
+function toLiveThread(
+  row: Pick<ThreadRow, "id" | "title" | "needs" | "status_text" | "updated_at">,
+  state: LiveThread["state"],
+  cards = 0,
+): LiveThread {
+  const { step, progress } = state === "working" && row.status_text ? checklistStep(row.status_text) : { step: null, progress: null };
+  return { id: row.id, title: row.title.slice(0, 120), state, needs: row.needs ?? null, cards, step: step?.slice(0, 80) ?? null, progress, updatedAt: row.updated_at };
+}
+
+function capLiveThreads(live: LiveThread[]): LiveThread[] {
+  const waits = (t: LiveThread) => t.state === "waiting" || t.state === "failed";
+  return [...live.filter(waits).slice(0, MAX_LIVE_THREADS), ...live.filter((t) => !waits(t)).slice(0, MAX_LIVE_THREADS)];
+}
+
 /**
  * One instance per project (named by project id). Owns the project chat and
  * thread index: messages live in this DO's SQLite with a monotonically
@@ -214,6 +337,12 @@ export class ProjectAgent extends Agent<Env> {
 
   /** Activity counts last written to D1 for the project list, and the write in flight. */
   private syncedActivity: string | null = null;
+  /** The plan steps at that sync. A step moving alone writes at most once per LIVE_STEP_WRITE_MS. */
+  private syncedSteps: string | null = null;
+  private syncedAt = 0;
+  private stepTimer: ReturnType<typeof setTimeout> | null = null;
+  /** How many agents worked at the last sync; null until the first one after a start, which tells nothing about work. */
+  private syncedWorking: number | null = null;
   private activityWrite: Promise<void> = Promise.resolve();
 
   /**
@@ -221,6 +350,8 @@ export class ProjectAgent extends Agent<Env> {
    * with the object (a deploy, an eviction) leaves its rows for the queue's retry to take again.
    */
   private coordinatorTaken = 0;
+  /** The coordinator's CLI turns running now, by task id (see cliCoordinatorTurn). Memory only: they live as long as the turn's callback. */
+  private readonly cliTurns = new Map<string, CliTurn>();
   /** Threads the running coordinator turn started or sent work to, to tell an idle goal wake. In memory only. */
   private coordinatorWork = 0;
 
@@ -253,6 +384,10 @@ export class ProjectAgent extends Agent<Env> {
     if (!columns.some((c) => c.name === "clis")) this.sql`ALTER TABLE messages ADD COLUMN clis TEXT`;
     // Added with people editing their messages.
     if (!columns.some((c) => c.name === "edited_at")) this.sql`ALTER TABLE messages ADD COLUMN edited_at TEXT`;
+    // Added with picks that name the decision card they answer.
+    if (!columns.some((c) => c.name === "pick")) this.sql`ALTER TABLE messages ADD COLUMN pick TEXT`;
+    // Added with the home coordinator: a person's message sent from a forward card on the home page.
+    if (!columns.some((c) => c.name === "via")) this.sql`ALTER TABLE messages ADD COLUMN via TEXT`;
     // A thread's messages, for its summary and (later) for paging a thread from its newest message.
     this.sql`CREATE INDEX IF NOT EXISTS messages_thread ON messages (thread_id, seq)`;
     this.sql`CREATE TABLE IF NOT EXISTS threads (
@@ -282,6 +417,12 @@ export class ProjectAgent extends Agent<Env> {
     if (!threadColumns.some((c) => c.name === "seen_seq")) this.sql`ALTER TABLE threads ADD COLUMN seen_seq INTEGER`;
     // Added with projects on several computers.
     if (!threadColumns.some((c) => c.name === "runner")) this.sql`ALTER TABLE threads ADD COLUMN runner TEXT`;
+    // Added with telling threads waiting on a person from ones that only delivered something.
+    if (!threadColumns.some((c) => c.name === "needs")) this.sql`ALTER TABLE threads ADD COLUMN needs TEXT`;
+    // Added with visual checks: an evaluator thread shows under the thread it checks.
+    if (!threadColumns.some((c) => c.name === "parent_id")) this.sql`ALTER TABLE threads ADD COLUMN parent_id TEXT`;
+    // Added with thread budgets: the thread's own (Thread.budget).
+    if (!threadColumns.some((c) => c.name === "budget")) this.sql`ALTER TABLE threads ADD COLUMN budget TEXT`;
     this.sql`CREATE TABLE IF NOT EXISTS reactions (
       message_id TEXT NOT NULL,
       emoji TEXT NOT NULL,
@@ -305,6 +446,21 @@ export class ProjectAgent extends Agent<Env> {
       wakes INTEGER NOT NULL DEFAULT 0,
       threads INTEGER NOT NULL DEFAULT 0,
       idle INTEGER NOT NULL DEFAULT 0
+    )`;
+    // Added with goal budgets: what it may use (JSON UsageBudget), what it used, the threads it opened.
+    if (!this.sql<{ name: string }>`PRAGMA table_info(coordinator_goal)`.some((c) => c.name === "budget")) {
+      this.sql`ALTER TABLE coordinator_goal ADD COLUMN budget TEXT`;
+      this.sql`ALTER TABLE coordinator_goal ADD COLUMN spent_tokens INTEGER NOT NULL DEFAULT 0`;
+      this.sql`ALTER TABLE coordinator_goal ADD COLUMN spent_micros INTEGER NOT NULL DEFAULT 0`;
+      this.sql`ALTER TABLE coordinator_goal ADD COLUMN thread_ids TEXT NOT NULL DEFAULT '[]'`;
+      this.sql`ALTER TABLE coordinator_goal ADD COLUMN budget_out INTEGER NOT NULL DEFAULT 0`;
+    }
+    // Researches by Claude its threads ran (research/thread.ts): the project's research list.
+    this.sql`CREATE TABLE IF NOT EXISTS researches (
+      id TEXT PRIMARY KEY,
+      thread_id TEXT NOT NULL,
+      started_at TEXT NOT NULL,
+      data TEXT NOT NULL
     )`;
     // Notes the coordinator passed from one thread to another.
     this.sql`CREATE TABLE IF NOT EXISTS coordinator_relays (
@@ -335,6 +491,15 @@ export class ProjectAgent extends Agent<Env> {
       schedule_id TEXT,
       created_by TEXT NOT NULL,
       created_at TEXT NOT NULL
+    )`;
+    // GitHub events a routine looked at (one row per routine and event key, so a redelivery or a
+    // second failed check on a commit does not run it twice); fired rows count against the hourly cap.
+    this.sql`CREATE TABLE IF NOT EXISTS routine_events (
+      routine_id TEXT NOT NULL,
+      key TEXT NOT NULL,
+      at TEXT NOT NULL,
+      fired INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (routine_id, key)
     )`;
   }
 
@@ -391,6 +556,7 @@ export class ProjectAgent extends Agent<Env> {
         }
         // Only a new ask carries CLIs, and only ones installed on the sender's own computer.
         const clis = !event.threadId && event.clis?.length ? await this.offeredClis(userId, event.clis) : [];
+        const pick = event.pick ? (this.checkedPick(event.pick, event.threadId, event.body) ?? undefined) : undefined;
         const message = this.sendMessage({
           threadId: event.threadId,
           authorKind: "user",
@@ -398,6 +564,7 @@ export class ProjectAgent extends Agent<Env> {
           body: event.body,
           attachments,
           ...(clis.length && { clis }),
+          ...(pick && { pick }),
         });
         if (event.clientId) {
           send(connection, { type: "message.ack", clientId: event.clientId, messageId: message.id, seq: message.seq });
@@ -419,10 +586,12 @@ export class ProjectAgent extends Agent<Env> {
           await this.closeThread(event.threadId, { reason: event.reason, by: "person" });
           return;
         }
+        const resolving = event.resolved && !this.getThread(event.threadId)!.resolved;
         this.updateThread(event.threadId, {
           resolved: event.resolved,
           status: event.resolved ? "done" : "review_ready",
         });
+        if (resolving) await this.recordResolved(event.threadId);
         return;
       }
       case "thread.cli": {
@@ -440,7 +609,7 @@ export class ProjectAgent extends Agent<Env> {
             message: "This thread cannot run with that CLI: in the cloud it takes OpenCode, Claude Code or Codex; on the project's computer only its owner picks, among the CLIs installed there.",
           });
         }
-        this.updateThread(thread.id, { cli: { id: cli, options: [cli], by: "person", reason: null } });
+        this.updateThread(thread.id, { cli: { id: cli, options: [cli], by: "person", reason: null, ...(event.account && { account: event.account }) } });
         return;
       }
       case "thread.runner": {
@@ -484,6 +653,30 @@ export class ProjectAgent extends Agent<Env> {
           });
         }
         this.updateThread(thread.id, { model: { cli, model: event.model, effort: event.effort } });
+        return;
+      }
+      case "thread.budget": {
+        const thread = this.getThread(event.threadId);
+        if (!thread) return send(connection, { type: "error", code: "no_thread", message: "Thread not found" });
+        const refused = await (await getAgentByName(this.env.THREAD_AGENT, thread.id)).setOwnBudget(userId, budgetOrNull(event.budget));
+        if (refused) send(connection, { type: "error", code: "forbidden", message: refused });
+        return;
+      }
+      case "goal.budget": {
+        const goal = this.getGoal();
+        if (!goal) return;
+        if (goal.createdBy !== userId && !(await this.managesProject(userId))) {
+          return send(connection, { type: "error", code: "forbidden", message: "Only the person who set the goal, or a project owner or admin, can change its budget." });
+        }
+        const budget = budgetOrNull(event.budget);
+        // A raised budget opens the goal again for work; one still used up wakes the coordinator to end it.
+        this.sql`UPDATE coordinator_goal SET budget = ${budget ? JSON.stringify(budget) : null}, budget_out = 0 WHERE id = 1`;
+        const next = this.getGoal()!;
+        if (goalBudgetOut(next)) {
+          this.sql`UPDATE coordinator_goal SET budget_out = 1 WHERE id = 1`;
+          await this.notifyCoordinator({ kind: "goal", reason: "end" });
+        }
+        this.goalChanged();
         return;
       }
       case "goal.stop": {
@@ -553,10 +746,11 @@ export class ProjectAgent extends Agent<Env> {
     const stored = attachments.length ? JSON.stringify(attachments) : null;
     const artifacts = input.artifacts?.length ? input.artifacts : undefined;
     const [row] = this.sql<{ seq: number }>`
-      INSERT INTO messages (id, thread_id, author_kind, author_id, body, attachments, artifacts, stats, relay, clis, created_at)
+      INSERT INTO messages (id, thread_id, author_kind, author_id, body, attachments, artifacts, stats, relay, clis, pick, via, created_at)
       VALUES (${id}, ${input.threadId}, ${input.authorKind}, ${input.authorId}, ${input.body}, ${stored},
         ${artifacts ? JSON.stringify(artifacts) : null}, ${input.stats ? JSON.stringify(input.stats) : null},
-        ${input.relay ? JSON.stringify(input.relay) : null}, ${input.clis?.length ? JSON.stringify(input.clis) : null}, ${createdAt})
+        ${input.relay ? JSON.stringify(input.relay) : null}, ${input.clis?.length ? JSON.stringify(input.clis) : null},
+        ${input.pick ? JSON.stringify(input.pick) : null}, ${input.via ?? null}, ${createdAt})
       RETURNING seq`;
     const { artifacts: _, ...rest } = input;
     const message: Message = {
@@ -570,7 +764,11 @@ export class ProjectAgent extends Agent<Env> {
     };
     this.emit({ type: "message.created", message });
     if (message.threadId) this.threadMessageAdded(message);
+    if (input.stats) this.countForGoal(message.threadId, input.stats);
     if (this.observable(message)) this.ctx.waitUntil(this.observeThread(message));
+    // A person writing anywhere lets the coordinator look at idle threads again (see wakeForStall).
+    if (message.authorKind === "user") this.ctx.storage.kv.delete(STALL_KEY);
+    if (message.authorKind === "agent") this.answerHome(message);
     return message;
   }
 
@@ -586,12 +784,294 @@ export class ProjectAgent extends Agent<Env> {
     return message;
   }
 
+  // ---- Home coordinator ------------------------------------------------------
+  // The person's home coordinator reads the project through these; it writes only what the person
+  // themselves tapped on the home page (a forward card, a card's option). Callers check membership.
+
+  /** How the project is doing, for a member's home coordinator (get_project). Callable over RPC. */
+  async homeView(): Promise<HomeProjectView> {
+    const { names } = await this.directory();
+    const pulls = await listPullRequests(this.env.DB, this.name).catch(() => [] as PullRequest[]);
+    const threads: HomeThreadLine[] = [];
+    for (const t of this.listThreads()) {
+      if (t.resolved || t.parentId) continue;
+      const [last] = this.sql<Pick<MessageRow, "body">>`
+        SELECT body FROM messages WHERE thread_id = ${t.id} AND author_kind = 'agent' ORDER BY seq DESC LIMIT 1`;
+      const reply = last && !isPlanMessage(last.body) ? clip(withoutDecisions(last.body), 400) : null;
+      const plan = t.statusText ? checklistStep(t.statusText) : null;
+      threads.push({
+        id: t.id,
+        title: clip(t.title, 120),
+        status: t.status,
+        needs: t.needs,
+        cards: t.summary?.waiting ?? 0,
+        step: plan?.step ? clip([plan.progress, plan.step].filter(Boolean).join(" "), 120) : null,
+        lastReply: reply || null,
+        pullRequests: pulls
+          .filter((p) => p.threadId === t.id && p.state === "open")
+          .map(({ number, title, state, checks, url }) => ({ number, title: clip(title, 120), state, checks, url })),
+        updatedAt: t.updatedAt,
+      });
+    }
+    const weekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+    const finished = this.sql<Pick<ThreadRow, "id" | "title" | "updated_at">>`
+      SELECT id, title, updated_at FROM threads WHERE resolved = 1 AND parent_id IS NULL AND updated_at >= ${weekAgo}
+      ORDER BY updated_at DESC LIMIT 8`.map((r) => ({ id: r.id, title: clip(r.title, 120), updatedAt: r.updated_at }));
+    const chat = this.sql<MessageRow>`
+      SELECT * FROM (SELECT * FROM messages WHERE thread_id IS NULL ORDER BY seq DESC LIMIT 6) ORDER BY seq`.map((r) =>
+      this.homeLine(this.toMessage(r), names, 300),
+    );
+    const goal = this.getGoal();
+    return { goal: goal ? clip(goal.text, 300) : null, threads, finished, chat };
+  }
+
+  /** One thread in more detail, for a member's home coordinator (get_thread). Callable over RPC. */
+  async homeThread(threadId: string): Promise<HomeThreadView | null> {
+    const thread = this.getThread(threadId);
+    if (!thread) return null;
+    const { names } = await this.directory();
+    const all = this.sql<MessageRow>`SELECT * FROM messages WHERE thread_id = ${threadId} ORDER BY seq`.map((r) => this.toMessage(r));
+    const { answers } = decisionState(all);
+    const openCards = openCardsOf(answers).flatMap(({ messageId, card }) => {
+      const decision = decisionsIn(all.find((m) => m.id === messageId)?.body ?? "")[card];
+      return decision ? [{ question: decision.question, options: decision.options.map((o) => o.label) }] : [];
+    });
+    const messages = all
+      .filter((m) => !isPlanMessage(m.body))
+      .slice(-12)
+      .map((m) => this.homeLine(m, names, 1500));
+    return { title: thread.title, status: thread.status, needs: thread.needs, resolved: thread.resolved, messages, openCards };
+  }
+
+  /** Cards still waiting for people in open threads and the project chat, oldest first. Callable over RPC. */
+  homeCards(): ProjectOpenCard[] {
+    const found: ProjectOpenCard[] = [];
+    const scan = (threadId: string | null, threadTitle: string | null) => {
+      const all = (
+        threadId === null
+          ? this.sql<MessageRow>`SELECT * FROM messages WHERE thread_id IS NULL ORDER BY seq`
+          : this.sql<MessageRow>`SELECT * FROM messages WHERE thread_id = ${threadId} ORDER BY seq`
+      ).map((r) => this.toMessage(r));
+      for (const { messageId, card } of openCardsOf(decisionState(all).answers)) {
+        const message = all.find((m) => m.id === messageId);
+        const decision = message && decisionsIn(message.body)[card];
+        if (decision) found.push({ threadId, threadTitle, messageId, card, decision, createdAt: message.createdAt });
+      }
+    };
+    scan(null, null);
+    for (const t of this.listThreads()) {
+      if (!t.resolved && (t.summary?.waiting ?? 0) > 0) scan(t.id, t.title);
+    }
+    return found;
+  }
+
+  /**
+   * A member tapped one of a card's options on the home page: their pick, as if tapped in the project.
+   * Only an option's label, never their own words (those are written in the thread). Callable over RPC.
+   */
+  async pickFromHome(userId: string, input: { messageId: string; card: number; label: string }): Promise<{ ok: true } | { ok: false; error: string }> {
+    const target = this.getMessage(input.messageId);
+    if (!target || target.authorKind !== "agent") return { ok: false, error: "That card is gone." };
+    if (target.threadId && !this.getThread(target.threadId)) return { ok: false, error: "That card is gone." };
+    const decision = decisionsIn(target.body)[input.card];
+    const option = decision?.options.find((o) => o.label.trim().toLocaleLowerCase() === input.label.trim().toLocaleLowerCase());
+    if (!decision || !option) return { ok: false, error: "That is not one of the card's options." };
+    const after = this.sql<MessageRow>`SELECT * FROM messages WHERE thread_id IS ${target.threadId} AND seq > ${target.seq} ORDER BY seq`.map((r) =>
+      this.toMessage(r),
+    );
+    // A card Myrel acts on itself cannot be answered twice; an agent's own question can change its answer.
+    const answered = decisionState([target, ...after]).answers.get(target.id)?.[input.card] !== undefined;
+    if (answered && !decision.fromAgent) return { ok: false, error: "That card was answered already." };
+    const pick = this.checkedPick({ messageId: target.id, card: input.card }, target.threadId, option.label);
+    if (!pick) return { ok: false, error: "That card cannot be answered from here." };
+    const message = this.sendMessage({ threadId: target.threadId, authorKind: "user", authorId: userId, body: option.label, pick });
+    if (message.threadId) await this.threadMessageArrived(message, userId);
+    else await this.notifyCoordinator({ kind: "message", messageId: message.id });
+    return { ok: true };
+  }
+
+  /**
+   * A member sent their home coordinator's forward card to this project: their own message in the
+   * project chat, marked as sent from home, which the coordinator takes like any other. Callable over RPC.
+   */
+  async forwardFromHome(userId: string, body: string): Promise<Message> {
+    const sent = await this.postFromHome(userId, body, null);
+    return sent!.message;
+  }
+
+  /**
+   * A member's message from their home page, tagged with this project (threadId null: the project chat)
+   * or one of its threads: theirs, marked as sent from home, taken like any other there. A finished
+   * thread picks up again. The first answer to it goes back to their home chat (answerHome). Null when
+   * the thread is gone. Callable over RPC.
+   */
+  async postFromHome(userId: string, body: string, threadId: string | null): Promise<{ message: Message; threadTitle: string | null } | null> {
+    const thread = threadId ? this.getThread(threadId) : null;
+    if (threadId && !thread) return null;
+    const message = this.sendMessage({ threadId, authorKind: "user", authorId: userId, body, via: "home" });
+    // Kept before the agent wakes, so its answer cannot come first.
+    const waits = this.homeWaits().filter((w) => !(w.userId === userId && w.threadId === threadId));
+    waits.push({ userId, threadId, afterSeq: message.seq, at: message.createdAt, messageId: message.id });
+    this.ctx.storage.kv.put(HOME_WAITS_KEY, waits.slice(-HOME_WAITS_MAX));
+    if (threadId) await this.threadMessageArrived(message, userId);
+    else await this.notifyCoordinator({ kind: "message", messageId: message.id });
+    return { message, threadTitle: thread?.title ?? null };
+  }
+
+  /** The messages in a coordinator turn's inbox that people sent from their home pages. */
+  private homeAsks(inbox: InboxItem[]): string[] {
+    return inbox.flatMap((i) => (i.kind === "message" && this.getMessage(i.messageId)?.via === "home" ? [i.messageId] : []));
+  }
+
+  private homeLinks(): HomeLink[] {
+    const cutoff = Date.now() - HOME_WAIT_MS;
+    return (this.ctx.storage.kv.get<HomeLink[]>(HOME_LINKS_KEY) ?? []).filter((l) => Date.parse(l.at) > cutoff);
+  }
+
+  private linkHomeAsks(messageIds: string[], threadId: string) {
+    if (messageIds.length === 0) return;
+    const at = new Date().toISOString();
+    const links = this.homeLinks().filter((l) => !(l.threadId === threadId && messageIds.includes(l.messageId)));
+    links.push(...messageIds.map((messageId) => ({ messageId, threadId, at })));
+    this.ctx.storage.kv.put(HOME_LINKS_KEY, links.slice(-HOME_LINKS_MAX));
+  }
+
+  /**
+   * Where messages a person sent from home are here, for their status cards: whether the coordinator
+   * has taken one yet, and the threads it led to (the one they tagged, one the coordinator opened on it,
+   * ones it passed it on to) with how each is doing. Only that person's own messages. Callable over RPC.
+   */
+  async homeTracks(userId: string, messageIds: string[]): Promise<Record<string, HomeTrack>> {
+    const out: Record<string, HomeTrack> = {};
+    const links = this.homeLinks();
+    const waits = this.homeWaits();
+    const found: { messageId: string; message: Message; threads: { thread: Thread; how: HomeTrackThread["how"] }[] }[] = [];
+    for (const messageId of messageIds.slice(0, 50)) {
+      const message = this.getMessage(messageId);
+      if (!message || message.authorKind !== "user" || message.authorId !== userId) continue;
+      const threads: { thread: Thread; how: HomeTrackThread["how"] }[] = [];
+      const add = (thread: Thread | null, how: HomeTrackThread["how"]) => {
+        if (thread && !threads.some((t) => t.thread.id === thread.id)) threads.push({ thread, how });
+      };
+      if (message.threadId) add(this.getThread(message.threadId), "tagged");
+      else {
+        for (const t of this.listThreads()) if (t.rootMessageId === messageId) add(t, "started");
+        for (const l of links) if (l.messageId === messageId) add(this.getThread(l.threadId), "forwarded");
+      }
+      found.push({ messageId, message, threads });
+    }
+    const threadIds = [...new Set(found.flatMap((f) => f.threads.map((t) => t.thread.id)))];
+    const prs = new Map<string, number>();
+    if (threadIds.length > 0) {
+      const rows = await createDb(this.env.DB)
+        .select({ threadId: schema.pullRequests.threadId, number: schema.pullRequests.number })
+        .from(schema.pullRequests)
+        .where(and(eq(schema.pullRequests.projectId, this.name), inArray(schema.pullRequests.threadId, threadIds)))
+        .orderBy(desc(schema.pullRequests.number));
+      for (const r of rows) if (!prs.has(r.threadId)) prs.set(r.threadId, r.number);
+    }
+    const now = Date.now();
+    for (const { messageId, message, threads } of found) {
+      const coordinator = message.threadId ? "done" : this.inboxState(messageId);
+      const tracked = threads.map(({ thread, how }) => this.trackThread(thread, how, prs.get(thread.id) ?? null));
+      // Answered: its wait for an answer is gone (answerHome took it), or never was (an older message).
+      const answered = !waits.some((w) => w.userId === userId && w.afterSeq === message.seq);
+      const settled = coordinator === "done" && (tracked.length > 0 ? tracked.every((t) => t.state === "done") : answered);
+      out[messageId] = { coordinator, threads: tracked, final: settled || now - Date.parse(message.createdAt) > HOME_WAIT_MS };
+    }
+    return out;
+  }
+
+  /** Whether the coordinator is still to take a project-chat message, is at it, or is done with it. */
+  private inboxState(messageId: string): HomeTrack["coordinator"] {
+    const [row] = this.sql<{ id: number }>`
+      SELECT id FROM coordinator_inbox WHERE kind = 'message' AND json_extract(payload, '$.messageId') = ${messageId} ORDER BY id LIMIT 1`;
+    if (!row) return "done";
+    return row.id <= this.coordinatorTaken ? "working" : "queued";
+  }
+
+  private trackThread(thread: Thread, how: HomeTrackThread["how"], pullRequest: number | null): HomeTrackThread {
+    const cards = this.threadSummary(thread.id).waiting;
+    const waits = !thread.resolved && threadWaitsOnPerson({ status: thread.status, needs: thread.needs, resolved: false, waiting: cards });
+    const state: HomeTrackThread["state"] = thread.resolved
+      ? "done"
+      : waits
+        ? thread.status === "failed"
+          ? "failed"
+          : "waiting"
+        : this.active.has(thread.id)
+          ? "working"
+          : thread.status === "working"
+            ? "queued"
+            : "done";
+    const { step, progress } = state === "working" && thread.statusText ? checklistStep(thread.statusText) : { step: null, progress: null };
+    return {
+      id: thread.id,
+      title: thread.title.slice(0, 120),
+      how,
+      state,
+      needs: thread.needs ?? null,
+      cards,
+      step: step?.slice(0, 80) ?? null,
+      progress,
+      pullRequest,
+    };
+  }
+
+  private homeWaits(): HomeWait[] {
+    const cutoff = Date.now() - HOME_WAIT_MS;
+    return (this.ctx.storage.kv.get<HomeWait[]>(HOME_WAITS_KEY) ?? []).filter((w) => Date.parse(w.at) > cutoff);
+  }
+
+  /**
+   * An agent wrote: when it is the coordinator in the project chat, or the thread's agent in a thread,
+   * after a message someone sent from home there, its text goes to their home chat. Once per message
+   * sent; plan updates and lines copied between chat and threads do not count.
+   */
+  private answerHome(message: Message) {
+    const stored = this.ctx.storage.kv.get<HomeWait[]>(HOME_WAITS_KEY);
+    if (!stored?.length) return;
+    const answerer = message.threadId ? THREAD_AGENT_ID : COORDINATOR_ID;
+    if (message.authorId !== answerer || message.relay || isPlanMessage(message.body)) return;
+    const text = clip(withoutDecisions(message.body), MAX_HOME_RELAY) || decisionsIn(message.body).map((d) => d.question).join("\n");
+    if (!text.trim()) return;
+    const waits = this.homeWaits();
+    const due = waits.filter((w) => w.threadId === message.threadId && message.seq > w.afterSeq);
+    if (due.length === 0) return;
+    this.ctx.storage.kv.put(HOME_WAITS_KEY, waits.filter((w) => !due.includes(w)));
+    const threadTitle = message.threadId ? (this.getThread(message.threadId)?.title ?? null) : null;
+    for (const w of due) {
+      this.ctx.waitUntil(
+        getAgentByName(this.env.HOME_AGENT, w.userId)
+          .then((home) =>
+            home.relayFromProject({ projectId: this.name, threadId: message.threadId, threadTitle, messageId: message.id, text, ...(w.messageId && { sentId: w.messageId }) }),
+          )
+          .catch((err) => reportError(this.env, "agent", "home relay", err)),
+      );
+    }
+  }
+
+  private homeLine(m: Message, names: Record<string, string>, max: number): HomeChatLine {
+    const author =
+      m.authorKind === "user" ? (names[m.authorId] ?? "A member") : m.authorKind === "system" ? "Myrel" : m.threadId ? "Thread agent" : "Coordinator";
+    const text = clip(withoutDecisions(m.body), max) || (decisionsIn(m.body).length ? "(asked people on a card)" : "");
+    return { author, kind: m.authorKind, text, createdAt: m.createdAt };
+  }
+
   /** A person's message in a thread: a finished thread picks up again, and its agent wakes. */
   private async threadMessageArrived(message: Message, userId: string) {
     const threadId = message.threadId!;
     const reopened = !!this.getThread(threadId)?.resolved;
     if (reopened) this.updateThread(threadId, { resolved: false, status: "working" });
-    await this.wakeThread(threadId, { kind: "message", messageId: message.id, body: message.body, authorId: userId, seq: message.seq, reopened });
+    await this.wakeThread(threadId, {
+      kind: "message",
+      messageId: message.id,
+      body: message.body,
+      authorId: userId,
+      seq: message.seq,
+      reopened,
+      ...(message.pick && { pick: message.pick }),
+    });
   }
 
   /** Messages with seq > afterSeq, oldest first. Callable over RPC. */
@@ -642,6 +1122,28 @@ export class ProjectAgent extends Agent<Env> {
     return row ? this.toMessage(row) : null;
   }
 
+  /**
+   * The pick a person's tap names, checked and filled in (its question; whether the reply is their own
+   * words; the answer it replaces), when it is a card of an agent message in the same conversation
+   * and `reply` is one of its options. An agent's own question (Decision.fromAgent) also takes the
+   * person's own words, and a new answer after an earlier one. Otherwise null, and the tap is sent
+   * as a plain message.
+   */
+  private checkedPick(pick: DecisionPick, threadId: string | null, reply: string): DecisionPick | null {
+    const target = this.getMessage(pick.messageId);
+    if (!target || target.authorKind !== "agent" || target.threadId !== threadId) return null;
+    const card = decisionsIn(target.body)[pick.card];
+    if (!card) return null;
+    const key = reply.trim().toLocaleLowerCase();
+    const own = !card.options.some((o) => o.label.trim().toLocaleLowerCase() === key);
+    if (own && (!card.fromAgent || !reply.trim() || reply.length > MAX_OWN_ANSWER)) return null;
+    const checked: DecisionPick = { messageId: pick.messageId, card: pick.card, question: card.question, ...(own && { own: true }) };
+    if (!card.fromAgent) return checked;
+    const after = this.sql<MessageRow>`SELECT * FROM messages WHERE thread_id IS ${threadId} AND seq > ${target.seq} ORDER BY seq`.map((r) => this.toMessage(r));
+    const was = decisionState([target, ...after]).answers.get(target.id)?.[pick.card];
+    return was === undefined ? checked : { ...checked, was: (was ?? "").slice(0, MAX_OWN_ANSWER) };
+  }
+
   /** Replaces a message's body and tells every client. Callable over RPC. */
   editMessage(id: string, body: string): Message | null {
     this.sql`UPDATE messages SET body = ${body} WHERE id = ${id}`;
@@ -678,8 +1180,10 @@ export class ProjectAgent extends Agent<Env> {
 
   /** Replaces what an agent message's stats line says, e.g. with usage reported after it was sent. Callable over RPC. */
   setMessageStats(id: string, stats: MessageStats): Message | null {
+    const before = this.getMessage(id);
     this.sql`UPDATE messages SET stats = ${JSON.stringify(stats)} WHERE id = ${id}`;
     const message = this.getMessage(id);
+    if (message) this.countForGoal(message.threadId, stats, before?.stats);
     if (message) this.emit({ type: "message.updated", message });
     this.threadMessageChanged(message?.threadId ?? null);
     return message;
@@ -691,10 +1195,18 @@ export class ProjectAgent extends Agent<Env> {
   private threadSummary(threadId: string): ThreadSummary {
     let summary = this.summaries.get(threadId);
     if (!summary) {
-      const rows = this.sql<Pick<MessageRow, "id" | "author_kind" | "body" | "stats">>`
-        SELECT id, author_kind, body, stats FROM messages WHERE thread_id = ${threadId} ORDER BY seq`;
+      const rows = this.sql<Pick<MessageRow, "id" | "author_kind" | "body" | "stats" | "attachments" | "pick">>`
+        SELECT id, author_kind, body, stats, attachments, pick FROM messages WHERE thread_id = ${threadId} ORDER BY seq`;
       summary = summarizeThread(
-        rows.map((r) => ({ id: r.id, authorKind: r.author_kind, body: r.body, stats: r.stats ? (JSON.parse(r.stats) as MessageStats) : undefined })),
+        rows.map((r) => ({
+          id: r.id,
+          threadId,
+          authorKind: r.author_kind,
+          body: r.body,
+          stats: r.stats ? (JSON.parse(r.stats) as MessageStats) : undefined,
+          attachments: r.attachments ? (JSON.parse(r.attachments) as Attachment[]) : undefined,
+          pick: r.pick ? (JSON.parse(r.pick) as DecisionPick) : undefined,
+        })),
       );
       this.summaries.set(threadId, summary);
     }
@@ -704,6 +1216,10 @@ export class ProjectAgent extends Agent<Env> {
   /** A new message in a thread adds to its summary, and clients get the thread with it. */
   private threadMessageAdded(message: Message) {
     const threadId = message.threadId!;
+    // A person's message may answer a card, and an agent's may bring one: the cards are counted again.
+    const cards = message.authorKind === "user" || (message.authorKind === "agent" && /```(decision|connectors)\n/.test(message.body));
+    const before = this.summaries.get(threadId)?.waiting;
+    if (cards) this.summaries.delete(threadId);
     const current = this.summaries.get(threadId);
     if (current) {
       const added = summarizeThread([message]);
@@ -720,10 +1236,12 @@ export class ProjectAgent extends Agent<Env> {
         replies: current.replies + added.replies,
         usage,
         planMessageId: added.planMessageId ?? current.planMessageId,
+        waiting: current.waiting,
       });
     }
     const thread = this.getThread(threadId);
     if (thread) this.emit({ type: "thread.updated", thread });
+    if (cards && thread?.summary?.waiting !== before) this.syncActivity();
   }
 
   /** A message in a thread changed (its text or stats): the summary is added up again, and clients hear when it moved. */
@@ -733,6 +1251,8 @@ export class ProjectAgent extends Agent<Env> {
     this.summaries.delete(threadId);
     const thread = this.getThread(threadId);
     if (thread && JSON.stringify(thread.summary) !== JSON.stringify(before)) this.emit({ type: "thread.updated", thread });
+    // A card answered on the server's side (a permission, a connector) stops waiting.
+    if (thread && thread.summary?.waiting !== before?.waiting) this.syncActivity();
   }
 
   addReaction(reaction: Reaction): void {
@@ -789,10 +1309,11 @@ export class ProjectAgent extends Agent<Env> {
     id = createId("thread"),
     cli: ThreadCli | null = null,
     runner: ThreadRunner | null = null,
+    parentId: string | null = null,
   ): Thread {
     const now = new Date().toISOString();
-    this.sql`INSERT INTO threads (id, root_message_id, ack_message_id, title, status, status_text, resolved, label, cli, runner, created_at, updated_at)
-      VALUES (${id}, ${rootMessageId}, ${ackMessageId}, ${title}, ${"working"}, ${null}, 0, ${null}, ${cli ? JSON.stringify(cli) : null}, ${runner ? JSON.stringify(runner) : null}, ${now}, ${now})`;
+    this.sql`INSERT INTO threads (id, root_message_id, ack_message_id, title, status, status_text, resolved, label, cli, runner, parent_id, created_at, updated_at)
+      VALUES (${id}, ${rootMessageId}, ${ackMessageId}, ${title}, ${"working"}, ${null}, 0, ${null}, ${cli ? JSON.stringify(cli) : null}, ${runner ? JSON.stringify(runner) : null}, ${parentId}, ${now}, ${now})`;
     const thread = this.getThread(id)!;
     this.emit({ type: "thread.updated", thread });
     this.syncActivity();
@@ -802,6 +1323,51 @@ export class ProjectAgent extends Agent<Env> {
   getThread(id: string): Thread | null {
     const [row] = this.sql<ThreadRow>`SELECT * FROM threads WHERE id = ${id}`;
     return row ? this.toThread(row) : null;
+  }
+
+  /** A thread's research as it stands now, kept for the project's list. Callable over RPC. */
+  recordResearch(research: Omit<ResearchSummary, "threadTitle">): void {
+    this.sql`INSERT INTO researches (id, thread_id, started_at, data)
+      VALUES (${research.id}, ${research.threadId}, ${research.startedAt}, ${JSON.stringify(research)})
+      ON CONFLICT(id) DO UPDATE SET data = excluded.data`;
+  }
+
+  /** One research of the list, or null. */
+  getResearch(id: string): ResearchSummary | null {
+    return this.listResearch().find((r) => r.id === id) ?? null;
+  }
+
+  /** The project's researches, newest first, each with its thread's title. */
+  listResearch(): ResearchSummary[] {
+    const titles = new Map(this.sql<{ id: string; title: string }>`SELECT id, title FROM threads`.map((t) => [t.id, t.title]));
+    return this.sql<{ data: string }>`SELECT data FROM researches ORDER BY started_at DESC LIMIT 200`.flatMap((row) => {
+      const parsed = ResearchSummary.safeParse({ threadTitle: "", ...(JSON.parse(row.data) as object) });
+      if (!parsed.success) return [];
+      return [{ ...parsed.data, threadTitle: titles.get(parsed.data.threadId) ?? "" }];
+    });
+  }
+
+  /**
+   * What each open thread's turn really does now, asked from the thread itself: its "working" status
+   * also stays on between turns while it waits on the coordinator, and the activity map is lost when
+   * this object is evicted. A thread that does not answer is left out (not known).
+   */
+  private async threadTurns(threads: Thread[]): Promise<Record<string, TurnNow>> {
+    const open = threads.filter((t) => !t.resolved && !t.closeReason);
+    const turns = await Promise.all(
+      open.map(async (t): Promise<[string, TurnNow] | null> => {
+        try {
+          const state = await (await getAgentByName(this.env.THREAD_AGENT, t.id)).turnState();
+          // The activity line says what a turn due to start waits for (the shared folder, a computer).
+          const label = state === "queued" ? this.active.get(t.id) : undefined;
+          return [t.id, label ? { state, label } : { state }];
+        } catch (err) {
+          console.warn("thread turn state", t.id, err);
+          return null;
+        }
+      }),
+    );
+    return Object.fromEntries(turns.filter((e) => e !== null));
   }
 
   listThreads(): Thread[] {
@@ -817,10 +1383,13 @@ export class ProjectAgent extends Agent<Env> {
       next.closeReason = null;
       next.duplicateOf = null;
     }
-    this.sql`UPDATE threads SET title = ${next.title}, status = ${next.status}, status_text = ${next.statusText},
+    // Back at work or finished, the thread no longer waits on anyone.
+    if (next.status === "working" || next.resolved) next.needs = null;
+    this.sql`UPDATE threads SET title = ${next.title}, status = ${next.status}, status_text = ${next.statusText}, needs = ${next.needs},
       resolved = ${next.resolved ? 1 : 0}, close_reason = ${next.closeReason}, duplicate_of = ${next.duplicateOf},
       label = ${next.label}, cli = ${next.cli ? JSON.stringify(next.cli) : null}, runner = ${next.runner ? JSON.stringify(next.runner) : null},
-      model = ${next.model ? JSON.stringify(next.model) : null}, seen_seq = ${next.seenSeq}, updated_at = ${next.updatedAt} WHERE id = ${id}`;
+      model = ${next.model ? JSON.stringify(next.model) : null}, seen_seq = ${next.seenSeq},
+      budget = ${next.budget ? JSON.stringify(next.budget) : null}, updated_at = ${next.updatedAt} WHERE id = ${id}`;
     this.emit({ type: "thread.updated", thread: next });
     this.syncActivity();
     // Every way a thread finishes passes here (its agent, a person, its pull requests merging), and
@@ -868,7 +1437,17 @@ export class ProjectAgent extends Agent<Env> {
     })!;
     this.setActivity(thread.id, false);
     if (input.note) this.sendMessage({ threadId: thread.id, authorKind: "system", authorId: SYSTEM_ID, body: input.note });
+    // A thread the coordinator stops mid-work had nothing to report, so it stays out of people's recent news.
+    if (!thread.resolved && (input.by === "person" || thread.status !== "working")) await this.recordResolved(thread.id);
     return closed;
+  }
+
+  /**
+   * A thread closed by hand has no closing turn, so its last notification would keep saying it replied,
+   * and home's recent updates read the latest one. Nobody needs telling, so this adds only a quiet record.
+   */
+  private recordResolved(threadId: string): Promise<void> {
+    return this.notifyThread(threadId, "done", "", { quiet: true });
   }
 
   /** What a thread made that closing it could hide from people: pull requests, artifacts, routines, their own messages. */
@@ -948,7 +1527,7 @@ export class ProjectAgent extends Agent<Env> {
   }
 
   /** A thread's turn ended in a way people should hear about. Callable over RPC. */
-  async notifyThread(threadId: string, kind: NotificationKind, text: string): Promise<void> {
+  async notifyThread(threadId: string, kind: NotificationKind, text: string, options?: { quiet?: boolean }): Promise<void> {
     const thread = this.getThread(threadId);
     if (!thread) return;
     try {
@@ -963,6 +1542,7 @@ export class ProjectAgent extends Agent<Env> {
         body: excerpt(text),
         path: `/projects/${this.name}/threads/${threadId}`,
         origin,
+        quiet: options?.quiet,
       });
     } catch (err) {
       this.ctx.waitUntil(reportError(this.env, "agent", "notification", err));
@@ -1001,24 +1581,49 @@ export class ProjectAgent extends Agent<Env> {
   /**
    * Copies how many agents are working and how many threads wait on a person into the project's D1 row,
    * so the project list can show it without waking every project. Only writes when the counts change.
+   * An agent starting or stopping also marks the project's latest activity, which orders the list.
    */
   private syncActivity(): void {
     const working = new Set<string>();
     for (const threadId of this.active.keys()) working.add(threadId ?? "coordinator");
     let waiting = 0;
-    for (const row of this.sql<{ id: string; status: ThreadStatus }>`
-      SELECT id, status FROM threads WHERE resolved = 0 AND status IN ('working', 'blocked')`) {
+    const live: LiveThread[] = [];
+    for (const row of this.sql<Pick<ThreadRow, "id" | "title" | "status" | "needs" | "status_text" | "updated_at" | "parent_id">>`
+      SELECT id, title, status, needs, status_text, updated_at, parent_id FROM threads WHERE resolved = 0 ORDER BY created_at`) {
       if (row.status === "working") working.add(row.id);
-      else waiting++;
+      const cards = this.threadSummary(row.id).waiting;
+      const waits = threadWaitsOnPerson({ ...row, resolved: false, waiting: cards });
+      if (waits) waiting++;
+      const state = waits ? (row.status === "failed" ? "failed" : "waiting") : this.active.has(row.id) ? "working" : row.status === "working" ? "queued" : null;
+      // A visual check's evaluator shows under the thread it checks, not as work of its own on the home page.
+      if (state && !row.parent_id) live.push(toLiveThread(row, state, cards));
     }
-    const counts = { activeCount: working.size, waitingCount: waiting };
-    const key = `${counts.activeCount}/${counts.waitingCount}`;
-    if (key === this.syncedActivity) return;
+    const activeCount = working.size;
+    const counts = { activeCount, waitingCount: waiting };
+    const rows = capLiveThreads(live);
+    const key = `${activeCount}/${waiting}/${JSON.stringify(rows.map((r) => [r.id, r.title, r.state, r.needs, r.cards]))}`;
+    const steps = JSON.stringify(rows.map((r) => [r.step, r.progress]));
+    if (key === this.syncedActivity) {
+      if (steps === this.syncedSteps) return;
+      const wait = this.syncedAt + LIVE_STEP_WRITE_MS - Date.now();
+      if (wait > 0) {
+        this.stepTimer ??= setTimeout(() => {
+          this.stepTimer = null;
+          this.syncActivity();
+        }, wait);
+        return;
+      }
+    }
     this.syncedActivity = key;
+    this.syncedSteps = steps;
+    this.syncedAt = Date.now();
+    const changed = this.syncedWorking !== null && this.syncedWorking !== activeCount;
+    this.syncedWorking = activeCount;
+    const values = { ...counts, liveThreads: JSON.stringify(rows), ...(changed && { lastActivityAt: new Date() }) };
     // Chained so an older count never lands after a newer one.
     this.activityWrite = this.activityWrite.then(async () => {
       try {
-        await createDb(this.env.DB).update(schema.projects).set(counts).where(eq(schema.projects.id, this.name));
+        await createDb(this.env.DB).update(schema.projects).set(values).where(eq(schema.projects.id, this.name));
       } catch (err) {
         console.error("project activity sync failed", err);
         if (this.syncedActivity === key) this.syncedActivity = null;
@@ -1056,12 +1661,15 @@ export class ProjectAgent extends Agent<Env> {
   /** Creates and arms a routine. Callable over RPC. Throws on a bad target or a time in the past. */
   async createRoutine(input: CreateRoutineInput, createdBy: string): Promise<Routine> {
     this.checkTarget(input.target);
-    this.checkSchedule(input.schedule);
+    const schedule = await this.checkSchedule(input.schedule);
     const id = createId("routine");
     const now = new Date().toISOString();
-    this.sql`INSERT INTO routines (id, name, prompt, target, schedule, paused, run_count, created_by, created_at)
-      VALUES (${id}, ${input.name}, ${input.prompt}, ${JSON.stringify(input.target)}, ${JSON.stringify(input.schedule)},
-        0, 0, ${createdBy}, ${now})`;
+    // Its next run goes in with the row: arm() awaits the alarm before it writes, and a list read in
+    // between must not show a new routine as unscheduled.
+    const nextRunAt = nextRun(schedule, null)?.toISOString() ?? null;
+    this.sql`INSERT INTO routines (id, name, prompt, target, schedule, paused, next_run_at, run_count, created_by, created_at)
+      VALUES (${id}, ${input.name}, ${input.prompt}, ${JSON.stringify(input.target)}, ${JSON.stringify(schedule)},
+        0, ${nextRunAt}, 0, ${createdBy}, ${now})`;
     return this.arm(id);
   }
 
@@ -1072,13 +1680,14 @@ export class ProjectAgent extends Agent<Env> {
    * changes its prompt or target (`editedBy`) answers for it from then on: its runs work as them (see
    * fireRoutine). Re-arming computes the next run from the resulting schedule.
    */
-  async updateRoutine(id: string, patch: UpdateRoutineInput, editedBy?: string): Promise<Routine | null> {
+  async updateRoutine(id: string, input: UpdateRoutineInput, editedBy?: string): Promise<Routine | null> {
+    let patch = input;
     const current = this.getRoutine(id);
     if (!current) return null;
     const changed = <K extends keyof UpdateRoutineInput>(key: K) =>
       patch[key] !== undefined && JSON.stringify(patch[key]) !== JSON.stringify(current[key]);
     if (changed("target")) this.checkTarget(patch.target!);
-    if (changed("schedule")) this.checkSchedule(patch.schedule!);
+    if (changed("schedule")) patch = { ...patch, schedule: await this.checkSchedule(patch.schedule!) };
     const next = { ...current, ...patch };
     const by = editedBy && (changed("prompt") || changed("target")) ? editedBy : current.createdBy;
     this.sql`UPDATE routines SET name = ${next.name}, prompt = ${next.prompt}, target = ${JSON.stringify(next.target)},
@@ -1118,7 +1727,75 @@ export class ProjectAgent extends Agent<Env> {
     this.emit({ type: "routine.updated", routine: this.getRoutine(routine.id)! });
   }
 
-  private async fireRoutine(routine: Routine) {
+  /**
+   * trigger: what set off a routine that runs on GitHub events. A thread reads all of it, what people
+   * wrote included as outside text (`external` marks the thread); the project chat, which people
+   * read too, gets only the line on what happened, and the coordinator routes from there.
+   */
+  /**
+   * A GitHub event in one of the project's repositories (github/routine-events.ts): runs each active
+   * routine set up for it, once per event, after its "only if" check. Past ROUTINE_EVENTS_PER_HOUR
+   * runs in an hour a routine pauses and the project chat says why. Callable over RPC.
+   */
+  async githubEvent(event: RoutineGithubEvent): Promise<void> {
+    const now = Date.now();
+    this.sql`DELETE FROM routine_events WHERE at < ${new Date(now - 7 * 24 * 3600_000).toISOString()}`;
+    let onBranch: Map<string, Promise<boolean>> | null = null;
+    for (const routine of this.listRoutines()) {
+      const s = routine.schedule;
+      if (routine.paused || s.kind !== "event" || !matchRoutineEvent(s, event)) continue;
+      const fresh = this.sql<{ key: string }>`INSERT INTO routine_events (routine_id, key, at) VALUES (${routine.id}, ${event.key}, ${new Date().toISOString()})
+        ON CONFLICT DO NOTHING RETURNING key`;
+      if (!fresh.length) continue;
+      if (s.event === "ci_failed") {
+        const branch = s.branch ?? event.defaultBranch ?? event.branch!;
+        onBranch ??= new Map();
+        if (!onBranch.has(branch)) onBranch.set(branch, ciOnBranch(this.env, event, branch));
+        if (!(await onBranch.get(branch))) continue;
+      }
+      let unsure = false;
+      if (s.onlyIf) {
+        const llm = await projectProvider(this.env, this.name);
+        const holds = llm.ok
+          ? await onlyIfHolds(
+              meteredForTurn(llm.provider, this.env, {
+                projectId: this.name,
+                threadId: routine.target.kind === "thread" ? routine.target.threadId : null,
+                userId: routine.createdBy === "agent" ? null : routine.createdBy,
+                agent: routine.target.kind === "thread" ? "thread" : "coordinator",
+              }),
+              s.onlyIf,
+              event,
+            )
+          : null;
+        if (holds === false) continue;
+        // No clear answer: better a run too many (the hourly cap holds) than a missed one.
+        unsure = holds === null;
+      }
+      // The routine may have been paused or deleted while the checks above waited.
+      const current = this.getRoutine(routine.id);
+      if (!current || current.paused) continue;
+      const n = this.sql<{ n: number }>`SELECT COUNT(*) AS n FROM routine_events
+        WHERE routine_id = ${routine.id} AND fired = 1 AND at >= ${new Date(Date.now() - 3600_000).toISOString()}`[0]?.n ?? 0;
+      if (n >= ROUTINE_EVENTS_PER_HOUR) {
+        await this.updateRoutine(routine.id, { paused: true });
+        this.sendMessage({
+          threadId: null,
+          authorKind: "system",
+          authorId: ROUTINE_ID,
+          body: `⏸ ${routine.name} paused: GitHub events ran it ${n} times in the last hour, the most a routine may. Resume it from Routines once that is sorted out.`,
+        });
+        continue;
+      }
+      this.sql`UPDATE routine_events SET fired = 1 WHERE routine_id = ${routine.id} AND key = ${event.key}`;
+      const trigger = routineTrigger(event);
+      const note = unsure ? `\n(The "only if" check (${s.onlyIf}) got no clear answer from the model, so the routine ran anyway.)` : "";
+      await this.fireRoutine(current, { summary: event.summary, text: trigger.text + note, external: trigger.external });
+      this.emit({ type: "routine.updated", routine: this.getRoutine(routine.id)! });
+    }
+  }
+
+  private async fireRoutine(routine: Routine, trigger?: { summary: string; text: string; external?: string }) {
     const now = new Date().toISOString();
     this.sql`UPDATE routines SET last_run_at = ${now}, run_count = run_count + 1 WHERE id = ${routine.id}`;
     if (routine.target.kind === "thread") {
@@ -1129,7 +1806,8 @@ export class ProjectAgent extends Agent<Env> {
         // The run works for the routine's author, not for whoever wrote in the thread last: a member's
         // routine must not reach another member's own connectors or computer.
         const actor = routine.createdBy === "agent" ? undefined : routine.createdBy;
-        await this.wakeThread(thread.id, { kind: "routine", name: routine.name, prompt: routine.prompt, actor, reopened });
+        const prompt = trigger ? `${routine.prompt}\n\nWhat set it off on GitHub:\n${trigger.text}` : routine.prompt;
+        await this.wakeThread(thread.id, { kind: "routine", name: routine.name, prompt, actor, reopened, external: trigger?.external });
         return;
       }
       // The thread is gone: hand the run to the coordinator instead of dropping it.
@@ -1138,7 +1816,7 @@ export class ProjectAgent extends Agent<Env> {
       threadId: null,
       authorKind: "system",
       authorId: ROUTINE_ID,
-      body: `⏰ ${routine.name}\n\n${routine.prompt}`,
+      body: `⏰ ${routine.name}\n\n${routine.prompt}${trigger ? `\n\nGitHub: ${trigger.summary}` : ""}`,
     });
     await this.notifyCoordinator({ kind: "routine", messageId: post.id, routineId: routine.id, name: routine.name });
   }
@@ -1165,13 +1843,23 @@ export class ProjectAgent extends Agent<Env> {
     if (target.kind === "thread" && !this.getThread(target.threadId)) throw new Error("That thread does not exist.");
   }
 
-  private checkSchedule(schedule: RoutineSchedule) {
+  /**
+   * Throws on a schedule that can never run. An event routine's repository must be connected to the
+   * project; it is stored under the name the project knows it by.
+   */
+  private async checkSchedule(schedule: RoutineSchedule): Promise<RoutineSchedule> {
+    if (schedule.kind === "event") {
+      const repo = (await listProjectRepos(this.env.DB, this.name)).find((r) => r.fullName.toLowerCase() === schedule.repo.toLowerCase());
+      if (!repo) throw new Error(`${schedule.repo} is not connected to this project. Connect it first, then set up the routine.`);
+      return { ...schedule, repo: repo.fullName };
+    }
     if (schedule.kind === "once" && Date.parse(schedule.at) <= Date.now()) {
       throw new Error("That time is already in the past.");
     }
     if (schedule.kind === "cron" && !nextCronRun(schedule.cron, schedule.timezone, new Date())) {
       throw new Error("That cron expression never matches.");
     }
+    return schedule;
   }
 
   private defaultTimezone() {
@@ -1239,6 +1927,22 @@ export class ProjectAgent extends Agent<Env> {
     return { threadIds: this.listThreads().map((t) => t.id), artifactIds: this.artifacts.list().map((a) => a.id) };
   }
 
+  /**
+   * Copies the turns that ended before turn_stats existed into it, a batch of threads at a time (the
+   * hourly cron starts it, see projects/turn-history.ts). Callable over RPC; a second start while one
+   * runs is the same one.
+   */
+  async fillTurnHistory(payload: { after?: string } | null): Promise<void> {
+    const threads = this.listThreads()
+      .map((t) => t.id)
+      .sort();
+    const left = payload?.after ? threads.filter((id) => id > payload.after!) : threads;
+    const batch = left.slice(0, TURN_HISTORY_BATCH);
+    await fillTurnHistory(this.env, this.name, batch);
+    if (left.length > batch.length) await this.schedule(1, "fillTurnHistory", { after: batch.at(-1)! }, { idempotent: true });
+    else await markTurnHistory(this.env.DB, this.name);
+  }
+
   /** Erases this project's storage and pending alarms. */
   async wipe(): Promise<void> {
     await this.ctx.storage.deleteAlarm();
@@ -1253,7 +1957,8 @@ export class ProjectAgent extends Agent<Env> {
    * notes and attachment-only messages carry nothing to relay.
    */
   private observable(m: Message): m is Message & { threadId: string } {
-    if (!m.threadId || !m.body.trim() || isPlanMessage(m.body)) return false;
+    // A visual check's card is Myrel's bookkeeping; the round's evaluator thread is what others may care about.
+    if (!m.threadId || !m.body.trim() || isPlanMessage(m.body) || parseVisualCheck(m.body) || parseResearch(m.body)) return false;
     if (m.authorKind !== "user" && !(m.authorKind === "agent" && m.authorId === THREAD_AGENT_ID)) return false;
     return this.listThreads().some((t) => !t.resolved && t.id !== m.threadId);
   }
@@ -1276,6 +1981,8 @@ export class ProjectAgent extends Agent<Env> {
       const wake: InboxItem = { kind: "goal", reason: "idle" };
       this.sql`INSERT INTO coordinator_inbox (kind, payload) VALUES (${wake.kind}, ${JSON.stringify(wake)})`;
     }
+    // Threads still open may all sit idle, waiting on the coordinator: a look after this one tells.
+    if (goal && othersOpen) await this.lookForIdle();
     // With the observe delay, its last reply (sent just before it resolved) comes in the same look.
     await this.schedule(OBSERVE_DELAY_SEC, "coordinatorTurn", "observe", { idempotent: true });
   }
@@ -1306,7 +2013,11 @@ export class ProjectAgent extends Agent<Env> {
         .filter((m) => m.threadId !== thread.id && named(m))
         .slice(-MENTION_LIMIT)
         .map((m) => ({ threadId: m.threadId!, note: m.relay!.note, createdAt: m.createdAt }));
-      return { thread, last: last ?? null, mentions };
+      // Its last visual check round's card, so the coordinator knows whether the look was verified.
+      const [card] = this.sql<{ body: string }>`
+        SELECT body FROM messages WHERE thread_id = ${thread.id} AND body LIKE ${`\`\`\`${VISUAL_CHECK_LANG}%`}
+        ORDER BY seq DESC LIMIT 1`;
+      return { thread, last: last ?? null, mentions, check: card ? parseVisualCheck(card.body) : null };
     });
   }
 
@@ -1316,8 +2027,48 @@ export class ProjectAgent extends Agent<Env> {
   getGoal(): Goal | null {
     const [r] = this.sql<GoalRow>`SELECT * FROM coordinator_goal WHERE id = 1`;
     return r
-      ? { text: r.text, until: r.until_at, createdBy: r.created_by, createdAt: r.created_at, wakes: r.wakes, threads: r.threads, idle: r.idle }
+      ? {
+          text: r.text,
+          until: r.until_at,
+          createdBy: r.created_by,
+          createdAt: r.created_at,
+          wakes: r.wakes,
+          threads: r.threads,
+          idle: r.idle,
+          budget: r.budget ? (JSON.parse(r.budget) as UsageBudget) : null,
+          spent: { tokens: r.spent_tokens ?? 0, costMicros: r.spent_micros ?? 0 },
+        }
       : null;
+  }
+
+  /**
+   * Adds what a message's stats line counts (less what it counted before, for a line that changed) to an
+   * open goal with a budget: the coordinator's own lines and those of the threads it opened for the goal
+   * (and of the threads checking their work).
+   * Once the budget is used up, the coordinator is woken to end the goal, as at its end time.
+   */
+  private countForGoal(threadId: string | null, stats: MessageStats, before?: MessageStats) {
+    const [row] = this.sql<Pick<GoalRow, "budget" | "thread_ids" | "budget_out" | "until_at">>`
+      SELECT budget, thread_ids, budget_out, until_at FROM coordinator_goal WHERE id = 1`;
+    if (!row?.budget || Date.parse(row.until_at) <= Date.now()) return;
+    // A thread Myrel opened to check one of them (a visual check, a code review) counts with it.
+    const ids = JSON.parse(row.thread_ids) as string[];
+    if (threadId && !ids.includes(threadId)) {
+      const [parent] = this.sql<{ parent_id: string | null }>`SELECT parent_id FROM threads WHERE id = ${threadId}`;
+      if (!parent?.parent_id || !ids.includes(parent.parent_id)) return;
+    }
+    const now = messageUsage(stats);
+    const was = before ? messageUsage(before) : null;
+    const tokens = Math.max(0, now.inputTokens + now.outputTokens - (was ? was.inputTokens + was.outputTokens : 0));
+    const micros = Math.max(0, (now.costMicros ?? 0) - (was?.costMicros ?? 0));
+    if (!tokens && !micros) return;
+    this.sql`UPDATE coordinator_goal SET spent_tokens = spent_tokens + ${tokens}, spent_micros = spent_micros + ${micros} WHERE id = 1`;
+    const goal = this.getGoal();
+    if (goal && !row.budget_out && goalBudgetOut(goal)) {
+      this.sql`UPDATE coordinator_goal SET budget_out = 1 WHERE id = 1`;
+      this.ctx.waitUntil(this.notifyCoordinator({ kind: "goal", reason: "end" }).catch((err) => console.error("goal budget wake", err)));
+    }
+    this.goalChanged();
   }
 
   /** The standing goal while it still runs: set and not past its end. */
@@ -1339,14 +2090,16 @@ export class ProjectAgent extends Agent<Env> {
 
   private goalHost(post: (body: string) => Message): GoalHost {
     return {
-      setGoal: async ({ messageId, text, until, line }) => {
+      setGoal: async ({ messageId, text, until, line, budget }) => {
         const asked = this.getMessage(messageId);
         if (!asked || asked.threadId || asked.authorKind !== "user") {
           throw new Error(`${messageId} is not a person's project-chat message; set a goal only on a person's ask.`);
         }
         const createdAt = new Date().toISOString();
-        this.sql`INSERT OR REPLACE INTO coordinator_goal (id, text, until_at, created_by, created_at, wakes, threads, idle)
-          VALUES (1, ${text}, ${until.toISOString()}, ${asked.authorId}, ${createdAt}, 0, 0, 0)`;
+        // Without one the person named, the project's goal budget (off by default).
+        const limit = budget === undefined ? (await projectBudgets(this.env, this.name)).goal : budgetOrNull(budget);
+        this.sql`INSERT OR REPLACE INTO coordinator_goal (id, text, until_at, created_by, created_at, wakes, threads, idle, budget, spent_tokens, spent_micros, thread_ids, budget_out)
+          VALUES (1, ${text}, ${until.toISOString()}, ${asked.authorId}, ${createdAt}, 0, 0, 0, ${limit ? JSON.stringify(limit) : null}, 0, 0, '[]', 0)`;
         this.goalChanged();
         post(line);
         // A look at its end time, and every half hour in case a wake was missed; a replaced goal's checks find nothing to do.
@@ -1372,8 +2125,94 @@ export class ProjectAgent extends Agent<Env> {
       return;
     }
     if (!payload.repeat) return;
-    if (!this.listThreads().some((t) => !t.resolved)) await this.notifyCoordinator({ kind: "goal", reason: "idle" });
+    if (await this.goalStalled()) await this.notifyCoordinator({ kind: "goal", reason: "idle" });
     await this.schedule(GOAL_CHECK_SEC, "goalCheck", payload, { idempotent: false });
+  }
+
+  /**
+   * A thread's turn ended and left it open (a reply, a question, a request). Callable over RPC by the
+   * ThreadAgent. A look shortly after checks whether every open thread now sits idle.
+   */
+  async threadTurnEnded(): Promise<void> {
+    await this.lookForIdle();
+  }
+
+  /** One look for idle threads after the observe delay, so the coordinator's own look at the replies comes first. */
+  private async lookForIdle() {
+    await this.schedule(OBSERVE_DELAY_SEC + IDLE_LAG_SEC, "idleCheck", null, { idempotent: true });
+  }
+
+  /**
+   * Schedule callback: when no thread runs a turn or has one due, wakes the coordinator. With a goal
+   * open, a goal wake (also when threads are still open but sit idle: counting open threads as work
+   * kept a goal asleep for good once every open thread waited on a coordinator note). Without one, a
+   * relay-only look at the idle threads' last words, so a thread waiting on a note from the
+   * coordinator gets it (İsmail, 2026-11-28).
+   */
+  async idleCheck(): Promise<void> {
+    // A coordinator turn still running may start or wake threads: look again once it is over.
+    if (this.active.has(null)) {
+      await this.schedule(OBSERVE_DELAY_SEC, "idleCheck", null, { idempotent: false });
+      return;
+    }
+    const pending = this.sql<{ n: number }>`
+      SELECT COUNT(*) AS n FROM coordinator_inbox WHERE kind IN ('goal', 'stalled') AND id > ${this.coordinatorTaken}`[0]!.n;
+    if (pending > 0) return;
+    const idle = await this.idleThreads();
+    if (!idle) return;
+    const waiting = idle.filter((t) => !threadWaitsOnPerson(t));
+    if (this.openGoal()) {
+      if (idle.length === 0 || waiting.length > 0) await this.notifyCoordinator({ kind: "goal", reason: "idle" });
+      return;
+    }
+    await this.wakeForStall(waiting);
+  }
+
+  /**
+   * The open threads when every one of them sits idle (no turn running or due); null while one works.
+   * A thread that does not say what its turn does counts as working.
+   */
+  private async idleThreads(): Promise<Thread[] | null> {
+    const open = this.listThreads().filter((t) => !t.resolved && !t.closeReason);
+    if (open.length === 0) return open;
+    const turns = await this.threadTurns(open);
+    return open.every((t) => turns[t.id]?.state === "idle") ? open : null;
+  }
+
+  /**
+   * Whether nothing moves the goal forward but the coordinator: every open thread idle, and none open
+   * or one of them waiting on something other than a person (often a note from the coordinator).
+   * Open threads that all wait on a person are left to them, as before.
+   */
+  private async goalStalled(): Promise<boolean> {
+    const idle = await this.idleThreads();
+    return !!idle && (idle.length === 0 || idle.some((t) => !threadWaitsOnPerson(t)));
+  }
+
+  /**
+   * With no goal open, every thread idle and some not waiting on a person: a relay-only coordinator
+   * turn with their last words. Only once for the same last words, and at most STALL_MAX_WAKES times
+   * until a person writes, so two agents cannot keep each other going.
+   */
+  private async wakeForStall(waiting: Thread[]) {
+    const last = waiting.flatMap((t) => {
+      const [m] = this.sql<MessageRow>`
+        SELECT * FROM messages WHERE thread_id = ${t.id} AND author_kind = 'agent' AND author_id = ${THREAD_AGENT_ID} AND body != ''
+        ORDER BY seq DESC LIMIT 5`
+        .map((r) => this.toMessage(r))
+        .filter((m) => !isPlanMessage(m.body) && !parseVisualCheck(m.body) && !parseResearch(m.body));
+      return m ? [{ threadId: t.id, messageId: m.id }] : [];
+    });
+    if (last.length === 0) return;
+    const seen = last.map((l) => l.messageId).sort();
+    const stall = this.ctx.storage.kv.get<StallState>(STALL_KEY) ?? { wakes: 0, seen: [] };
+    if (stall.wakes >= STALL_MAX_WAKES || JSON.stringify(stall.seen) === JSON.stringify(seen)) return;
+    this.ctx.storage.kv.put(STALL_KEY, { wakes: stall.wakes + 1, seen } satisfies StallState);
+    for (const { threadId, messageId } of last) {
+      const item: InboxItem = { kind: "thread", threadId, messageId };
+      this.sql`INSERT INTO coordinator_inbox (kind, payload) VALUES (${item.kind}, ${JSON.stringify(item)})`;
+    }
+    await this.notifyCoordinator({ kind: "stalled" });
   }
 
   /**
@@ -1386,7 +2225,7 @@ export class ProjectAgent extends Agent<Env> {
     if (wakes.length === 0 || !goal) return null;
     this.sql`UPDATE coordinator_goal SET wakes = wakes + 1 WHERE id = 1`;
     this.goalChanged();
-    const over = wakes.includes("end") || Date.parse(goal.until) <= Date.now() || goal.wakes + 1 >= GOAL_MAX_WAKES;
+    const over = wakes.includes("end") || Date.parse(goal.until) <= Date.now() || goal.wakes + 1 >= GOAL_MAX_WAKES || goalBudgetOut(goal);
     return over ? "end" : "idle";
   }
 
@@ -1395,7 +2234,11 @@ export class ProjectAgent extends Agent<Env> {
     const goal = this.getGoal();
     if (!wake || !goal) return;
     if (wake === "end") {
-      this.endGoal("The standing goal ended: its time or its limit of automatic turns ran out. Write in the chat to carry on.");
+      this.endGoal(
+        goalBudgetOut(goal)
+          ? `The standing goal ended: its budget ran out (${goalSpendText(goal)}). Write in the chat to carry on.`
+          : "The standing goal ended: its time or its limit of automatic turns ran out. Write in the chat to carry on.",
+      );
       return;
     }
     if (this.coordinatorWork > 0) {
@@ -1462,10 +2305,20 @@ export class ProjectAgent extends Agent<Env> {
       this.sendMessage({ threadId: null, authorKind: "system", authorId: SYSTEM_ID, body: allowed.reason });
       return;
     }
-    const llm = await projectProvider(this.env, this.name);
-    if (!llm.ok) {
-      this.sendMessage({ threadId: null, authorKind: "system", authorId: SYSTEM_ID, body: llm.reason });
-      return;
+    // On a member's computer when the project says so and it can run now; else the server's model.
+    const cli = await coordinatorTarget(this.env, this.name).catch((err: unknown) => ({
+      ok: false as const,
+      reason: String(err),
+      fallback: { cli: "", reason: "failed" } satisfies CoordinatorFallback,
+    }));
+    if (cli && !cli.ok) console.warn("coordinator works with the server's model this turn:", cli.reason);
+    let llm: ProviderResult | null = null;
+    if (!cli?.ok) {
+      llm = await projectProvider(this.env, this.name);
+      if (!llm.ok) {
+        this.sendMessage({ threadId: null, authorKind: "system", authorId: SYSTEM_ID, body: llm.reason });
+        return;
+      }
     }
 
     const goalWake = this.takeGoalWake(inbox);
@@ -1476,7 +2329,6 @@ export class ProjectAgent extends Agent<Env> {
       const chat = this.sql<MessageRow>`
         SELECT * FROM (SELECT * FROM messages WHERE thread_id IS NULL ORDER BY seq DESC LIMIT ${COORDINATOR_HISTORY})
         ORDER BY seq`.map((r) => this.toMessage(r));
-      const meter = new TurnMeter(llm.provider.model);
       const reacted = new Set<string>();
       const threadUpdates = inbox.flatMap((item) => {
         if (item.kind !== "thread") return [];
@@ -1485,48 +2337,65 @@ export class ProjectAgent extends Agent<Env> {
         return thread && message ? [{ thread, message }] : [];
       });
       const onlyThreadUpdates = onlyObserving(inbox);
+      const stalled = inbox.some((i) => i.kind === "stalled");
       // Picking among the CLIs an ask offers goes by how much of their limits the computer reports used.
       const fresh = new Set(inbox.flatMap((i) => (i.kind === "message" ? [i.messageId] : [])));
       const choosing = chat.some((m) => fresh.has(m.id) && (m.clis?.length ?? 0) > 1);
       const computerClis = choosing ? ((await workspaceClis(this.env, this.name))?.clis ?? []) : undefined;
       // The offer a thread on the coordinator's own post inherits: the newest new ask's.
       const askClis = chat.filter((m) => fresh.has(m.id) && m.authorKind === "user" && (m.clis?.length ?? 0) > 0).at(-1)?.clis ?? [];
-      await runLoop({
-        provider: meteredForTurn(
-          llm.provider,
-          this.env,
-          { projectId: this.name, threadId: null, userId: this.turnRequester(inbox), agent: "coordinator" },
-          meter,
-        ),
-        system: COORDINATOR_SYSTEM,
-        prompt: coordinatorPrompt({
-          projectName,
-          names,
-          chat,
-          threads: this.listThreads(),
-          routines: this.listRoutines(),
-          goal: this.getGoal(),
-          goalWake,
-          inbox,
-          threadUpdates,
-          finished: this.finishedThreads(inbox),
-          relays: this.recentRelays(),
-          knowledge: this.knowledge.snapshot(),
-          now: new Date(),
-          defaultTimezone: this.defaultTimezone(),
-          computerClis,
+      const threads = this.listThreads();
+      const promptInput: Parameters<typeof coordinatorPrompt>[0] = {
+        projectName,
+        names,
+        chat,
+        threads,
+        turns: await this.threadTurns(threads),
+        routines: this.listRoutines(),
+        goal: this.getGoal(),
+        goalWake,
+        inbox,
+        threadUpdates,
+        finished: this.finishedThreads(inbox),
+        relays: this.recentRelays(),
+        knowledge: this.knowledge.snapshot(),
+        now: new Date(),
+        defaultTimezone: this.defaultTimezone(),
+        computerClis,
+      };
+      const prompt = coordinatorPrompt(promptInput);
+      // The same tools either way; each way of working counts its own usage for the messages it posts.
+      const tools = (meter: StatsMeter) => [
+        ...coordinatorTools(this.coordinatorHost(meter, this.followUpFor(inbox), questions, reacted, this.startedFor(inbox), askClis, this.homeAsks(inbox)), this.knowledgeHost({ kind: "agent", id: COORDINATOR_ID }), {
+          onlyThreadUpdates,
+          stalled,
         }),
-        tools: [
-          ...coordinatorTools(this.coordinatorHost(meter, this.followUpFor(inbox), questions, reacted, this.startedFor(inbox), askClis), this.knowledgeHost({ kind: "agent", id: COORDINATOR_ID }), {
-            onlyThreadUpdates,
-          }),
-          ...(onlyThreadUpdates ? [] : routineTools(this.routineHost(null))),
-          ...(onlyThreadUpdates ? [] : goalTools(this.goalHost((body) => this.coordinatorPost(body, meter)))),
-        ],
-        maxSteps: 8,
-        // One key per project: its turns share the system prompt, tools and most of the prompt.
-        cacheKey: this.name,
-      });
+        ...(onlyThreadUpdates ? [] : routineTools(this.routineHost(null))),
+        ...(onlyThreadUpdates ? [] : goalTools(this.goalHost((body) => this.coordinatorPost(body, meter)))),
+      ];
+      // Something to answer, which a turn that called no tool at all has surely missed (its CLI never reached Myrel).
+      const expectsTools = !onlyThreadUpdates;
+      // The project set its CLI and the server's model answers after all: its messages say why.
+      const handled = cli?.ok ? await this.cliCoordinatorTurn(cli.target, fitCoordinatorPrompt(promptInput, MAX_TASK_TEXT), tools, expectsTools, this.turnRequester(inbox)) : (cli?.fallback ?? null);
+      if (handled !== true) {
+        llm ??= await projectProvider(this.env, this.name);
+        if (!llm.ok) throw new Error(llm.reason);
+        const meter = new TurnMeter(llm.provider.model);
+        await runLoop({
+          provider: meteredForTurn(
+            llm.provider,
+            this.env,
+            { projectId: this.name, threadId: null, userId: this.turnRequester(inbox), agent: "coordinator" },
+            meter,
+          ),
+          system: COORDINATOR_SYSTEM,
+          prompt,
+          tools: tools(withFallback(meter, handled)),
+          maxSteps: 8,
+          // One key per project: its turns share the system prompt, tools and most of the prompt.
+          cacheKey: this.name,
+        });
+      }
       // People always see that an edit was seen, even when the model skipped the reaction.
       for (const item of inbox) {
         if (item.kind === "edited" && !reacted.has(item.messageId) && this.getMessage(item.messageId)) {
@@ -1546,6 +2415,135 @@ export class ProjectAgent extends Agent<Env> {
       this.settleGoal(goalWake);
       this.setActivity(null, false);
     }
+  }
+
+  /**
+   * One coordinator turn with the CLI on a member's computer (ProjectSettings.coordinator): the runner
+   * starts it without its own tools, with only these tools on the coordinator's MCP endpoint, and this
+   * waits for it to end. True when the CLI handled the turn; why not when it could not start or stopped
+   * before it changed anything, so the server's model handles the same turn instead. A CLI that changed
+   * something (posted, started a thread) and then failed is not repeated: people hear that it stopped.
+   *
+   * It waits inside the queue's callback on purpose: the turn's tools keep what it did in memory (the
+   * questions it settled, the posts it made), and the callback keeps the object in memory until it ends.
+   */
+  private async cliCoordinatorTurn(
+    target: CoordinatorTarget,
+    prompt: string,
+    tools: (meter: StatsMeter) => Tool[],
+    expectsTools: boolean,
+    requester: string | null,
+  ): Promise<true | CoordinatorFallback> {
+    const startedAt = new Date();
+    let outcome: TurnRow["outcome"] = "failed";
+    let ran = false;
+    const meter = new CliMeter(target.cli, target.workspace.runnerName);
+    // What the computer or CLI said goes along, first line only: a bare "failed" tells nobody what to fix.
+    const fallback = (reason: CoordinatorFallbackReason, said?: string): CoordinatorFallback => {
+      const detail = said?.trim().split("\n")[0]?.trim().slice(0, 300);
+      return { cli: target.cli, computer: target.workspace.runnerName, reason, ...(detail && { detail }) };
+    };
+    const { token, hash } = await newAgentToken();
+    const taskId = createId("task");
+    let calls = 0;
+    let acted = false;
+    const wrapped = tools(meter).map(
+      (t): Tool => ({
+        ...t,
+        run: async (input) => {
+          calls++;
+          const out = await t.run(input);
+          if (!READ_ONLY_COORDINATOR_TOOLS.has(t.name)) acted = true;
+          return out;
+        },
+      }),
+    );
+    let finish: (end: CliCoordinatorEnd) => void = () => {};
+    const ended = new Promise<CliCoordinatorEnd>((resolve) => (finish = resolve));
+    this.cliTurns.set(taskId, { hash, tools: wrapped, meter, finish });
+    const runner = await getAgentByName(this.env.RUNNER_AGENT, target.workspace.runnerId);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const started = await runner.startTask({
+        taskId,
+        projectId: this.name,
+        // Required by the protocol; the runner keeps no worktree or session for a coordinator turn.
+        threadId: createId("thread"),
+        folder: target.workspace.path,
+        cli: target.cli,
+        prompt,
+        agent: { mcpPath: `/api/coordinator-mcp/${this.name}`, token },
+        coordinator: { system: `${COORDINATOR_SYSTEM}\n\n${CLI_COORDINATOR_NOTE}` },
+        ...(target.model && { model: target.model }),
+        ...(target.account && { account: target.account }),
+      });
+      if (!started.ok) {
+        console.warn("the coordinator's CLI could not start:", started.reason);
+        return fallback("not_started", started.reason);
+      }
+      ran = true;
+      const timeout = new Promise<CliCoordinatorEnd>((resolve) => {
+        timer = setTimeout(() => resolve({ ok: false, result: "It took too long.", timedOut: true }), CLI_COORDINATOR_TURN_MS);
+      });
+      const end = await Promise.race([ended, timeout]);
+      if (end.timedOut) await runner.cancelTask(taskId).catch(() => {});
+      if (end.ok) outcome = "done";
+      if (end.ok && (calls > 0 || !expectsTools)) return true;
+      if (!acted) {
+        console.warn("the coordinator's CLI ended without handling the turn:", end.result.slice(0, 300));
+        return end.timedOut ? fallback("timeout") : fallback(end.ok ? "no_answer" : "failed", end.result);
+      }
+      const name = CLI_NAMES[target.cli];
+      const reason = end.result.trim().split("\n")[0]?.slice(0, 300) || "no reason given";
+      this.sendMessage({
+        threadId: null,
+        authorKind: "system",
+        authorId: SYSTEM_ID,
+        body: `The coordinator's ${name} on ${target.workspace.runnerName} stopped before it finished: ${reason}`,
+      });
+      return true;
+    } finally {
+      clearTimeout(timer);
+      this.cliTurns.delete(taskId);
+      if (ran) {
+        const { model, usage } = meter.total();
+        await recordTurn(this.env.DB, {
+          id: taskId,
+          projectId: this.name,
+          threadId: null,
+          userId: requester,
+          runtime: "local",
+          harness: target.cli,
+          model,
+          startedAt,
+          endedAt: new Date(),
+          outcome,
+          ...turnFigures(usage),
+        }).catch((err) => console.error("turn stats", err));
+      }
+    }
+  }
+
+  /**
+   * One MCP message from the coordinator's CLI (POST /api/coordinator-mcp/:projectId). Only a running
+   * CLI turn's token opens it, and only for that turn's tools. Callable over RPC.
+   */
+  async coordinatorMcp(token: string, body: unknown): Promise<{ ok: false } | { ok: true; answer: object | null }> {
+    const hash = await hashAgentToken(token);
+    for (const turn of this.cliTurns.values()) {
+      if (sameHash(turn.hash, hash)) return { ok: true, answer: await handleMcp(turn.tools, { name: "myrel", version: "1" }, body) };
+    }
+    return { ok: false };
+  }
+
+  /** The usage a coordinator CLI turn reported so far, from its runner. Callable over RPC. */
+  coordinatorCliUsage(taskId: string, usage: CliUsage): void {
+    this.cliTurns.get(taskId)?.meter.update(usage);
+  }
+
+  /** A coordinator CLI turn ended on its computer (or its runner restarted). Callable over RPC. */
+  coordinatorTaskDone(taskId: string, end: { ok: boolean; result: string }): void {
+    this.cliTurns.get(taskId)?.finish(end);
   }
 
   /** The person whose message this coordinator turn answers, for usage attribution. */
@@ -1572,8 +2570,10 @@ export class ProjectAgent extends Agent<Env> {
         const m = this.getMessage(item.messageId);
         if (m?.authorKind === "user") people.add(m.authorId);
       } else if (item.kind === "routine") {
+        // One Myrel made for itself is nobody's ask (see personalAsk): it leaves the others' person as is.
+        if (!this.personalAsk(item)) continue;
         const routine = this.getRoutine(item.routineId);
-        people.add(routine && routine.createdBy !== "agent" ? routine.createdBy : "");
+        people.add(routine?.createdBy ?? "");
       } else if (item.kind === "goal") {
         people.add(this.getGoal()?.createdBy ?? "");
       }
@@ -1590,11 +2590,22 @@ export class ProjectAgent extends Agent<Env> {
    */
   private followUpFor(inbox: InboxItem[]): string | null | undefined {
     const asked = inbox.some((item) => {
-      if (item.kind === "routine" || item.kind === "goal") return true;
+      if (item.kind === "goal") return true;
+      if (item.kind === "routine") return this.personalAsk(item);
       if (item.kind !== "message" && item.kind !== "edited") return false;
       return this.getMessage(item.messageId)?.authorKind === "user";
     });
     return asked ? this.forwardedFor(inbox) : undefined;
+  }
+
+  /**
+   * A routine run is someone's ask unless Myrel made the routine itself (createdBy "agent": the
+   * coordinator's own check-ins, say). Such a run is like the coordinator passing on news: the
+   * threads it follows up keep working for their person, on their computer with their CLI, instead
+   * of for nobody in the cloud. A routine whose author is gone still counts, as nobody's.
+   */
+  private personalAsk(item: Extract<InboxItem, { kind: "routine" }>): boolean {
+    return this.getRoutine(item.routineId)?.createdBy !== "agent";
   }
 
   /**
@@ -1606,7 +2617,9 @@ export class ProjectAgent extends Agent<Env> {
   private startedFor(inbox: InboxItem[]): string | null {
     const requests = inbox.filter((i) => i.kind === "request");
     if (requests.length === 0) return this.forwardedFor(inbox);
-    const asked = inbox.filter((i) => i.kind === "message" || i.kind === "edited" || i.kind === "routine" || i.kind === "goal");
+    const asked = inbox.filter(
+      (i) => i.kind === "message" || i.kind === "edited" || (i.kind === "routine" && this.personalAsk(i)) || i.kind === "goal",
+    );
     const people = new Set(requests.map((r) => r.actor ?? ""));
     if (asked.length > 0) people.add(this.forwardedFor(asked) ?? "");
     const [only] = people;
@@ -1614,7 +2627,7 @@ export class ProjectAgent extends Agent<Env> {
   }
 
   /** A coordinator message in the project chat, carrying the turn's usage so far. */
-  private coordinatorPost(body: string, meter?: TurnMeter, relay?: MessageRelay): Message {
+  private coordinatorPost(body: string, meter?: StatsMeter, relay?: MessageRelay): Message {
     return this.sendMessage({
       threadId: null,
       authorKind: "agent",
@@ -1626,7 +2639,7 @@ export class ProjectAgent extends Agent<Env> {
   }
 
   private coordinatorHost(
-    meter?: TurnMeter,
+    meter?: StatsMeter,
     /** Who a follow-up this turn forwards is for (see followUpFor); undefined when nobody asked for it. */
     forwardedFor?: string | null,
     questions: TurnQuestions = { open: new Map(), settled: new Set() },
@@ -1635,6 +2648,8 @@ export class ProjectAgent extends Agent<Env> {
     startedFor: string | null = null,
     /** The CLIs the turn's new ask offered, for threads split off it onto the coordinator's own posts. */
     askClis: string[] = [],
+    /** Messages sent from people's home pages this turn takes: a thread it passes them on to joins their status cards. */
+    homeAsks: string[] = [],
   ): CoordinatorHost {
     // The posts made this turn: a thread on one of them splits off the ask this turn routes.
     const posted = new Set<string>();
@@ -1666,16 +2681,18 @@ export class ProjectAgent extends Agent<Env> {
       },
       startThread: async ({ rootMessageId, title, brief, ack, projectAck, cli, runner }) => {
         const goal = this.openGoal();
-        if (goal && (goal.threads >= GOAL_MAX_THREADS || goal.wakes >= GOAL_MAX_WAKES)) {
+        if (goal && (goal.threads >= GOAL_MAX_THREADS || goal.wakes >= GOAL_MAX_WAKES || goalBudgetOut(goal))) {
           throw new Error("The standing goal reached its limit. Start no more threads for it; call finish_goal with a summary for the person.");
         }
+        const threadId = createId("thread");
         if (goal) {
-          this.sql`UPDATE coordinator_goal SET threads = threads + 1 WHERE id = 1`;
+          // Its usage counts toward the goal's budget from now on.
+          this.sql`UPDATE coordinator_goal SET threads = threads + 1, thread_ids = json_insert(thread_ids, '$[#]', ${threadId}) WHERE id = 1`;
           this.goalChanged();
         }
         this.coordinatorWork++;
         // The id comes first so the "on it" line can carry the brief before the thread exists.
-        const relay: MessageRelay = { kind: "brief", threadId: createId("thread"), note: brief };
+        const relay: MessageRelay = { kind: "brief", threadId, note: brief };
         // The project-chat line goes first so the card can sit under it: ask, "on it", card.
         const ackMessage = projectAck ? post(projectAck, relay) : null;
         const thread = this.createThread(rootMessageId, title, ackMessage?.id ?? null, relay.threadId, cli ?? null, runner ?? null);
@@ -1693,6 +2710,7 @@ export class ProjectAgent extends Agent<Env> {
         const reopened = !!thread?.resolved;
         if (reopened) this.updateThread(threadId, { resolved: false, status: "working" });
         relayInThread({ kind, threadId, note }, relayLine(kind, note));
+        if (kind === "follow_up") this.linkHomeAsks(homeAsks, threadId);
         // A forwarded ask works for whoever asked it; an answer to the thread's own request changes nothing.
         const wake = { kind: "coordinator", note, reopened, ...(kind === "follow_up" && forwardedFor !== undefined && { forwardedFor }) } as const;
         if (interrupt) return (await getAgentByName(this.env.THREAD_AGENT, threadId)).coordinatorInterrupt(wake);
@@ -1707,6 +2725,7 @@ export class ProjectAgent extends Agent<Env> {
         await this.wakeThread(threadId, {
           kind: "coordinator",
           note: `The coordinator answered your question "${taken.question}" from what the project already settles: ${answer} (source: ${source}). Carry on with it; people see the answer in the thread and can still change it there.`,
+          answered: questionId,
         });
       },
       askPerson: async (questionId, note) => {
@@ -1733,6 +2752,8 @@ export class ProjectAgent extends Agent<Env> {
         }
         this.sql`INSERT INTO coordinator_relays (from_thread_id, to_thread_id, note, created_at)
           VALUES (${from.id}, ${to.id}, ${note}, ${new Date().toISOString()})`;
+        // Waking a thread that waited on a note moves a standing goal along as much as starting one.
+        this.coordinatorWork++;
         relayInThread({ kind: "relay", threadId: to.id, fromThreadId: from.id, note }, relayLine("relay", note, from.title));
         const wake = { kind: "coordinator", note: `From the "${from.title}" thread: ${note}` } as const;
         if (interrupt) return (await getAgentByName(this.env.THREAD_AGENT, to.id)).coordinatorInterrupt(wake);
@@ -1876,6 +2897,16 @@ export class ProjectAgent extends Agent<Env> {
     return this.knowledge.listMemory().some((m) => m.name !== MEMORY_INDEX);
   }
 
+  /** Whether the person is one of the project's owners or admins. */
+  private async managesProject(userId: string): Promise<boolean> {
+    const [row] = await createDb(this.env.DB)
+      .select({ role: schema.projectMembers.role })
+      .from(schema.projectMembers)
+      .where(and(eq(schema.projectMembers.projectId, this.name), eq(schema.projectMembers.userId, userId)))
+      .limit(1);
+    return row?.role === "owner" || row?.role === "admin";
+  }
+
   private async projectOwner(): Promise<string | null> {
     const [row] = await createDb(this.env.DB)
       .select({ userId: schema.projectMembers.userId })
@@ -1886,6 +2917,56 @@ export class ProjectAgent extends Agent<Env> {
   }
 
   /** Opens the upkeep thread under a project-chat line, the way the coordinator opens one for an ask. */
+  /**
+   * Opens a visual check's evaluator thread (see checks/loop.ts) the way memory upkeep opens its
+   * thread: a line in the project chat, the thread under it with its CLI and computer, the brief,
+   * and its first turn, working for the person the checked thread works for. Callable over RPC.
+   */
+  async startVisualCheck(input: {
+    notice: string;
+    title: string;
+    brief: string;
+    cli: ThreadCli | null;
+    runner: ThreadRunner | null;
+    /** The model and effort the evaluator runs with (from the evaluator setting); null: the CLI's own. */
+    model: ThreadModel | null;
+    actor: string | null;
+    check: VisualCheckRole;
+  }): Promise<Thread> {
+    return this.startCheckThread(VISUAL_CHECK_ID, input.check.coderThreadId, input, { check: input.check });
+  }
+
+  /** Opens a code review's reviewer thread under the thread whose pull request it reads (see checks/review.ts). */
+  async startCodeReview(input: {
+    notice: string;
+    title: string;
+    brief: string;
+    cli: ThreadCli | null;
+    runner: ThreadRunner | null;
+    model: ThreadModel | null;
+    actor: string | null;
+    review: CodeReviewRole;
+  }): Promise<Thread> {
+    return this.startCheckThread(CODE_REVIEW_ID, input.review.coderThreadId, input, { review: input.review });
+  }
+
+  /** A thread Myrel opens to check another thread's work, shown under it (Thread.parentId). */
+  private async startCheckThread(
+    authorId: string,
+    parentId: string,
+    input: { notice: string; title: string; brief: string; cli: ThreadCli | null; runner: ThreadRunner | null; model: ThreadModel | null; actor: string | null },
+    role: { check?: VisualCheckRole; review?: CodeReviewRole },
+  ): Promise<Thread> {
+    const root = this.sendMessage({ threadId: null, authorKind: "system", authorId, body: input.notice });
+    const created = this.createThread(root.id, input.title, null, createId("thread"), input.cli, input.runner, parentId);
+    const thread = input.model ? (this.updateThread(created.id, { model: input.model }) ?? created) : created;
+    const relay: MessageRelay = { kind: "brief", threadId: thread.id, note: input.brief };
+    this.sendMessage({ threadId: thread.id, authorKind: "agent", authorId: COORDINATOR_ID, body: relayLine("brief", input.brief), relay });
+    const agent = await getAgentByName(this.env.THREAD_AGENT, thread.id);
+    await agent.start({ projectId: this.name, threadId: thread.id, brief: input.brief, actor: input.actor, ...role });
+    return thread;
+  }
+
   private async startUpkeep(actor: string | null, manual: boolean): Promise<Thread> {
     const threadsSince = Number(this.knowledge.getSetting(UPKEEP_KEYS.threadsSince) ?? 0);
     const notes = this.knowledge.listMemory().filter((m) => m.name !== MEMORY_INDEX).length;
@@ -1998,6 +3079,8 @@ export class ProjectAgent extends Agent<Env> {
       ...(r.stats && { stats: JSON.parse(r.stats) as MessageStats }),
       ...(r.relay && { relay: JSON.parse(r.relay) as MessageRelay }),
       ...(r.clis && { clis: JSON.parse(r.clis) as string[] }),
+      ...(r.pick && { pick: JSON.parse(r.pick) as DecisionPick }),
+      ...(r.via === "home" && { via: "home" as const }),
       seq: r.seq,
       createdAt: r.created_at,
       ...(r.edited_at && { editedAt: r.edited_at }),
@@ -2013,6 +3096,7 @@ export class ProjectAgent extends Agent<Env> {
       title: r.title,
       status: r.status,
       statusText: r.status_text,
+      needs: r.needs ?? null,
       resolved: r.resolved === 1,
       closeReason: r.close_reason ?? null,
       duplicateOf: r.duplicate_of ?? null,
@@ -2021,6 +3105,8 @@ export class ProjectAgent extends Agent<Env> {
       runner: r.runner ? (JSON.parse(r.runner) as ThreadRunner) : null,
       model: r.model ? (JSON.parse(r.model) as ThreadModel) : null,
       seenSeq: r.seen_seq ?? null,
+      parentId: r.parent_id ?? null,
+      budget: r.budget ? (JSON.parse(r.budget) as UsageBudget) : null,
       summary: this.threadSummary(r.id),
       createdAt: r.created_at,
       updatedAt: r.updated_at,
@@ -2058,6 +3144,8 @@ function sameAsk(body: string): string {
  * ahead (one whose time passed while it was paused is finished, not fired late on resume or edit).
  */
 function nextRun(schedule: RoutineSchedule, lastRunAt: string | null): Date | null {
+  // An event routine has no time of its own: GitHub's webhook runs it (githubEvent).
+  if (schedule.kind === "event") return null;
   if (schedule.kind === "cron") return nextCronRun(schedule.cron, schedule.timezone, new Date());
   const at = new Date(schedule.at);
   if (at.getTime() <= Date.now()) return null;
@@ -2069,19 +3157,32 @@ function nextRun(schedule: RoutineSchedule, lastRunAt: string | null): Date | nu
 export type ThreadWake =
   /** body, authorId, seq: a person's message, which may answer a question the running turn waits on. */
   /** edited: a person changed an earlier message's text; it shows as new in the agent's next turn. */
-  | { kind: "message"; messageId: string; body?: string; authorId?: string; seq?: number; reopened?: boolean; edited?: boolean }
+  | {
+      kind: "message";
+      messageId: string;
+      body?: string;
+      authorId?: string;
+      seq?: number;
+      reopened?: boolean;
+      edited?: boolean;
+      /** The decision card the message is a tap on, if it is one. */
+      pick?: DecisionPick;
+    }
   /**
    * forwardedFor: set when the note forwards a person's ask from the project chat: who asked (see
    * ProjectAgent.forwardedFor), or null when that is not one known person.
    */
-  | { kind: "coordinator"; note: string; reopened?: boolean; forwardedFor?: string | null }
+  /** answered: the note answers the agent's question with this id (answer_question). */
+  | { kind: "coordinator"; note: string; reopened?: boolean; forwardedFor?: string | null; answered?: string }
   /** actor: the person the routine works for (its author); none for one an agent made for its thread. */
-  | { kind: "routine"; name: string; prompt: string; actor?: string; reopened?: boolean }
+  /** external: the run quotes text from GitHub that marks the thread (see external.ts), named by where it came from. */
+  | { kind: "routine"; name: string; prompt: string; actor?: string; reopened?: boolean; external?: string }
   /**
    * Something happened on a pull request the thread opened (github/pulls.ts). settled: it was merged
    * or closed, which needs no turn of its own unless the thread's plan still has work.
    */
-  | { kind: "github"; event: string; settled?: { pr: string; merged: boolean } };
+  /** external: the event quotes text that marks the thread (see external.ts), named by where it came from. */
+  | { kind: "github"; event: string; settled?: { pr: string; merged: boolean }; external?: string };
 
 function send(connection: Connection, event: ServerEvent) {
   connection.send(JSON.stringify(event));

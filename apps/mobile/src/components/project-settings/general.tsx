@@ -1,15 +1,18 @@
 import type { MessageKey } from "@myrel/i18n";
 import { useT } from "@myrel/i18n/react";
-import { CloudCli, ProjectColor, ProjectIcon, TaskTarget, type UpdateProjectSettingsInput } from "@myrel/protocol";
+import { type CheckModels, DEFAULT_GOAL_BUDGET, DEFAULT_THREAD_BUDGET, ProjectColor, ProjectIcon, TaskTarget, type UpdateProjectSettingsInput } from "@myrel/protocol";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type Href, useRouter } from "expo-router";
 import { Check } from "lucide-react-native";
 import { useEffect, useState } from "react";
-import { Alert, Pressable, StyleSheet, Text, View } from "react-native";
+import { Alert, Pressable, StyleSheet, Switch, Text, View } from "react-native";
 import { useSession } from "../../lib/session";
 import { makeStyles, projectColors, radius, useColors, useTheme } from "../../theme";
 import { PROJECT_ICONS, ProjectBadge } from "../project-badge";
 import { Option, Sheet } from "../cli-picker";
+import { EvaluatorList } from "../evaluator-picker";
+import { BudgetSetting } from "../budget-inputs";
+import { runnersQueryKey, workspaceQueryKey } from "../../lib/queries";
 import { Notice, Section, ValueRow } from "../settings-section";
 import { Button, errorMessage, Input } from "../ui";
 
@@ -31,12 +34,12 @@ export function useProjectSettings(projectId: string) {
   return { settings, save };
 }
 
-/** Name, where tasks run and the CLI in the cloud, as in the web's General tab. */
+/** Name, look, where tasks run and checks, as in the web's General tab. */
 export function GeneralSettings({ projectId, canManage }: { projectId: string; canManage: boolean }) {
   const t = useT();
   const { settings, save } = useProjectSettings(projectId);
   const [name, setName] = useState("");
-  const [open, setOpen] = useState<"target" | "cloudCli" | null>(null);
+  const [open, setOpen] = useState<"target" | null>(null);
   const saved = settings.data?.name ?? "";
   useEffect(() => setName(saved), [saved]);
   if (!settings.data) return null;
@@ -76,12 +79,48 @@ export function GeneralSettings({ projectId, canManage }: { projectId: string; c
           value={t(`projectSettings.taskTarget.${s.taskTarget}` as MessageKey)}
           onPress={canManage ? () => setOpen("target") : undefined}
         />
-        <ValueRow
-          label={t("projectSettings.cloudCli")}
-          value={t(`projectSettings.cloudCli.${s.cloudCli}` as MessageKey)}
-          onPress={canManage ? () => setOpen("cloudCli") : undefined}
-        />
         {save.error && <Notice tone="bad">{errorMessage(save.error, t("common.error"))}</Notice>}
+      </Section>
+
+      <Section title={t("projectSettings.checks")} hint={t("projectSettings.checksDescription")}>
+        <CheckToggle
+          title={t("projectSettings.visualCheck")}
+          hint={t("projectSettings.visualCheckHint")}
+          on={s.visualCheck}
+          disabled={!canManage || save.isPending}
+          onChange={(visualCheck) => save.mutate({ visualCheck })}
+        />
+        <CheckToggle
+          title={t("projectSettings.codeReview")}
+          hint={t("projectSettings.codeReviewHint")}
+          on={s.codeReview}
+          disabled={!canManage || save.isPending}
+          onChange={(codeReview) => save.mutate({ codeReview })}
+        />
+        {(s.visualCheck || s.codeReview) && (
+          <ProjectEvaluator projectId={projectId} value={s.checkModels} canManage={canManage} onChange={(checkModels) => save.mutate({ checkModels })} />
+        )}
+      </Section>
+
+      <Section title={t("budget.title")} hint={t("budget.description")}>
+        <BudgetSetting
+          title={t("budget.thread")}
+          hint={t("budget.threadHint")}
+          value={s.threadBudget}
+          fallback={DEFAULT_THREAD_BUDGET}
+          disabled={!canManage || save.isPending}
+          pending={save.isPending && save.variables?.threadBudget !== undefined}
+          onSave={(threadBudget) => save.mutate({ threadBudget })}
+        />
+        <BudgetSetting
+          title={t("budget.goal")}
+          hint={t("budget.goalHint")}
+          value={s.goalBudget}
+          fallback={DEFAULT_GOAL_BUDGET}
+          disabled={!canManage || save.isPending}
+          pending={save.isPending && save.variables?.goalBudget !== undefined}
+          onSave={(goalBudget) => save.mutate({ goalBudget })}
+        />
       </Section>
 
       <Sheet open={open === "target"} onClose={() => setOpen(null)} title={t("projectSettings.runTasks")} hint={t("projectSettings.tasksDescription")}>
@@ -99,21 +138,126 @@ export function GeneralSettings({ projectId, canManage }: { projectId: string; c
           />
         ))}
       </Sheet>
-      <Sheet open={open === "cloudCli"} onClose={() => setOpen(null)} title={t("projectSettings.cloudCli")} hint={t("projectSettings.cloudCliHint")}>
-        {CloudCli.options.map((cli) => (
-          <Option
-            key={cli}
-            kind="radio"
-            checked={s.cloudCli === cli}
-            title={t(`projectSettings.cloudCli.${cli}` as MessageKey)}
-            onPress={() => {
-              if (cli !== s.cloudCli) save.mutate({ cloudCli: cli });
-              setOpen(null);
-            }}
-          />
-        ))}
-      </Sheet>
     </>
+  );
+}
+
+/**
+ * Whether the project's threads work in their own worktree on a computer (the default) or in the
+ * project's folder itself (ProjectSettings.worktrees), and there one at a time or side by side
+ * (ProjectSettings.folderQueue), as on the web's Folders tab. A change saves.
+ */
+export function WorktreeSettings({ projectId, canManage }: { projectId: string; canManage: boolean }) {
+  const t = useT();
+  const colors = useColors();
+  const styles = useStyles();
+  const { api, server } = useSession();
+  const { settings, save } = useProjectSettings(projectId);
+  // The project's computer, when it is the viewer's own: an older runner there cannot work in the folder itself.
+  const { data: workspace } = useQuery({ queryKey: workspaceQueryKey(server, projectId), queryFn: () => api.getWorkspace(projectId) });
+  const { data: runners } = useQuery({ queryKey: runnersQueryKey(server), queryFn: () => api.listRunners(), enabled: !!workspace });
+  const computer = workspace ? runners?.find((r) => r.id === workspace.runnerId) : undefined;
+  if (!settings.data) return null;
+  const on = save.isPending && save.variables.worktrees !== undefined ? save.variables.worktrees : settings.data.worktrees;
+  const queue = save.isPending && save.variables.folderQueue !== undefined ? save.variables.folderQueue : settings.data.folderQueue;
+  return (
+    <Section title={t("projectFolders.copies")}>
+      <View style={styles.toggle}>
+        <View style={{ flex: 1, gap: 2 }}>
+          <Text style={styles.toggleTitle}>{t("projectFolders.worktrees")}</Text>
+          <Text style={styles.label}>{t(on ? "projectFolders.worktreesOn" : "projectFolders.worktreesOff")}</Text>
+        </View>
+        <Switch
+          value={on}
+          disabled={!canManage || save.isPending}
+          onValueChange={(worktrees) => save.mutate({ worktrees })}
+          accessibilityLabel={t("projectFolders.worktrees")}
+          trackColor={{ false: colors.edge, true: colors.accent }}
+          thumbColor={colors.raised}
+        />
+      </View>
+      {!on && (
+        <View style={styles.toggle}>
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text style={styles.toggleTitle}>{t("projectFolders.folderQueue")}</Text>
+            <Text style={styles.label}>{t(queue ? "projectFolders.folderQueueOn" : "projectFolders.folderQueueOff")}</Text>
+          </View>
+          <Switch
+            value={queue}
+            disabled={!canManage || save.isPending}
+            onValueChange={(folderQueue) => save.mutate({ folderQueue })}
+            accessibilityLabel={t("projectFolders.folderQueue")}
+            trackColor={{ false: colors.edge, true: colors.accent }}
+            thumbColor={colors.raised}
+          />
+        </View>
+      )}
+      {!on && computer && !computer.features.includes("shared-folder") && (
+        <Notice>{t("projectFolders.worktreesUpdate", { computer: computer.name, command: "npx myrel-runner@latest update" })}</Notice>
+      )}
+      {save.error && <Notice tone="bad">{errorMessage(save.error, t("common.error"))}</Notice>}
+    </Section>
+  );
+}
+
+/** The CLIs that may judge the project's visual checks, from its folder's computer (which only its owner's list has). */
+function ProjectEvaluator({
+  projectId,
+  value,
+  canManage,
+  onChange,
+}: {
+  projectId: string;
+  value: CheckModels;
+  canManage: boolean;
+  onChange: (next: CheckModels) => void;
+}) {
+  const t = useT();
+  const styles = useStyles();
+  const { api, server } = useSession();
+  const { data: workspace } = useQuery({ queryKey: workspaceQueryKey(server, projectId), queryFn: () => api.getWorkspace(projectId) });
+  const { data: runners } = useQuery({ queryKey: runnersQueryKey(server), queryFn: () => api.listRunners(), enabled: !!workspace });
+  const computer = workspace ? runners?.find((r) => r.id === workspace.runnerId) : undefined;
+  return (
+    <>
+      <Text style={styles.toggleTitle}>{t("evaluator.title")}</Text>
+      <Text style={styles.label}>{t("evaluator.projectHint")}</Text>
+      <EvaluatorList clis={computer?.clis ?? []} value={value} onChange={onChange} disabled={!canManage} />
+    </>
+  );
+}
+
+/** A check's switch (ProjectSettings.visualCheck, codeReview), with what it does; a change saves. */
+function CheckToggle({
+  title,
+  hint,
+  on,
+  disabled,
+  onChange,
+}: {
+  title: string;
+  hint: string;
+  on: boolean;
+  disabled: boolean;
+  onChange: (on: boolean) => void;
+}) {
+  const colors = useColors();
+  const styles = useStyles();
+  return (
+    <View style={styles.toggle}>
+      <View style={{ flex: 1, gap: 2 }}>
+        <Text style={styles.toggleTitle}>{title}</Text>
+        <Text style={styles.label}>{hint}</Text>
+      </View>
+      <Switch
+        value={on}
+        disabled={disabled}
+        onValueChange={onChange}
+        accessibilityLabel={title}
+        trackColor={{ false: colors.edge, true: colors.accent }}
+        thumbColor={colors.raised}
+      />
+    </View>
   );
 }
 
@@ -258,6 +402,8 @@ export function DeleteProject({ projectId, name }: { projectId: string; name: st
 const useStyles = makeStyles((colors) =>
   StyleSheet.create({
     label: { color: colors.subtle, fontSize: 13, lineHeight: 18 },
+    toggle: { flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 4 },
+    toggleTitle: { color: colors.fg, fontSize: 15, fontWeight: "500" },
     grid: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
     option: {
       width: 40,

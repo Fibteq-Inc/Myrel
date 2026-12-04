@@ -1,4 +1,6 @@
-import { chmod, mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunnerToServer } from "@myrel/protocol";
@@ -81,7 +83,7 @@ describe("CLI output parsing", () => {
     expect(ADAPTERS.codex.args({ access: "edit", resume: "s-2" }).slice(-3)).toEqual(["resume", "s-2", "-"]);
   });
 
-  it("runs Claude Code in auto mode with auto access, asking Myrel about the rest; other CLIs stay at edit", () => {
+  it("runs Claude Code in auto mode and keeps Codex's auto sandbox at workspace-write", () => {
     const args = ADAPTERS.claude.args({ access: "auto", asks: true });
     expect(args).toEqual(expect.arrayContaining(["--permission-mode", "auto", "--permission-prompt-tool", "mcp__myrel__approve_access"]));
     expect(ADAPTERS.codex.args({ access: "auto" })).toEqual(expect.arrayContaining(["--sandbox", "workspace-write"]));
@@ -196,16 +198,50 @@ describe("CLI usage", () => {
     for (const l of [{ type: "system", subtype: "init", model: "claude-sonnet-5-5" }, call("m1", "a"), call("m1", "b"), call("m2", "c")]) {
       ADAPTERS.claude.line(JSON.stringify(l), state);
     }
-    expect(state.usage).toEqual({ inputTokens: 200, outputTokens: 10 });
+    expect(state.usage).toEqual({ inputTokens: 200, outputTokens: 10, cachedInputTokens: 180 });
     expect(state.model).toBe("claude-sonnet-5-5");
     ADAPTERS.claude.line(JSON.stringify({ type: "result", result: "ok", usage: { input_tokens: 30, cache_read_input_tokens: 270, output_tokens: 15 } }), state);
-    expect(state.usage).toEqual({ inputTokens: 300, outputTokens: 15 });
+    expect(state.usage).toEqual({ inputTokens: 300, outputTokens: 15, cachedInputTokens: 270 });
+  });
+
+  describe("Claude Code's model time", () => {
+    /** Figures a real run printed: the totals are the session's, across turns and processes. */
+    const result = (apiMs: number, sessionOutput: number, output: number) =>
+      JSON.stringify({ type: "result", result: "ok", duration_ms: 9000, duration_api_ms: apiMs, usage: { input_tokens: 4, output_tokens: output }, modelUsage: { "claude-haiku-5-5": { outputTokens: sessionOutput } } });
+    const run = (session: ParseState["claudeSession"], ...lines: string[]) => {
+      const state: ParseState = { claudeSession: session };
+      for (const l of lines) ADAPTERS.claude.line(l, state);
+      return state;
+    };
+
+    it("is the session's total in a new session, a message put in mid-turn included", () => {
+      const state = run({ apiMs: 0, output: 0, fresh: true }, result(1140, 87, 87), result(2356, 394, 307));
+      expect(state.usage).toMatchObject({ modelMs: 2356, outputTokens: 394 });
+      expect(state.claudeTotals).toEqual({ apiMs: 2356, output: 394 });
+    });
+
+    it("is what the total grew by in a resumed one", () => {
+      expect(run({ apiMs: 2356, output: 394 }, result(2756, 400, 6)).usage!.modelMs).toBe(400);
+    });
+
+    it("is the total itself when the CLI started the resumed session's totals from zero", () => {
+      expect(run({ apiMs: 2356, output: 394 }, result(400, 6, 6)).usage!.modelMs).toBe(400);
+      expect(run({ apiMs: 300, output: 394 }, result(400, 6, 6)).usage!.modelMs).toBe(400);
+    });
+
+    it("is not known when the session's earlier totals are not, or the CLI says none", () => {
+      const state = run(undefined, result(2756, 400, 6));
+      expect(state.usage).not.toHaveProperty("modelMs");
+      // The next run starts from here.
+      expect(state.claudeTotals).toEqual({ apiMs: 2756, output: 400 });
+      expect(run({ apiMs: 0, output: 0, fresh: true }, JSON.stringify({ type: "result", result: "ok", usage: { input_tokens: 1, output_tokens: 1 } })).usage).not.toHaveProperty("modelMs");
+    });
   });
 
   it("reads Codex's turn usage and Antigravity's run totals", () => {
     const codex: ParseState = {};
     ADAPTERS.codex.line(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 500, cached_input_tokens: 400, output_tokens: 40 } }), codex);
-    expect(codex.usage).toEqual({ inputTokens: 500, outputTokens: 40 });
+    expect(codex.usage).toEqual({ inputTokens: 500, outputTokens: 40, cachedInputTokens: 400 });
 
     const agy: ParseState = {};
     ADAPTERS.antigravity.line(JSON.stringify({ event: "init", conversation_id: "c", init: { model: "gemini-3.1-pro" } }), agy);
@@ -281,7 +317,7 @@ describe.skipIf(process.platform === "win32")("as the thread's agent", () => {
     const claude = await ADAPTERS.claude.agent({ ...mcp(), asks: true, access: "full" });
     const allowed = claude.args[claude.args.indexOf("--allowedTools") + 1];
     expect(allowed).toBe("mcp__myrel,Bash,WebFetch,WebSearch");
-    expect(claude.args[claude.args.indexOf("--disallowedTools") + 1]).toBe("Bash(gh pr create:*)");
+    expect(claude.args[claude.args.indexOf("--disallowedTools") + 1]).toBe("Bash(gh pr create:*),Bash(gh issue create:*),Bash(gh issue comment:*),Bash(gh issue edit:*),Bash(gh issue close:*),Bash(gh issue reopen:*),Bash(gh issue delete:*)");
     const settings = JSON.parse(await readFile(claude.args[claude.args.indexOf("--settings") + 1]!, "utf8"));
     expect(settings.permissions.ask).toEqual(["Bash(ssh:*)", "Bash(scp:*)", "Bash(sftp:*)", "Bash(rsync:*)"]);
     expect(settings.permissions.deny).toEqual([
@@ -308,7 +344,7 @@ describe.skipIf(process.platform === "win32")("as the thread's agent", () => {
       "--allowedTools",
       "mcp__myrel,mcp__linear,mcp__db",
       "--disallowedTools",
-      "Bash(gh pr create:*),Bash(ssh:*),Bash(scp:*),Bash(sftp:*),Bash(rsync:*)",
+      "Bash(gh pr create:*),Bash(gh issue create:*),Bash(gh issue comment:*),Bash(gh issue edit:*),Bash(gh issue close:*),Bash(gh issue reopen:*),Bash(gh issue delete:*),Bash(ssh:*),Bash(scp:*),Bash(sftp:*),Bash(rsync:*)",
     ]);
     const config = JSON.parse(await readFile(claude.args[1]!, "utf8"));
     expect(config.mcpServers.linear).toEqual({ type: "http", url: connectors[0]!.url, headers: { Authorization: `Bearer ${"t".repeat(32)}` } });
@@ -377,6 +413,26 @@ describe.skipIf(process.platform === "win32")("TaskRunner", () => {
     expect(runner.runningIds()).toEqual([]);
   });
 
+  it("lets a CLI that keeps writing run on and stops one that went quiet, saying why", async () => {
+    await fakeClaude("read prompt\nfor i in 1 2 3 4 5 6; do echo '{}'; sleep 0.1; done\nsleep 30");
+    const folder = join(home, "proj");
+    await mkdir(folder);
+    const config: RunnerConfig = { folders: [{ path: folder, name: "proj" }], access: "edit" };
+    const frames: RunnerToServer[] = [];
+    const runner = new TaskRunner({ config: () => config, sessions: new SessionStore(), idleMs: 300 });
+    runner.setSender((f) => frames.push(f));
+    const taskId = "task_01JTEST0000000000000000005";
+    const started = Date.now();
+    await runner.start({ type: "task.start", taskId, threadId: "thr_01JTEST0000000000000000000", folder, cli: "claude", prompt: "x" });
+    // Writing for 600 ms outlasts the 300 ms limit; it is stopped only 300 ms after the last line.
+    expect(Date.now() - started).toBeGreaterThanOrEqual(800);
+    expect(Date.now() - started).toBeLessThan(10_000);
+    const done = frames.at(-1);
+    expect(done).toMatchObject({ type: "task.done", taskId, ok: false });
+    expect(done?.type === "task.done" && done.result).toContain("wrote nothing for 0 minutes, so Myrel stopped it as stuck");
+    expect(runner.runningIds()).toEqual([]);
+  });
+
   it("stops tasks as the runner shuts down without failing them, its session already saved", async () => {
     await fakeClaude(`read prompt
 echo '{"type":"system","subtype":"init","session_id":"sess-7"}'
@@ -393,7 +449,7 @@ sleep 30`);
     const done = runner.start({ type: "task.start", taskId, threadId, folder, cli: "claude", prompt: "x" });
     // The session is saved once the CLI names it, before the run ends.
     for (let i = 0; i < 200 && !(await new SessionStore().get(threadId, "claude")); i++) await new Promise((r) => setTimeout(r, 10));
-    expect(await new SessionStore().get(threadId, "claude")).toEqual({ id: "sess-7", task: taskId });
+    expect(await new SessionStore().get(threadId, "claude")).toEqual({ id: "sess-7", task: taskId, cwd: await realpath(folder) });
     expect(runner.stopAll()).toEqual([taskId]);
     await done;
     expect(frames.some((f) => f.type === "task.done")).toBe(false);
@@ -426,7 +482,11 @@ printf '{"type":"result","subtype":"success","is_error":false,"result":"%s in %s
     expect(frames.at(-1)).toMatchObject({ type: "task.done", ok: true });
     expect((frames.at(-1) as { result: string }).result).toMatch(/^fix the bug in .*proj$/);
     // The thread's next task resumes the same CLI session.
-    expect(await new SessionStore().get("thr_01JTEST0000000000000000000", "claude")).toEqual({ id: "sess-42", task: "task_01JTEST0000000000000000000" });
+    expect(await new SessionStore().get("thr_01JTEST0000000000000000000", "claude")).toEqual({
+      id: "sess-42",
+      task: "task_01JTEST0000000000000000000",
+      cwd: await realpath(folder),
+    });
   });
 
   /** Starts an agent turn that may continue the session of turn `after`. */
@@ -470,6 +530,61 @@ printf '{"type":"result","subtype":"success","is_error":false,"result":"new / %s
     expect(await agentTurn(folder, "task_01JTEST0000000000000000001")).toMatchObject({ ok: true, result: "new / whole thread" });
   });
 
+  /** An agent turn against a local stand-in for Myrel whose MCP endpoint answers `status`; the frames it sent. */
+  async function unreachableTurn(status: number) {
+    const server = createServer((_req, res) => res.writeHead(status).end());
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const folder = join(home, "proj");
+    await mkdir(folder, { recursive: true });
+    const config: RunnerConfig = { server: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, folders: [{ path: folder, name: "proj" }], access: "edit" };
+    const frames: RunnerToServer[] = [];
+    const runner = new TaskRunner({ config: () => config, sessions: new SessionStore(), mcpRetryMs: 10 });
+    runner.setSender((f) => frames.push(f));
+    try {
+      await runner.start({
+        type: "task.start",
+        taskId: "task_01JTEST0000000000000000002",
+        threadId: "thr_01JTEST0000000000000000000",
+        folder,
+        cli: "claude",
+        prompt: "answer the person",
+        agent: { mcpPath: "/api/agent-mcp/thr_01JTEST0000000000000000000", token: "t".repeat(32) },
+      });
+    } finally {
+      server.close();
+    }
+    return frames;
+  }
+
+  /** A Claude Code that starts without Myrel's tools (as it does when they answer too slowly) for its first `failing` runs. */
+  const withoutMyrel = (failing: number) => `read prompt
+n=$(cat "${join(home, "runs")}" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "${join(home, "runs")}"
+if [ $n -le ${failing} ]; then
+  echo '{"type":"system","subtype":"init","session_id":"sess-down","mcp_servers":[{"name":"myrel","status":"failed"}]}'
+  sleep 30
+fi
+echo '{"type":"system","subtype":"init","session_id":"sess-up","mcp_servers":[{"name":"myrel","status":"connected"}]}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"answered"}'`;
+
+  it("starts Claude Code again, before it does anything, when it started without Myrel's tools", async () => {
+    await fakeClaude(withoutMyrel(1));
+    const frames = await unreachableTurn(200);
+    expect(frames.at(-1)).toMatchObject({ type: "task.done", ok: true, result: expect.stringMatching(/^answered/) });
+    expect(await readFile(join(home, "runs"), "utf8")).toBe("2\n");
+    // The run that was stopped left no session for the next turn to continue.
+    expect((await new SessionStore().get("thr_01JTEST0000000000000000000", "claude"))?.id).toBe("sess-up");
+  });
+
+  it("fails the turn saying why when Claude Code cannot reach Myrel's tools twice", async () => {
+    await fakeClaude(withoutMyrel(5));
+    const frames = await unreachableTurn(401);
+    const done = frames.at(-1) as { type: string; ok: boolean; result: string };
+    expect(done).toMatchObject({ type: "task.done", ok: false });
+    expect(done.result).toMatch(/^claude could not connect to Myrel's tools twice \(its MCP server: failed; Myrel answers HTTP 401\)/);
+    expect(await readFile(join(home, "runs"), "utf8")).toBe("2\n");
+    expect(frames.some((f) => f.type === "task.progress")).toBe(false);
+  });
+
   it("connects the CLI to the thread's MCP endpoint when it runs as the thread's agent", async () => {
     // Prints the --mcp-config file it was given (which the runner deletes afterwards) as the result.
     await fakeClaude(
@@ -505,6 +620,93 @@ echo "args: $*" >&2`,
         },
       },
     });
+  });
+
+  /** Starts a coordinator turn of `cli` in `folder` (shared) on a computer with full access. */
+  async function coordinatorTurn(folder: string, cli: "claude" | "codex" = "claude") {
+    const config: RunnerConfig = { server: "https://myrel.test/", folders: [{ path: folder, name: "proj" }], access: "full" };
+    const frames: RunnerToServer[] = [];
+    const runner = new TaskRunner({ config: () => config, sessions: new SessionStore() });
+    runner.setSender((f) => frames.push(f));
+    await runner.start({
+      type: "task.start",
+      taskId: "task_01JTEST000000000000000000C",
+      threadId: "thr_01JTEST000000000000000000C",
+      folder,
+      cli,
+      prompt: "route the new message",
+      model: { model: "opus", effort: "low" },
+      agent: { mcpPath: "/api/coordinator-mcp/prj_01JTEST000000000000000000C", token: "t".repeat(32) },
+      coordinator: { system: "You only route." },
+    });
+    return frames.at(-1) as { ok: boolean; result: string };
+  }
+
+  it("runs a coordinator turn without the CLI's tools, in an empty folder of its own, keeping no session", async () => {
+    const args = join(home, "args.txt");
+    const where = join(home, "where.txt");
+    await fakeClaude(`case "$1" in
+--version) echo "9.0.0-coordinator (Claude Code)"; exit 0 ;;
+--help) echo '  --tools <tools...>  Use "" to disable all tools'; echo '  --permission-mode <mode>  (choices: "dontAsk", "plan")'; exit 0 ;;
+esac
+read prompt
+for a in "$@"; do printf '%s\n' "$a"; done > "${args}"
+sys=""; cfg=""; prev=""; for a in "$@"; do [ "$prev" = "--system-prompt-file" ] && sys="$a"; [ "$prev" = "--mcp-config" ] && cfg="$a"; prev="$a"; done
+{ pwd; ls -A; cat "$sys"; echo; cat "$cfg"; } > "${where}"
+echo '{"type":"system","subtype":"init","session_id":"sess-c"}'
+printf '{"type":"result","subtype":"success","is_error":false,"result":"%s"}\n' "$prompt"`);
+    const folder = join(home, "proj");
+    await mkdir(folder);
+    const done = await coordinatorTurn(folder);
+    expect(done).toMatchObject({ ok: true, result: "route the new message" });
+
+    const argv = (await readFile(args, "utf8")).split("\n").slice(0, -1);
+    const after = (flag: string) => argv[argv.indexOf(flag) + 1];
+    // None of its own tools, whatever the computer's access level; anything not allowed is refused.
+    expect(argv).toContain("--tools");
+    expect(after("--tools")).toBe("");
+    expect(after("--permission-mode")).toBe("dontAsk");
+    expect(after("--allowedTools")).toBe("mcp__myrel");
+    expect(argv).toEqual(expect.arrayContaining(["--strict-mcp-config", "--no-session-persistence", "--disable-slash-commands"]));
+    expect(argv).not.toContain("--add-dir");
+    expect(argv).not.toContain("bypassPermissions");
+    expect(after("--model")).toBe("opus");
+    expect(after("--effort")).toBe("low");
+
+    // An empty folder of its own, not the project's; the system prompt and the coordinator's endpoint.
+    // Its working folder lists nothing (`ls -A` printed no line), then come the system prompt and the config.
+    const [cwd, system, config] = (await readFile(where, "utf8")).split("\n");
+    expect(cwd).not.toBe(await realpath(folder));
+    expect(cwd).toContain("myrel-coordinator-");
+    expect(system).toBe("You only route.");
+    expect(JSON.parse(config!)).toEqual({
+      mcpServers: {
+        myrel: {
+          type: "http",
+          url: "https://myrel.test/api/coordinator-mcp/prj_01JTEST000000000000000000C",
+          headers: { Authorization: `Bearer ${"t".repeat(32)}` },
+          alwaysLoad: true,
+        },
+      },
+    });
+    // Its folder (and the token in it) goes once the run ends, and no session waits to be continued.
+    const gone = async () => !(await stat(join(cwd!, "..")).catch(() => null));
+    for (let i = 0; i < 100 && !(await gone()); i++) await new Promise((r) => setTimeout(r, 10));
+    expect(await gone()).toBe(true);
+    expect(await new SessionStore().get("thr_01JTEST000000000000000000C", "claude")).toBeUndefined();
+  });
+
+  it("refuses a coordinator turn for a CLI that cannot run without its own tools", async () => {
+    const folder = join(home, "proj");
+    await mkdir(folder);
+    expect(await coordinatorTurn(folder, "codex")).toMatchObject({ ok: false, result: expect.stringContaining("cannot work as the coordinator") });
+    // A Claude Code too old to switch its tools off.
+    await fakeClaude(`case "$1" in
+--version) echo "1.0.0-old (Claude Code)"; exit 0 ;;
+--help) echo '  --permission-mode <mode>  (choices: "plan")'; exit 0 ;;
+esac
+echo '{"type":"result","subtype":"success","is_error":false,"result":"ran anyway"}'`);
+    expect(await coordinatorTurn(folder)).toMatchObject({ ok: false, result: expect.stringContaining("too old to work as the coordinator") });
   });
 
   it("gives the agent the project's other shared folders and reports where it works", async () => {
@@ -559,6 +761,40 @@ printf '{"type":"result","subtype":"success","is_error":false,"result":"%s"}\n' 
     const failed = await run({ folders: [{ path: folder, name: "proj2" }], access: "edit" }, folder);
     expect(failed.at(-1)).toMatchObject({ type: "task.done", ok: false });
     expect((failed.at(-1) as { result: string }).result).toContain("boom");
+  });
+});
+
+describe.skipIf(process.platform === "win32")("an opencode run that cancelled a form", () => {
+  async function run(events: object[], code: number) {
+    const bin = join(home, "bin");
+    await mkdir(bin, { recursive: true });
+    const out = join(home, "events.jsonl");
+    await writeFile(out, events.map((e) => JSON.stringify(e)).join("\n") + "\n");
+    await writeFile(join(bin, "opencode"), `#!/bin/sh\n[ "$1" = --version ] && { echo "opencode v2.4.0"; exit 0; }\ncat > /dev/null\ncat "${out}"\nexit ${code}\n`);
+    await chmod(join(bin, "opencode"), 0o755);
+    process.env.PATH = `${bin}:${process.env.PATH}`;
+    const folder = join(home, "proj-opencode");
+    await mkdir(folder, { recursive: true });
+    const frames: RunnerToServer[] = [];
+    const runner = new TaskRunner({ config: () => ({ folders: [{ path: folder, name: "p" }], access: "edit" }), sessions: new SessionStore() });
+    runner.setSender((f) => frames.push(f));
+    await runner.start({ type: "task.start", taskId: "task_01JTEST0000000000000000007", threadId: "thr_01JTEST0000000000000000000", folder, cli: "opencode", prompt: "x" });
+    return frames.at(-1);
+  }
+  const answer = [
+    { type: "step_start", sessionID: "s", part: { messageID: "m" } },
+    { type: "text", sessionID: "s", part: { messageID: "m", text: "Bitti." } },
+    { type: "step_finish", sessionID: "s", part: { messageID: "m", reason: "stop", tokens: { input: 1, output: 1 } } },
+  ];
+  const cancelled = { type: "error", sessionID: "s", error: { type: "unknown", message: "Cancelled a request for input this run cannot answer: Web Search" } };
+
+  it("is done with its answer, though opencode exits with 1", async () => {
+    expect(await run([...answer, cancelled], 1)).toMatchObject({ type: "task.done", ok: true, result: "Bitti." });
+  });
+
+  it("still fails on another error, or another exit code", async () => {
+    expect(await run([...answer, { type: "error", sessionID: "s", error: { type: "unknown", message: "Overloaded" } }], 1)).toMatchObject({ ok: false, result: "Overloaded" });
+    expect(await run([...answer, cancelled], 137)).toMatchObject({ ok: false });
   });
 });
 

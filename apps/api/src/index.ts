@@ -1,4 +1,4 @@
-import { API_VERSION, type ServerInfo, ThreadId } from "@myrel/protocol";
+import { API_VERSION, ProjectId, type ServerInfo, ThreadId } from "@myrel/protocol";
 import { getAgentByName } from "agents";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
@@ -20,21 +20,28 @@ import { githubRoutes } from "./routes/github";
 import { artifactRoutes } from "./routes/artifacts";
 import { projectRoutes } from "./routes/projects";
 import { usageRoutes } from "./routes/usage";
+import { startTurnHistory } from "./projects/turn-history";
 import { runnerDeviceRoutes, runnerRoutes } from "./routes/runners";
 import { notificationRoutes } from "./routes/notifications";
 import { routineRoutes } from "./routes/routines";
+import { homeRoutes } from "./routes/home";
+import { blockRoutes, reportRoutes } from "./routes/moderation";
 import { accountConnectorRoutes, connectorCatalogRoutes, connectorOAuthRoutes, projectConnectorRoutes } from "./routes/connectors";
 import { syncCatalog } from "./connectors/catalog";
+import { renewExpiringConnectors } from "./connectors/oauth";
 import { personalInProjectRoutes } from "./routes/personal-in-project";
 import { connectorSuggestionRoutes } from "./routes/connector-suggestions";
+import { visualCheckRoutes } from "./routes/visual-checks";
+import { researchRoutes } from "./routes/research";
 import { accountSkillRoutes, projectSkillRoutes } from "./routes/skills";
 import { sshRoutes } from "./routes/ssh";
 import { streamSkillBundle } from "./skills/store";
-import { proxyMcp } from "./connectors/gateway";
+import { gatewayError, proxyMcp, signedOutMessage } from "./connectors/gateway";
 import { projectTaskModel } from "./keys";
 import { pruneErrors, reportError } from "./errors";
 import { DEFAULT_PRICES, messagesBaseUrl, modelCallAllowed, parsePrices, proxyModel } from "./llm";
 
+export { HomeAgent } from "./agents/home-agent";
 export { ProjectAgent } from "./agents/project-agent";
 export { RunnerAgent } from "./agents/runner-agent";
 export { ThreadAgent } from "./agents/thread-agent";
@@ -85,6 +92,34 @@ const app = new Hono<AppEnv>()
     if (!result.ok) return c.json({ error: "unauthorized" }, 401);
     return result.answer === null ? c.body(null, 202) : c.json(result.answer);
   })
+  // MCP endpoint of the coordinator while it works with a member's CLI (ProjectSettings.coordinator): the
+  // bearer token is the one the project gave that coordinator turn, which opens only its tools.
+  .on(["GET", "DELETE"], "/coordinator-mcp/:projectId", (c) => c.body(null, 405))
+  .post("/coordinator-mcp/:projectId", async (c) => {
+    const token = /^Bearer (\S+)$/.exec(c.req.header("authorization") ?? "")?.[1];
+    const projectId = ProjectId.safeParse(c.req.param("projectId"));
+    if (!token || !projectId.success) return c.json({ error: "unauthorized" }, 401);
+    const body: unknown = await c.req.json().catch(() => undefined);
+    if (body === undefined) return c.json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }, 400);
+    const project = await getAgentByName(c.env.PROJECT_AGENT, projectId.data);
+    const result = await project.coordinatorMcp(token, body);
+    if (!result.ok) return c.json({ error: "unauthorized" }, 401);
+    return result.answer === null ? c.body(null, 202) : c.json(result.answer);
+  })
+  // MCP endpoint of a person's home coordinator while it works with their CLI: the bearer token is the
+  // one its turn got, which opens only that turn's tools.
+  .on(["GET", "DELETE"], "/home-mcp/:userId", (c) => c.body(null, 405))
+  .post("/home-mcp/:userId", async (c) => {
+    const token = /^Bearer (\S+)$/.exec(c.req.header("authorization") ?? "")?.[1];
+    const userId = c.req.param("userId");
+    if (!token || !/^[\w-]{1,100}$/.test(userId)) return c.json({ error: "unauthorized" }, 401);
+    const body: unknown = await c.req.json().catch(() => undefined);
+    if (body === undefined) return c.json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }, 400);
+    const home = await getAgentByName(c.env.HOME_AGENT, userId);
+    const result = await home.homeMcp(token, body);
+    if (!result.ok) return c.json({ error: "unauthorized" }, 401);
+    return result.answer === null ? c.body(null, 202) : c.json(result.answer);
+  })
   // A remote connector (MCP server) of the thread's agent, through Myrel: the turn's token in, the
   // connector's own credentials added here. Streams the server's answer (JSON or SSE) back as is.
   .on(["GET", "POST", "DELETE"], "/agent-mcp/:threadId/c/:name", async (c) => {
@@ -93,13 +128,19 @@ const app = new Hono<AppEnv>()
     if (!token || !threadId.success) return c.json({ error: "unauthorized" }, 401);
     const thread = await getAgentByName(c.env.THREAD_AGENT, threadId.data);
     const target = await thread.connectorTarget(token, c.req.param("name"));
-    if (!target.ok && target.error === "signed_out") {
-      // A JSON-RPC error the agent can read, not a 401 its CLI would answer with a sign-in of its own.
-      const message = `The sign-in to ${target.title} has ended. Myrel put a card in the thread asking the person to sign in again; carry on without it until they do.`;
-      return c.json({ jsonrpc: "2.0", id: null, error: { code: -32001, message } }, 502);
-    }
+    // A JSON-RPC error the agent can read, not a 401 its CLI would answer with a sign-in of its own.
+    if (!target.ok && target.error === "signed_out") return gatewayError(signedOutMessage(target.title), -32001);
     if (!target.ok) return c.json({ error: target.error }, target.error === "unauthorized" ? 401 : 404);
-    return proxyMcp(c.req.raw, target);
+    const name = c.req.param("name");
+    return proxyMcp(
+      c.req.raw,
+      target,
+      fetch,
+      // A tool's answer is outside text: the thread is marked before it reaches the agent (agents/external.ts).
+      () => thread.markExternal(`connector:${target.title}`),
+      // A refused token is renewed (or the person asked to sign in again) and the call sent once more.
+      (sent, again) => thread.connectorRefused(token, name, sent, again),
+    );
   })
   // The model of a cloud turn's harness, through Myrel: the turn's token in, the project's key added
   // here, and each call's cost counted on the turn (see proxyModel).
@@ -135,7 +176,7 @@ const app = new Hono<AppEnv>()
         // Fireworks caches prompts per replica, Messages calls included (see ChatRequest.cacheKey).
         ...(model.model.kind === "openai" && { cacheKey: threadId.data }),
       },
-      (usd) => thread.modelCost(caller.taskId, usd),
+      (call) => thread.modelCall(caller.taskId, call),
       (p) => c.executionCtx.waitUntil(p),
     );
   })
@@ -161,8 +202,12 @@ const app = new Hono<AppEnv>()
   .route("/projects/:id/connectors", projectConnectorRoutes)
   .route("/projects/:id/skills", projectSkillRoutes)
   .route("/projects/:id/ssh", sshRoutes)
+  .route("/projects/:id/reports", reportRoutes)
+  .route("/projects/:id/blocks", blockRoutes)
   .route("/projects/:id/personal", personalInProjectRoutes)
   .route("/projects/:id/threads/:threadId/connector-suggestions", connectorSuggestionRoutes)
+  .route("/projects/:id/threads/:threadId/visual-checks", visualCheckRoutes)
+  .route("/projects/:id/research", researchRoutes)
   .route("/projects", projectRoutes)
   // Shares the /projects base, whose auth middleware (in projectRoutes) also covers these routes.
   .route("/projects", knowledgeRoutes)
@@ -172,6 +217,7 @@ const app = new Hono<AppEnv>()
   .route("/runner", runnerDeviceRoutes)
   .route("/runners", runnerRoutes)
   .route("/notifications", notificationRoutes)
+  .route("/home", homeRoutes)
   .notFound((c) => c.json({ error: "not_found" }, 404))
   // An uncaught failure answers 500 as before, and is counted for admins under its route.
   .onError((err, c) => {
@@ -207,7 +253,12 @@ async function scheduled(_controller: ScheduledController, env: Env) {
   } catch (err) {
     await reportError(env, "cron", "connector catalog sync", err);
   }
+  // OAuth connectors renewed ahead of expiry: turns start with a fresh token, idle sign-ins stay alive.
+  await renewExpiringConnectors(env)
+    .then((r) => console.log(`connector sign-ins: renewed ${r.renewed}, failed ${r.failed}`))
+    .catch((err) => reportError(env, "cron", "connector sign-in renewal", err));
   await pruneErrors(env).catch((err) => console.error("pruning errors failed", err));
+  await startTurnHistory(env).catch((err) => reportError(env, "cron", "turn history", err));
 }
 
 export default {

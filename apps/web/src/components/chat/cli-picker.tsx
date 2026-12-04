@@ -1,17 +1,20 @@
-import { cliMark } from "@myrel/client";
+import { cliMark, sessionUse, threadLogin as loginOf } from "@myrel/client";
 import type { MessageKey } from "@myrel/i18n";
 import { useT } from "@myrel/i18n/react";
 import {
   CLI_NAMES,
   CLOUD_RUNNER,
   type CliId,
+  type CliLimits,
+  type CliLogin,
+  cliLogins,
   type CliModelDefaults,
   CloudCli,
   EFFORT_LEVELS,
   effortsFor,
+  OWN_ACCOUNT,
   type Project,
   type ProjectWorkspace,
-  type PromptSize,
   type RunnerCli,
   type Thread,
 } from "@myrel/protocol";
@@ -23,11 +26,19 @@ import { useFormat } from "../../lib/format";
 import { CliMark, cn } from "../../lib/ui";
 import { memoryLow, usageSummary } from "../runners";
 import { Menu, MenuLabel, MenuSeparator } from "../ui/menu";
-import { ContextRing, ContextSection } from "./context-gauge";
 
 export function cliName(id: string): string {
   return CLI_NAMES[id as CliId] ?? id;
 }
+
+/** "Claude Code · Work": a CLI's login by its name; just the CLI's name when it has no other. */
+export function loginName(cli: string, login: CliLogin | undefined, several: boolean, t: ReturnType<typeof useT>): string {
+  if (!several || !login) return cliName(cli);
+  return `${cliName(cli)} · ${login.name ?? t("cliPicker.ownLogin")}`;
+}
+
+/** The login the thread's `cli` runs with from its next turn (none in the cloud). */
+const threadLogin = (pickable: PickableClis, thread: Thread, cli: string) => loginOf(pickable.cloud ? undefined : pickable.clis, pickable.defaults, thread, cli);
 
 /**
  * The CLIs the signed-in person can pick for this project's threads. On the project folder's
@@ -116,7 +127,7 @@ export function AskCliPicker({
               onSelect={() => toggle(c.id)}
               title={cliName(c.id)}
               cli={c.id}
-              note={limitNote(c, t)}
+              note={limitNote(c.limits, t)}
             />
           ))}
           {pickable.clis.length > 1 && <p className="px-2.5 pb-1.5 pt-2 text-xs leading-relaxed text-subtle">{t("cliPicker.askHint")}</p>}
@@ -164,7 +175,7 @@ function modelChoice(pickable: PickableClis, thread: Thread) {
  * The composer control in a thread: one button summing up where it works, its CLI, model and effort,
  * opening one panel to change any of them from its next turn. The panel stays open across picks, so
  * a new CLI's model can be picked right after. Someone who can pick nothing sees it read-only.
- * After the agent's first turn it also shows how full that turn's prompt was.
+ * The turn's context and the thread's statistics have windows of their own beside it.
  */
 export function ThreadSettingsPicker({
   project,
@@ -172,7 +183,6 @@ export function ThreadSettingsPicker({
   workspaces,
   placeable,
   thread,
-  prompt,
   onRunner,
   onCli,
   onModel,
@@ -184,10 +194,9 @@ export function ThreadSettingsPicker({
   /** The project does not always work in the cloud, so a thread can be moved. */
   placeable: boolean;
   thread: Thread;
-  /** What the agent's prompt held on its last turn, once it had one. */
-  prompt?: PromptSize | null;
   onRunner: (runnerId: string | null) => void;
-  onCli: (cli: CliId | null) => void;
+  /** `account`: one of the CLI's logins on the computer, or OWN_ACCOUNT for its own; absent: the project's default. */
+  onCli: (cli: CliId | null, account?: string) => void;
   onModel: (pick: { cli: CliId; model: string | null; effort: string | null }) => void;
 }) {
   const t = useT();
@@ -206,7 +215,7 @@ export function ThreadSettingsPicker({
     const own = thread.model?.cli === cli ? thread.model : null;
     const label = [cliName(cli), own?.model, own?.effort && effortName(own.effort, t)].filter(Boolean).join(" · ");
     return (
-      <Menu label={t("threadSettings.title")} side="top" trigger={<SettingsTrigger label={label} active={false} prompt={prompt} />} className={triggerClass} panelClassName="w-80">
+      <Menu label={t("threadSettings.title")} side="top" trigger={<SettingsTrigger label={label} active={false} />} className={triggerClass} panelClassName="w-80">
         {() => (
           <div className="px-1 pb-1">
             <MenuLabel>{t("threadSettings.where")}</MenuLabel>
@@ -225,7 +234,6 @@ export function ThreadSettingsPicker({
               </>
             )}
             <p className="px-2.5 pb-1.5 pt-2 text-xs leading-relaxed text-subtle">{t("threadSettings.readOnly")}</p>
-            {prompt && <ContextSection prompt={prompt} />}
           </div>
         )}
       </Menu>
@@ -242,9 +250,10 @@ export function ThreadSettingsPicker({
   const choice = modelChoice(pickable, thread);
   const active = !!pickedRunner || !!currentCli || !!choice?.own;
   const where = cloud ? t("runnerPicker.cloud") : showRunner && computer && computer !== workspaces[0] ? computer.runnerName : null;
+  const running = threadLogin(pickable, thread, currentCli ?? pickable.folderCli);
   const label = [
     where,
-    cliName(currentCli ?? pickable.folderCli),
+    loginName(currentCli ?? pickable.folderCli, running.login, running.logins.length > 1, t),
     choice?.model?.name,
     choice?.effort && effortName(choice.effort, t),
   ]
@@ -254,7 +263,7 @@ export function ThreadSettingsPicker({
     <Menu
       label={t("threadSettings.title")}
       side="top"
-      trigger={<SettingsTrigger label={label} active={active} several={thread.cli?.by === "coordinator"} cloud={cloud} prompt={prompt} />}
+      trigger={<SettingsTrigger label={label} active={active} several={thread.cli?.by === "coordinator"} cloud={cloud} />}
       className={triggerClass}
       panelClassName="w-80 max-h-[min(34rem,75vh)] overflow-y-auto"
     >
@@ -295,17 +304,39 @@ export function ThreadSettingsPicker({
           <MenuLabel>{t("threadSettings.cli")}</MenuLabel>
           <Pills>
             <Pill checked={!currentCli} onSelect={() => currentCli && onCli(null)} label={t("cliPicker.default", { cli: cliName(pickable.folderCli) })} />
-            {pickable.clis.map((c) => {
-              const note = limitNote(c, t);
-              return (
-                <Pill
-                  key={c.id}
-                  checked={currentCli === c.id}
-                  onSelect={() => currentCli !== c.id && onCli(c.id)}
-                  label={note ? `${cliName(c.id)} (${note})` : cliName(c.id)}
-                  cli={c.id}
-                />
-              );
+            {pickable.clis.flatMap((c) => {
+              const logins = cliLogins(c);
+              // A CLI with several logins on the computer is one pill per login, each with its own limits.
+              if (logins.length === 1) {
+                const note = limitNote(c.limits, t);
+                return [
+                  <Pill
+                    key={c.id}
+                    checked={currentCli === c.id}
+                    onSelect={() => currentCli !== c.id && onCli(c.id)}
+                    label={note ? `${cliName(c.id)} (${note})` : cliName(c.id)}
+                    cli={c.id}
+                  />,
+                ];
+              }
+              const picked = currentCli === c.id ? threadLogin(pickable, thread, c.id).login : undefined;
+              return logins.map((login) => {
+                const name = loginName(c.id, login, true, t);
+                const status = limitNote(login.limits, t);
+                const session = sessionUse(login.limits);
+                return (
+                  <Pill
+                    key={`${c.id}@${login.account ?? ""}`}
+                    checked={picked === login}
+                    onSelect={() => picked !== login && onCli(c.id, login.account ?? OWN_ACCOUNT)}
+                    label={status ? `${name} (${status})` : name}
+                    cli={c.id}
+                    note={session === null ? undefined : t("runners.usage.percent", { percent: session })}
+                    title={session === null ? name : `${name} · ${t("runners.limit.session")}: ${t("runners.limitUsed", { percent: session })}`}
+                    warn={login.limits?.status === "limited" || login.limits?.status === "warning"}
+                  />
+                );
+              });
             })}
           </Pills>
           <MenuSeparator />
@@ -355,7 +386,6 @@ export function ThreadSettingsPicker({
             {showRunner && cloud ? t("runnerPicker.hint") : t("cliPicker.threadHint")}
             {pickable.cloud && ` ${t("cliPicker.cloudHint")}`}
           </p>
-          {prompt && <ContextSection prompt={prompt} />}
         </div>
       )}
     </Menu>
@@ -367,18 +397,15 @@ function SettingsTrigger({
   active,
   several,
   cloud,
-  prompt,
 }: {
   label: string;
   active: boolean;
   several?: boolean;
   cloud?: boolean;
-  prompt?: PromptSize | null;
 }) {
   const Icon = several ? Sparkles : cloud ? Cloud : SlidersHorizontal;
   return (
     <>
-      {prompt && <ContextRing prompt={prompt} />}
       <Icon size={14} className={cn("flex-none", (active || several) && "text-accent")} aria-hidden="true" />
       <span className={cn("truncate", active && "text-fg")}>{label}</span>
       <ChevronDown size={12} className="flex-none text-subtle" aria-hidden="true" />
@@ -539,8 +566,9 @@ function Option({
   );
 }
 
-function limitNote(cli: RunnerCli, t: ReturnType<typeof useT>): string | undefined {
-  if (cli.limits?.status === "limited") return t("cliPicker.limited");
-  if (cli.limits?.status === "warning") return t("cliPicker.nearLimit");
+function limitNote(limits: CliLimits | undefined, t: ReturnType<typeof useT>): string | undefined {
+  if (limits?.status === "limited") return t("cliPicker.limited");
+  if (limits?.status === "warning") return t("cliPicker.nearLimit");
   return undefined;
 }
+

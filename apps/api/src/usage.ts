@@ -1,15 +1,22 @@
 import { createDb, schema } from "@myrel/db";
 import { createId, type MessageStats, type Runtime, type TaskStats } from "@myrel/protocol";
+import type { TaskProgress } from "@myrel/runner-core";
 import { eq } from "drizzle-orm";
 import { type CallRecord, costMicros, DEFAULT_PRICES, type LlmEnv, metered, type ModelProvider, parsePrices, type Price, priceFor } from "./llm";
 
 /** Who a turn's model calls are billed to. */
 export type UsageContext = {
+  /** A project's id; the home coordinator's calls use homeUsageId(userId), which no project has. */
   projectId: string;
   threadId: string | null;
   userId: string | null;
-  agent: "coordinator" | "thread";
+  agent: "coordinator" | "thread" | "home";
 };
+
+/** The project id the home coordinator's usage rows carry: no project's, so they show in no project's usage. */
+export function homeUsageId(userId: string): string {
+  return `home:${userId}`;
+}
 
 /**
  * Sums a turn's model calls between the agent's messages, so each message can
@@ -90,6 +97,8 @@ export function callCostMicros(call: CallRecord, prices: Record<string, Price>):
  * A project that is gone counts as on the service's key, billed to nobody in particular.
  */
 async function billing(d1: D1Database, projectId: string): Promise<{ billedTo: string | null; serviceKey: boolean }> {
+  // The home coordinator works on the server's key for its person, so it counts against their own plan.
+  if (projectId.startsWith("home:")) return { billedTo: projectId.slice("home:".length), serviceKey: true };
   const row = await d1
     .prepare(
       `SELECT p.created_by AS owner, (p.llm_key_id IS NULL OR p.llm_key_id IN (SELECT id FROM api_keys WHERE owner_id IS NULL)) AS service
@@ -123,7 +132,7 @@ async function recordUsage(d1: D1Database, ctx: UsageContext & { turnId: string 
  * One row for a finished run_task: the coding harness's own model calls, summed. A cloud turn's
  * calls that could not be priced (`unpricedCalls`, see proxyModel) add one unpriced row each, so
  * plan limits charge each of them rather than the turn once. The task id is the turn id. Billed as
- * the thread's work.
+ * the thread's work. Returns what it cost, for the turn's statistics.
  */
 export async function recordTaskUsage(
   env: LlmEnv & { DB: D1Database },
@@ -131,8 +140,8 @@ export async function recordTaskUsage(
   usage: { inputTokens: number; outputTokens: number; costUsd: number },
   latencyMs: number,
   unpricedCalls = 0,
-) {
-  if (usage.inputTokens === 0 && usage.outputTokens === 0 && unpricedCalls === 0) return;
+): Promise<{ costMicros: number; unpricedCalls: number }> {
+  if (usage.inputTokens === 0 && usage.outputTokens === 0 && unpricedCalls === 0) return { costMicros: 0, unpricedCalls: 0 };
   // With per-call counting the priced calls' sum is the turn's known cost; the rest is in the unpriced rows.
   const cost = unpricedCalls > 0 ? Math.round(usage.costUsd * 1_000_000) : taskCostMicros(env, ctx.model, usage);
   const bill = await billing(env.DB, ctx.projectId);
@@ -178,6 +187,25 @@ export async function recordTaskUsage(
       costMicros: cost,
       latencyMs,
     });
+  return { costMicros: cost ?? 0, unpricedCalls: unpricedCalls || (cost === null ? 1 : 0) };
+}
+
+export type TurnRow = typeof schema.turnStats.$inferInsert;
+
+/** Writes a finished turn's statistics row. The figures a turn never reported stay null, not zero. */
+export async function recordTurn(d1: D1Database, row: TurnRow): Promise<void> {
+  await createDb(d1).insert(schema.turnStats).values(row).onConflictDoNothing();
+}
+
+/** A run's figures as its statistics row has them. */
+export function turnFigures(usage: TaskProgress["usage"]) {
+  return {
+    inputTokens: usage.inputTokens,
+    cachedInputTokens: usage.cachedInputTokens ?? null,
+    outputTokens: usage.outputTokens,
+    modelMs: usage.modelMs ? Math.round(usage.modelMs) : null,
+    waitMs: Math.round(usage.waitMs ?? 0),
+  };
 }
 
 /** Marks an agent turn as running in a cloud sandbox now (see schema.sandboxActive), until recordSandboxRun. */

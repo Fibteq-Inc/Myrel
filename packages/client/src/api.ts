@@ -10,6 +10,11 @@ import type {
   ApiKey,
   CatalogCategory,
   CatalogPage,
+  CheckModels,
+  ResearchAction,
+  ResearchSummary,
+  ReviewModels,
+  VisualCheckAction,
   Connector,
   ConnectSuggestionInput,
   ConnectSuggestionResult,
@@ -18,6 +23,7 @@ import type {
   CreateSkillInput,
   CreateInviteInput,
   CreateProjectInput,
+  CreateReportInput,
   Instructions,
   GiftOffer,
   GithubRepo,
@@ -36,6 +42,8 @@ import type {
   Project,
   ProjectFile,
   ProjectRepo,
+  ProjectIssueDetail,
+  ProjectRepoIssues,
   ProjectRole,
   ProjectSettings,
   ProjectWorkspace,
@@ -73,6 +81,7 @@ import type {
   PushSubscriptionInput,
   Routine,
   UpdateRoutineInputRaw,
+  UsageQuery,
   UsageSummary,
   CreateSshHostInput,
   SshHost,
@@ -80,6 +89,14 @@ import type {
   SshLocalKey,
   SshSettings,
   SshRule,
+  HomeAgentInput,
+  HomeCard,
+  HomeCardPick,
+  HomeChat,
+  HomeForwardSend,
+  HomePost,
+  HomeSettings,
+  HomeSummarySettings,
 } from "@myrel/protocol";
 import type { TokenStore } from "./token-store";
 
@@ -275,6 +292,20 @@ export class ApiClient {
     await this.request(`${projectPath(projectId)}/members/${encodeURIComponent(userId)}`, { method: "DELETE" });
   }
 
+  /** Reports a message or an artifact of the project to the server's admins. */
+  async report(projectId: string, input: CreateReportInput) {
+    await this.request(`${projectPath(projectId)}/reports`, { method: "POST", body: input });
+  }
+
+  /** Blocks a member for yourself: their messages are hidden from you in every project you share. */
+  async blockMember(projectId: string, userId: string) {
+    await this.request(`${projectPath(projectId)}/blocks/${encodeURIComponent(userId)}`, { method: "PUT", body: {} });
+  }
+
+  async unblockMember(projectId: string, userId: string) {
+    await this.request(`${projectPath(projectId)}/blocks/${encodeURIComponent(userId)}`, { method: "DELETE" });
+  }
+
   async listProjectInvites(projectId: string) {
     return (await this.request<{ invites: Invite[] }>(`${projectPath(projectId)}/invites`)).invites;
   }
@@ -302,6 +333,16 @@ export class ApiClient {
   /** Reports one of the app's own errors to the server (see createErrorReporter). */
   async reportClientError(input: ClientErrorInput) {
     await this.request("/api/account/client-errors", { method: "POST", body: input });
+  }
+
+  /** The CLIs that may judge the visual checks of this person's projects that list none (CheckModels); replaces the list. */
+  async setCheckModels(checkModels: CheckModels) {
+    return (await this.request<{ checkModels: CheckModels }>("/api/account/check-models", { method: "PUT", body: { checkModels } })).checkModels;
+  }
+
+  /** The models that judge CLIs' commands in this person's projects that pick none (ReviewModels); replaces them. */
+  async setReviewModels(reviewModels: ReviewModels) {
+    return (await this.request<{ reviewModels: ReviewModels }>("/api/account/review-models", { method: "PUT", body: { reviewModels } })).reviewModels;
   }
 
   /** Marks a one-time tip seen for this account, on every device. */
@@ -434,6 +475,17 @@ export class ApiClient {
     return this.request<ConnectSuggestionResult>(`${this.suggestionPath(projectId, threadId, suggestionId)}/connect`, { method: "POST", body: input });
   }
 
+  /**
+   * A person's answer to a visual check's card: "accept" the round as it is, or make its screenshots
+   * the approved "baseline" later checks compare against.
+   */
+  async visualCheckAction(projectId: string, threadId: string, checkId: string, action: VisualCheckAction) {
+    await this.request(`${projectPath(projectId)}/threads/${encodeURIComponent(threadId)}/visual-checks/${encodeURIComponent(checkId)}/${action}`, {
+      method: "POST",
+      body: {},
+    });
+  }
+
   /** Not now: the card closes and the agent does not offer these connectors again in this thread. */
   async dismissSuggestion(projectId: string, threadId: string, suggestionId: string) {
     await this.request(`${this.suggestionPath(projectId, threadId, suggestionId)}/dismiss`, { method: "POST", body: {} });
@@ -538,6 +590,17 @@ export class ApiClient {
 
   async listProjectRepos(projectId: string) {
     return (await this.request<{ repos: ProjectRepo[] }>(`/api/projects/${encodeURIComponent(projectId)}/repos`)).repos;
+  }
+
+  /** Each connected repository's issues, open ones unless `state` says otherwise. */
+  async listProjectIssues(projectId: string, state: "open" | "closed" | "all" = "open") {
+    return (await this.request<{ repos: ProjectRepoIssues[] }>(`/api/projects/${encodeURIComponent(projectId)}/issues?state=${state}`)).repos;
+  }
+
+  /** One issue of a connected repository (owner/name) with a page of its comments. */
+  async getProjectIssue(projectId: string, repo: string, number: number, page = 1) {
+    const path = repo.split("/").map(encodeURIComponent).join("/");
+    return (await this.request<{ issue: ProjectIssueDetail }>(`/api/projects/${encodeURIComponent(projectId)}/issues/${path}/${number}?page=${page}`)).issue;
   }
 
   async addProjectRepo(projectId: string, input: AddProjectRepoInput) {
@@ -653,10 +716,19 @@ export class ApiClient {
 
   // --- tasks (run_task) ---
 
-  /** A thread's tasks with their recent terminal output. */
+  /**
+   * A thread's tasks. Only the running ones and the newest come with their recent terminal output
+   * (`log`); the others' is fetched with `taskLog` when opened.
+   */
   async listTasks(projectId: string, threadId: string) {
     const path = `/api/projects/${encodeURIComponent(projectId)}/threads/${encodeURIComponent(threadId)}/tasks`;
-    return (await this.request<{ tasks: (Task & { log: TerminalLine[] })[] }>(path)).tasks;
+    return (await this.request<{ tasks: (Task & { log?: TerminalLine[] })[] }>(path)).tasks;
+  }
+
+  /** One task's recent terminal output. */
+  async taskLog(projectId: string, threadId: string, taskId: string) {
+    const path = `/api/projects/${encodeURIComponent(projectId)}/threads/${encodeURIComponent(threadId)}/tasks/${encodeURIComponent(taskId)}/log`;
+    return (await this.request<{ log: TerminalLine[] }>(path)).log;
   }
 
   /** Pull requests the thread's tasks opened, with their live state. */
@@ -666,9 +738,10 @@ export class ApiClient {
   }
 
   /** The files a thread's pull request changes, with their diffs, at its latest commit. */
-  pullRequestFiles(projectId: string, threadId: string, repo: string, number: number) {
+  /** A page (from 1) of the files a thread's pull request changes; `nextPage` says whether more follow. */
+  pullRequestFiles(projectId: string, threadId: string, repo: string, number: number, page = 1) {
     const base = `/api/projects/${encodeURIComponent(projectId)}/threads/${encodeURIComponent(threadId)}/pull-requests/${number}/files`;
-    return this.request<PullFiles>(`${base}?repo=${encodeURIComponent(repo)}`);
+    return this.request<PullFiles>(`${base}?repo=${encodeURIComponent(repo)}&page=${page}`);
   }
 
   /** Whether the signed-in person may merge a thread's pull request from Myrel, and why not right now. */
@@ -709,9 +782,12 @@ export class ApiClient {
   // --- usage ---
 
   /** Model usage across the caller's projects, bucketed by day in the caller's time zone. */
-  getUsage(input: { days: number; projectId?: string | null; tzOffset?: number }) {
-    const query = new URLSearchParams({ days: String(input.days), tzOffset: String(input.tzOffset ?? 0) });
-    if (input.projectId) query.set("projectId", input.projectId);
+  getUsage(input: UsageQuery) {
+    const query = new URLSearchParams({ tzOffset: String(input.tzOffset ?? 0) });
+    for (const key of ["days", "from", "to", "projectId", "cli", "runtime", "scope"] as const) {
+      const value = input[key];
+      if (value) query.set(key, String(value));
+    }
     return this.request<UsageSummary>(`/api/usage?${query}`);
   }
 
@@ -921,6 +997,18 @@ export class ApiClient {
     await this.request(`/api/projects/${encodeURIComponent(projectId)}/workspace${runner}`, { method: "DELETE" });
   }
 
+  // --- research ---
+
+  /** The project's researches by Claude, newest first. */
+  async listResearch(projectId: string) {
+    return (await this.request<{ research: ResearchSummary[] }>(`${projectPath(projectId)}/research`)).research;
+  }
+
+  /** Stop on a research's card: it ends with what it wrote so far. */
+  async researchAction(projectId: string, researchId: string, action: ResearchAction) {
+    await this.request(`${projectPath(projectId)}/research/${encodeURIComponent(researchId)}/${action}`, { method: "POST", body: {} });
+  }
+
   // --- artifacts ---
 
   private artifactsPath(projectId: string, artifactId?: string) {
@@ -983,6 +1071,60 @@ export class ApiClient {
 
   async deleteRoutine(projectId: string, routineId: string) {
     await this.request(this.routinesPath(projectId, routineId), { method: "DELETE" });
+  }
+
+  // --- home coordinator ---
+
+  /** The person's home chat; before: a page of older messages ending before that point. */
+  homeChat(before?: number) {
+    return this.request<HomeChat & { before: number | null }>(`/api/home${before ? `?before=${before}` : ""}`);
+  }
+
+  /** With `mention`, the message goes straight to that project's chat (or thread) instead of the home coordinator. */
+  postHome(body: string, mention?: HomePost["mention"]) {
+    return this.request<HomeChat>("/api/home/messages", { method: "POST", body: { body, ...(mention && { mention }) } });
+  }
+
+  retryHome() {
+    return this.request<HomeChat>("/api/home/retry", { method: "POST", body: {} });
+  }
+
+  /** While the question waits for the computer: answers it once with the server's model. */
+  askHomeServer() {
+    return this.request<HomeChat>("/api/home/ask-server", { method: "POST", body: {} });
+  }
+
+  sendHomeForward(messageId: string, input: HomeForwardSend = {}) {
+    return this.request<HomeChat>(`/api/home/forwards/${encodeURIComponent(messageId)}/send`, { method: "POST", body: input });
+  }
+
+  dismissHomeForward(messageId: string) {
+    return this.request<HomeChat>(`/api/home/forwards/${encodeURIComponent(messageId)}/dismiss`, { method: "POST", body: {} });
+  }
+
+  writeHomeSummary() {
+    return this.request<HomeChat>("/api/home/summary", { method: "POST", body: {} });
+  }
+
+  /** Cards waiting for people across the person's projects, oldest first. */
+  async homeCards() {
+    return (await this.request<{ cards: HomeCard[] }>("/api/home/cards")).cards;
+  }
+
+  async pickHomeCard(input: HomeCardPick) {
+    await this.request("/api/home/cards/pick", { method: "POST", body: input });
+  }
+
+  homeSettings() {
+    return this.request<HomeSettings>("/api/home/settings");
+  }
+
+  setHomeAgent(input: HomeAgentInput) {
+    return this.request<HomeSettings>("/api/home/settings/agent", { method: "PUT", body: input });
+  }
+
+  setHomeSummary(input: HomeSummarySettings) {
+    return this.request<HomeSettings>("/api/home/settings/summary", { method: "PUT", body: input });
   }
 
   // --- notifications ---

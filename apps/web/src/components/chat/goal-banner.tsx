@@ -1,15 +1,29 @@
 import { useI18n } from "@myrel/i18n/react";
-import { type Goal, GOAL_MAX_THREADS } from "@myrel/protocol";
+import { BUDGET_WARN, budgetShare, DEFAULT_GOAL_BUDGET, type Goal, GOAL_MAX_THREADS, type UsageBudget } from "@myrel/protocol";
 import { Square, Target } from "lucide-react";
-import { formatDateTime } from "../../lib/format";
+import { useState } from "react";
+import { formatDateTime, useFormat } from "../../lib/format";
+import { Button, GhostButton } from "../../lib/ui";
+import { BudgetInputs } from "../budget-inputs";
 import { useConfirm } from "../ui/confirm";
 
 /**
  * Above the project chat while a standing goal is open: what the coordinator keeps working toward
  * by itself, until when, and a way for any member to stop it.
  */
-export function GoalBanner({ goal, onStop }: { goal: Goal; onStop: () => void }) {
+export function GoalBanner({ goal, onStop, onBudget }: { goal: Goal; onStop: () => void; onBudget: (budget: UsageBudget | null) => void }) {
   const { t, locale } = useI18n();
+  const fmt = useFormat();
+  const [draft, setDraft] = useState<UsageBudget | null>(null);
+  const share = budgetShare(goal.budget, goal.spent);
+  const used = goal.budget
+    ? [
+        goal.budget.tokens !== null && t("budget.tokensUsed", { used: fmt.tokens(goal.spent.tokens), limit: fmt.tokens(goal.budget.tokens) }),
+        goal.budget.costMicros !== null && t("budget.costUsed", { used: fmt.cost(goal.spent.costMicros), limit: fmt.cost(goal.budget.costMicros) }),
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : null;
   const confirm = useConfirm();
   const stop = async () => {
     if (await confirm({ title: t("goal.stopTitle"), body: t("goal.stopConfirm"), action: t("goal.stop") })) onStop();
@@ -22,7 +36,42 @@ export function GoalBanner({ goal, onStop }: { goal: Goal; onStop: () => void })
         <p className="line-clamp-2 text-subtle" title={goal.text}>
           {goal.text}
         </p>
-        <p className="mt-0.5 text-xs text-muted">{t("goal.threads", { count: String(goal.threads), max: String(GOAL_MAX_THREADS) })}</p>
+        <p className="mt-0.5 text-xs text-muted">
+          {t("goal.threads", { count: String(goal.threads), max: String(GOAL_MAX_THREADS) })}
+          {used && (
+            <>
+              {" · "}
+              <span className={share !== null && share >= BUDGET_WARN ? "text-warn" : undefined}>{t("budget.goalLine", { used })}</span>
+            </>
+          )}
+          {!draft && (
+            <>
+              {" · "}
+              <button type="button" onClick={() => setDraft(goal.budget ?? DEFAULT_GOAL_BUDGET)} className="rounded text-link hover:underline">
+                {goal.budget ? t("budget.edit") : t("budget.goalEdit")}
+              </button>
+            </>
+          )}
+        </p>
+        {draft && (
+          <div className="mt-2 max-w-sm space-y-2">
+            <BudgetInputs value={draft} onChange={setDraft} />
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                onClick={() => {
+                  onBudget(draft.tokens === null && draft.costMicros === null ? null : draft);
+                  setDraft(null);
+                }}
+              >
+                {t("budget.save")}
+              </Button>
+              <GhostButton type="button" onClick={() => setDraft(null)}>
+                {t("common.cancel")}
+              </GhostButton>
+            </div>
+          </div>
+        )}
       </div>
       <button
         type="button"

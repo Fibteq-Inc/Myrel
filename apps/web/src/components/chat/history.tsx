@@ -49,6 +49,11 @@ export function useHistoryWindow<T extends { id: string }>(items: T[], earlier?:
     /** Something is above what is drawn: held here or still on the server. */
     more: start > 0 || !!earlier?.hasEarlier,
     loading,
+    /** Draws every message from `id` on, when it is held above what is drawn. */
+    reveal: (id: string) => {
+      const i = items.findIndex((m) => m.id === id);
+      if (i >= 0 && i < start) setExtra((n) => n + (start - i));
+    },
     /** Draws the page above; `from` is an element inside the scroll area. */
     showEarlier: (from: HTMLElement) => {
       if (loading) return;

@@ -3,7 +3,7 @@ title: Settings
 description: Your profile, password, language, theme and model keys.
 ---
 
-Open **Settings** with the gear icon at the bottom of the left rail.
+Open **Settings** with the gear icon at the bottom of the sidebar.
 
 ![Account settings](../../../assets/screenshots/settings-account.png)
 
@@ -18,7 +18,7 @@ Open **Settings** with the gear icon at the bottom of the left rail.
 
 ## Model keys
 
-Bring your own Fireworks, Anthropic or OpenAI key: **Model keys** → **Add a key**. Then pick it in a project's **Project settings** → **Model and key**. On the hosted service, projects with their own key don't count toward plan limits.
+Bring your own Fireworks, Anthropic or OpenAI key: **Model keys** → **Add a key**. Then pick it in a project's **Project settings** → **Models**, under **Server and cloud**. On the hosted service, projects with their own key don't count toward plan limits.
 
 ## Invitations
 

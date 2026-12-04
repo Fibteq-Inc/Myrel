@@ -14,8 +14,8 @@ const ShellContext = createContext<Shell>({ navOpen: false, setNavOpen: () => {}
 export const useShell = () => useContext(ShellContext);
 
 /**
- * App frame: the icon rail, then whatever the route puts beside it (usually a
- * sidebar and a main pane). On phones the rail and sidebar slide in as a drawer.
+ * App frame: the app sidebar, then whatever the route puts beside it. Below the lg breakpoint the
+ * sidebar slides in as a drawer.
  */
 export function AppShell({ rail, banner, children }: { rail: ReactNode; banner?: ReactNode; children: ReactNode }) {
   const t = useT();
@@ -32,7 +32,7 @@ export function AppShell({ rail, banner, children }: { rail: ReactNode; banner?:
         <div className="flex min-h-0 flex-1 overflow-hidden">
           <div
             className={cn(
-              "fixed inset-y-0 left-0 z-40 flex transition-transform duration-200 md:static md:z-50 md:translate-x-0",
+              "fixed inset-y-0 left-0 z-40 flex transition-transform duration-200 lg:static lg:z-50 lg:translate-x-0",
               navOpen ? "translate-x-0" : "-translate-x-full",
             )}
           >
@@ -43,7 +43,7 @@ export function AppShell({ rail, banner, children }: { rail: ReactNode; banner?:
               type="button"
               aria-label={t("shell.closeMenu")}
               onClick={() => setNavOpen(false)}
-              className="fixed inset-0 z-30 bg-black/60 md:hidden"
+              className="fixed inset-0 z-30 bg-black/60 lg:hidden"
             />
           )}
           <div className="flex min-w-0 flex-1">{children}</div>
@@ -53,12 +53,12 @@ export function AppShell({ rail, banner, children }: { rail: ReactNode; banner?:
   );
 }
 
-/** Opens the drawer on phones. */
+/** Opens the sidebar drawer, below the lg breakpoint. */
 export function NavToggle() {
   const { setNavOpen } = useShell();
   const t = useT();
   return (
-    <IconButton type="button" aria-label={t("shell.openMenu")} onClick={() => setNavOpen(true)} className="-ml-1.5 md:hidden">
+    <IconButton type="button" aria-label={t("shell.openMenu")} onClick={() => setNavOpen(true)} className="-ml-1.5 lg:hidden">
       <MenuIcon size={18} />
     </IconButton>
   );

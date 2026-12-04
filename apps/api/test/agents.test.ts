@@ -1,8 +1,9 @@
-import { formatPlan, formatPlanUpdate, isPlanMessage, type Message, type Project, type ServerEvent, type Thread, type UsageSummary } from "@myrel/protocol";
+import { decisionsIn, formatPlan, formatPlanUpdate, isPlanMessage, type Message, type Project, type ServerEvent, type Thread, type UsageSummary } from "@myrel/protocol";
 import { getAgentByName } from "agents";
 import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
-import { coordinatorPrompt } from "../src/agents/coordinator";
+import { coordinatorPrompt, fitCoordinatorPrompt } from "../src/agents/coordinator";
+import type { ProjectAgent } from "../src/agents/project-agent";
 import { agentProject, api, type Play, signUp, until } from "./fake-agent";
 import { type FakeRequest, resetFakeModel, setFakeModel } from "./fake-llm";
 
@@ -161,6 +162,7 @@ describe("coordinator and thread agent", () => {
     ws.close();
   }, 15_000);
 
+  // A whole thread turn of seven tool calls: about a second locally, past the default 5 s on a busy CI runner.
   it("notes plan steps added while the plan card sits further up, one note for changes in a row", async () => {
     setFakeModel((req) => {
       if (req.turns > 1) return { text: "", toolCalls: [] };
@@ -206,7 +208,7 @@ describe("coordinator and thread agent", () => {
     // The notes are the plan's bookkeeping, not replies.
     expect(ctx.messages.filter((m) => m.authorId === "thread-agent" && !isPlanMessage(m.body))).toHaveLength(2);
     ws.close();
-  });
+  }, 15_000);
 
   it("opens a new plan card under the new ask when a resolved thread gets more work", async () => {
     setFakeModel((req) => {
@@ -261,7 +263,8 @@ describe("coordinator and thread agent", () => {
     expect(prompts[1]).toContain("## Your plan from the earlier round");
     expect(prompts[2]).toContain("## Your current plan, as the thread shows it\nFix\n\n✓ Tests");
     ws.close();
-  });
+    // Three turns in a row: about 1.5 s alone, past 5 s on a busy CI runner.
+  }, 15_000);
 
   it("refuses to open a thread on a person's message without an acknowledgement line", async () => {
     setFakeModel((req) => {
@@ -438,6 +441,37 @@ describe("coordinator and thread agent", () => {
     ws.close();
   });
 
+  it("tells the coordinator a thread waiting on it runs no turn, though its status still says working", async () => {
+    const prompts: string[] = [];
+    setFakeModel((req) => {
+      if (req.turns > 1) return { text: "", toolCalls: [] };
+      prompts.push(req.prompt);
+      // The request is left unanswered, so the thread stays waiting on the coordinator.
+      if (req.prompt.includes("Requests from thread agents")) return { text: "", toolCalls: [] };
+      const id = newMessageId(req.prompt);
+      return id && req.prompt.includes("render the cliff")
+        ? { text: "", toolCalls: [call("start_thread", { message_id: id, title: "Cliff shots", instructions: "Render the cliff.", project_ack: "On it." })] }
+        : { text: "", toolCalls: [] };
+    });
+    const play: Play = async (turn) => {
+      await turn.call("request_coordinator", { kind: "routing", reason: "Give me the shared editor when it is free." });
+    };
+    const { ws, agent } = await setup(play);
+    ws.send(JSON.stringify({ type: "message.send", body: "render the cliff" }));
+    const thread: Thread = await until(async () => (await agent.listThreads())[0], "thread");
+    await until(() => (prompts.some((p) => p.includes("Requests from thread agents")) ? true : null), "the request");
+    const agentOf = await getAgentByName(env.THREAD_AGENT, thread.id);
+    await until(async () => ((await agentOf.turnState()) === "idle" ? true : null), "thread turn over");
+    expect((await agent.getThread(thread.id))?.status).toBe("working");
+
+    ws.send(JSON.stringify({ type: "message.send", body: "what is running now?" }));
+    const asked = await until(() => prompts.find((p) => p.includes("what is running now?")) ?? null, "coordinator turn");
+    expect(asked).toContain(`[${thread.id}] "Cliff shots" · working · started on`);
+    expect(asked).toContain("no turn running now: it is idle, waiting for your answer or note");
+    expect(asked).not.toContain("a turn is running now");
+    ws.close();
+  });
+
   it("keeps a thread on its person's computer when the coordinator passes it news nobody asked for in the chat", async () => {
     setFakeModel((req) => {
       if (req.turns > 1) return { text: "", toolCalls: [] };
@@ -463,6 +497,43 @@ describe("coordinator and thread agent", () => {
     await until(async () => (await bodies()).includes("Continuing on the computer."), "the follow-up turn on the computer");
     expect(turns).toHaveLength(2);
     expect(turns[1]!.prompt).toContain("The other side agreed.");
+    ws.close();
+  });
+
+  it("keeps a thread on its person's computer when the coordinator follows it up from a routine it made itself", async () => {
+    let threadId = "";
+    setFakeModel((req) => {
+      if (req.turns > 1) return { text: "", toolCalls: [] };
+      if (req.prompt.includes("## Routines that just ran")) {
+        // Its own check-in ran: it nudges the open thread instead of starting one.
+        return { text: "", toolCalls: [call("message_thread", { thread_id: threadId, note: "Your turn with the editor.", project_ack: "Nudged it." })] };
+      }
+      const id = newMessageId(req.prompt);
+      return id
+        ? { text: "", toolCalls: [call("start_thread", { message_id: id, title: "Screens", instructions: "Take the screenshots.", project_ack: "On it." })] }
+        : { text: "", toolCalls: [] };
+    });
+    const play: Play = async (turn, index) => {
+      await turn.call("reply", { text: index === 0 ? "Waiting for the editor." : "Taking them on the computer." });
+    };
+    const { ws, agent, turns } = await setup(play);
+    ws.send(JSON.stringify({ type: "message.send", body: "take the screenshots" }));
+    const thread: Thread = await until(async () => (await agent.listThreads())[0], "thread");
+    threadId = thread.id;
+    const bodies = async () => ((await agent.getThreadContext(thread.id))?.messages ?? []).map((m: Message) => m.body);
+    await until(async () => (await bodies()).includes("Waiting for the editor.") || null, "the first turn");
+    const threadAgent = await getAgentByName(env.THREAD_AGENT, thread.id);
+    await until(async () => ((await threadAgent.turnState()) === "idle" ? true : null), "first turn over");
+
+    const routine = await agent.createRoutine(
+      { name: "Check in", prompt: "Look at the open threads.", target: { kind: "coordinator" }, schedule: { kind: "once", at: new Date(Date.now() + 3600_000).toISOString() } },
+      "agent",
+    );
+    await agent.runRoutineNow(routine.id);
+    // Not a turn for nobody in the cloud: the same computer, for the person the thread works for.
+    await until(async () => (await bodies()).includes("Taking them on the computer.") || null, "the follow-up turn on the computer");
+    expect(turns).toHaveLength(2);
+    expect(turns[1]!.prompt).toContain("Your turn with the editor.");
     ws.close();
   });
 
@@ -530,8 +601,10 @@ describe("coordinator and thread agent", () => {
       else if (index === 1) {
         expect(turn.prompt).toContain('The coordinator answered your question "Open a PR?"');
         await ask("Which color?");
-      } else if (index === 2) await ask("Ship it?");
-      else await ask("Delete the branch?", { ask_person: true });
+      } else if (index === 2) {
+        expect(turn.prompt).toContain('(picked on the card "Which color?" in [');
+        await ask("Ship it?");
+      } else await ask("Delete the branch?", { ask_person: true });
     };
 
     const { ws, agent, turns } = await setup(play);
@@ -559,19 +632,132 @@ describe("coordinator and thread agent", () => {
     expect(colorCard.body.startsWith("Renkler için daha önce verilmiş bir karar yok.\n\n```decision")).toBe(true);
     await until(async () => ((await agent.getThread(thread.id))?.status === "review_ready" ? true : null), "waiting on the person");
 
+    // A tap answers its own card: the server keeps which one (with its question, whatever the client said).
+    ws.send(
+      JSON.stringify({ type: "message.send", threadId: thread.id, body: "Yes", pick: { messageId: colorCard.id, card: 0, question: "forged" } }),
+    );
+    const tapped = await until(async () => (await messages()).find((m) => m.body === "Yes") ?? null, "the tap");
+    expect(tapped.pick).toEqual({ messageId: colorCard.id, card: 0, question: "Which color?" });
+
     // Left alone by the coordinator: the card still reaches the person when its turn ends.
-    ws.send(JSON.stringify({ type: "message.send", threadId: thread.id, body: "Blue" }));
     const shipCard = await until(card("Ship it?"), "the card the coordinator skipped");
     expect(shipCard.body.startsWith("```decision")).toBe(true);
 
-    // Only the person can answer: straight to them, without the coordinator.
-    ws.send(JSON.stringify({ type: "message.send", threadId: thread.id, body: "go" }));
+    // Only the person can answer: straight to them, without the coordinator. A pick naming no option
+    // of an agent's own card is the person's own words.
+    ws.send(JSON.stringify({ type: "message.send", threadId: thread.id, body: "go", pick: { messageId: shipCard.id, card: 0 } }));
     await until(card("Delete the branch?"), "the card for the person");
     // The card is posted before the tool's answer gets back to the agent.
     await until(() => answers.length === 4 || null, "the agent's answer");
-    expect(answers[3]).toContain("The person's choice will arrive");
+    expect(answers[3]).toContain("The person's choice arrives as their message");
+    expect((await messages()).find((m) => m.body === "go")?.pick).toEqual({ messageId: shipCard.id, card: 0, question: "Ship it?", own: true });
     expect(questions.some((q) => q.includes("Delete the branch?"))).toBe(false);
     expect(turns).toHaveLength(4);
+    ws.close();
+  }, 20_000);
+
+  it("settles questions asked together one by one and wakes the agent once with every answer", async () => {
+    setFakeModel((req) => {
+      if (req.turns > 1) return { text: "", toolCalls: [] };
+      if (req.prompt.includes("## Questions from thread agents")) {
+        // Each question on its own: one the project settles, the others for the person.
+        const asked = [...req.prompt.matchAll(/- Question \[(qst_[0-9A-Z]{26})\][^\n]*\n\s+([^\n]+)/g)];
+        return {
+          text: "",
+          toolCalls: asked.map(([, id, question]) =>
+            question === "Open a PR?"
+              ? call("answer_question", { question_id: id, answer: "Yes", source: "proje talimatı" })
+              : call("ask_person", { question_id: id, ...(question === "Which color?" && { note: "Renk için bir karar yok." }) }),
+          ),
+        };
+      }
+      const id = newMessageId(req.prompt);
+      return id
+        ? { text: "", toolCalls: [call("start_thread", { message_id: id, title: "Button", instructions: "Fix the button.", project_ack: "On it." })] }
+        : { text: "", toolCalls: [] };
+    });
+    const yesNo = [{ label: "Yes", consequence: "" }, { label: "No", consequence: "" }];
+    const colors = [{ label: "Blue", consequence: "" }, { label: "Red", consequence: "" }];
+    const answers: string[] = [];
+    const play: Play = async (turn, index) => {
+      if (index > 0) return;
+      const result = await turn.call("ask_decision", {
+        question: "Open a PR?",
+        options: yesNo,
+        recommended: 0,
+        context: "Three things before I start.",
+        more_questions: [
+          { question: "Which color?", options: colors, recommended: 0 },
+          { question: "Ship it?", options: yesNo },
+        ],
+      });
+      answers.push(result.text);
+    };
+    const { ws, agent, turns } = await setup(play);
+    ws.send(JSON.stringify({ type: "message.send", body: "fix the button" }));
+    const thread: Thread = await until(async () => (await agent.listThreads())[0], "thread");
+    const messages = async () => ((await agent.getThreadContext(thread.id))?.messages ?? []) as Message[];
+
+    // The two the coordinator passed on reach the person in one card, its line above them.
+    const card = await until(async () => (await messages()).find((m) => m.body.includes('"question": "Ship it?"')) ?? null, "the card");
+    expect(card.body.startsWith("Renk için bir karar yok.\n\nThree things before I start.\n\n```decision")).toBe(true);
+    expect(card.body).toContain('"question": "Which color?"');
+    expect(card.body).not.toContain('"question": "Open a PR?"');
+    expect((await messages()).some((m) => m.relay?.kind === "answer" && m.relay.note.includes("Open a PR?"))).toBe(true);
+    expect(answers[0]).toContain("settles each question on its own");
+    await until(async () => ((await agent.getThread(thread.id))?.status === "review_ready" ? true : null), "waiting on the person");
+    // The coordinator's answer alone did not wake the agent.
+    expect(turns).toHaveLength(1);
+
+    // One answer of two waits for the other.
+    ws.send(JSON.stringify({ type: "message.send", threadId: thread.id, body: "Red", pick: { messageId: card.id, card: 0 } }));
+    await until(async () => ((await messages()).some((m) => m.body === "Red") ? true : null), "the first answer");
+    await new Promise((r) => setTimeout(r, 300));
+    expect(turns).toHaveLength(1);
+
+    ws.send(JSON.stringify({ type: "message.send", threadId: thread.id, body: "No", pick: { messageId: card.id, card: 1 } }));
+    await until(() => (turns.length === 2 ? true : null), "the agent's turn with every answer");
+    const prompt = turns[1]!.prompt;
+    expect(prompt).toContain('The coordinator answered your question "Open a PR?"');
+    expect(prompt).toContain('(picked on the card "Which color?" in [');
+    expect(prompt).toContain('(picked on the card "Ship it?" in [');
+    await new Promise((r) => setTimeout(r, 300));
+    expect(turns).toHaveLength(2);
+    ws.close();
+  }, 20_000);
+
+  it("takes the person's own words on an agent's card and lets them change the answer", async () => {
+    setFakeModel((req) => {
+      if (req.turns > 1) return { text: "", toolCalls: [] };
+      const id = newMessageId(req.prompt);
+      return id
+        ? { text: "", toolCalls: [call("start_thread", { message_id: id, title: "Button", instructions: "Fix the button.", project_ack: "On it." })] }
+        : { text: "", toolCalls: [] };
+    });
+    const colors = [{ label: "Blue", consequence: "" }, { label: "Red", consequence: "" }];
+    const play: Play = async (turn, index) => {
+      // Myrel marks it as the agent's own, whatever the agent sends.
+      if (index === 0) await turn.call("ask_decision", { question: "Which color?", options: colors, ask_person: true, fromAgent: false });
+    };
+    const { ws, agent, turns } = await setup(play);
+    ws.send(JSON.stringify({ type: "message.send", body: "fix the button" }));
+    const thread: Thread = await until(async () => (await agent.listThreads())[0], "thread");
+    const messages = async () => ((await agent.getThreadContext(thread.id))?.messages ?? []) as Message[];
+    const card = await until(async () => (await messages()).find((m) => m.body.includes('"question": "Which color?"')) ?? null, "the card");
+    expect(decisionsIn(card.body)[0]?.fromAgent).toBe(true);
+    // The thread counts it as waiting for the person, even while its agent works, until it is answered.
+    expect((await agent.getThread(thread.id))?.summary?.waiting).toBe(1);
+
+    ws.send(JSON.stringify({ type: "message.send", threadId: thread.id, body: "Green, like the logo", pick: { messageId: card.id, card: 0 } }));
+    await until(() => (turns.length === 2 ? true : null), "the turn with the person's own answer");
+    expect((await agent.getThread(thread.id))?.summary?.waiting).toBe(0);
+    expect(turns[1]!.prompt).toContain('(answered the card "Which color?" in [' + card.id + "] in their own words) Green, like the logo");
+
+    ws.send(JSON.stringify({ type: "message.send", threadId: thread.id, body: "Red", pick: { messageId: card.id, card: 0 } }));
+    await until(() => (turns.length === 3 ? true : null), "the turn with the changed answer");
+    const changed = (await messages()).find((m) => m.body === "Red");
+    expect(changed?.pick).toEqual({ messageId: card.id, card: 0, question: "Which color?", was: "Green, like the logo" });
+    expect(turns[2]!.prompt).toContain('(changed their answer: picked on the card "Which color?" in [' + card.id + '], which they had answered with "Green, like the logo";');
     ws.close();
   }, 20_000);
 
@@ -603,6 +789,7 @@ describe("coordinator and thread agent", () => {
       return t?.status === "review_ready" ? t : null;
     }, "waiting on the person");
     expect(waiting.resolved).toBe(false);
+    expect(waiting.needs).toBe("review");
     expect(refusals[0]).toContain("Not resolved");
 
     ws.send(JSON.stringify({ type: "message.send", threadId: waiting.id, body: "looks good, thanks" }));
@@ -859,7 +1046,7 @@ describe("coordinator and thread agent", () => {
           ],
         };
       }
-      if (req.prompt.includes("No thread is open and the standing goal is still open")) {
+      if (req.prompt.includes("No thread is working now (none is open, or every open one is idle with no turn running) and the standing goal is still open")) {
         return req.prompt.includes('"Part two"')
           ? { text: "", toolCalls: [call("finish_goal", { summary: "İki bölüm de bitti." })] }
           : { text: "", toolCalls: [call("post_message", { text: "Sırada ikinci bölüm var." })] };
@@ -887,7 +1074,7 @@ describe("coordinator and thread agent", () => {
     await finish(one);
     await agent.coordinatorTurn();
     expect(prompts.at(-1)).toContain("## Standing goal");
-    expect(prompts.at(-1)).toContain("No thread is open and the standing goal is still open");
+    expect(prompts.at(-1)).toContain("No thread is working now (none is open, or every open one is idle with no turn running) and the standing goal is still open");
     expect(prompts.at(-1)).toContain(`- Thread [${one.id}] "Part one" finished at`);
     const chat = async () => (await agent.getMessagesAfter(0)).messages.filter((m: Message) => m.threadId === null);
     expect((await chat()).map((m: Message) => m.body)).toContain("Sırada ikinci bölüm var.");
@@ -923,6 +1110,36 @@ describe("coordinator and thread agent", () => {
     ws.close();
   });
 
+  it("ends a standing goal once its budget is used up by the threads it opened", async () => {
+    setFakeModel((req) => {
+      if (req.turns > 1 || !isCoordinator(req)) return { text: "", toolCalls: [] };
+      const id = newMessageId(req.prompt);
+      return id
+        ? {
+            text: "",
+            toolCalls: [
+              call("set_goal", { message_id: id, goal: "Keep going.", line: "Devam ediyorum.", budget_tokens: 10_000 }),
+              call("start_thread", { message_id: id, title: "Solo", instructions: "Solo", project_ack: "On it." }),
+            ],
+          }
+        : { text: "", toolCalls: [] };
+    });
+    const { ws, agent } = await setup(async () => {});
+    ws.send(JSON.stringify({ type: "message.send", body: "Keep going until morning" }));
+    const solo = await until(async () => (await agent.listThreads())[0] ?? null, "thread");
+    expect((await agent.getGoal())!.budget).toEqual({ tokens: 10_000, costMicros: null });
+    const before = (await agent.getGoal())!.spent.tokens;
+    // The coordinator's own turns count too (the fake model's calls use 1,100 tokens each).
+    const stats = { model: "", durationMs: 1, calls: 0, inputTokens: 9000, cachedInputTokens: 0, outputTokens: 1000, costMicros: null, runtime: "local" as const, harness: "claude" };
+    await agent.sendMessage({ threadId: solo.id, authorKind: "agent", authorId: "thread-agent", body: "Halfway.", stats });
+    await until(async () => (await agent.getGoal()) === null || null, "the goal to end");
+    const chat = (await agent.getMessagesAfter(0)).messages.filter((m: Message) => m.threadId === null);
+    expect(chat.some((m: Message) => m.body.includes("its budget ran out"))).toBe(true);
+    expect(before).toBeGreaterThan(0);
+    expect(before).toBeLessThan(10_000);
+    ws.close();
+  }, 20_000);
+
   it("ends a standing goal after wakes that start no work", async () => {
     setFakeModel((req) => {
       if (req.turns > 1 || !isCoordinator(req)) return { text: "", toolCalls: [] };
@@ -955,6 +1172,139 @@ describe("coordinator and thread agent", () => {
     expect(await agent.getGoal()).toBeNull();
     const chat = (await agent.getMessagesAfter(0)).messages.filter((m: Message) => m.threadId === null);
     expect(chat.at(-1)!.body).toContain("The standing goal ended");
+    ws.close();
+  }, 20_000);
+
+  it("wakes the coordinator for its goal when the open threads all sit idle, waiting on it", async () => {
+    const prompts: string[] = [];
+    setFakeModel((req) => {
+      if (req.turns > 1 || !isCoordinator(req)) return { text: "", toolCalls: [] };
+      prompts.push(req.prompt);
+      const id = newMessageId(req.prompt);
+      if (id) {
+        return {
+          text: "",
+          toolCalls: [
+            call("set_goal", { message_id: id, goal: "Take the screenshots.", line: "Sabaha kadar devam ediyorum." }),
+            call("start_thread", { message_id: id, title: "Screens", instructions: "Take the screenshots.", project_ack: "Başlıyorum." }),
+          ],
+        };
+      }
+      const waiting = /\[(thr_[0-9A-Z]{26})\][^\n]*no turn running now/.exec(req.prompt)?.[1];
+      return req.prompt.includes("No thread is working now") && waiting
+        ? { text: "", toolCalls: [call("message_thread", { thread_id: waiting, note: "GPU sende." })] }
+        : { text: "", toolCalls: [] };
+    });
+    // The thread ends its turn open, waiting on a note from the coordinator, as people saw it do.
+    const { ws, agent } = await setup(async (turn) => {
+      await turn.call("reply", { text: turn.prompt.includes("GPU sende") ? "Taking them now." : "I wait until the coordinator writes GPU sende." });
+    });
+    ws.send(JSON.stringify({ type: "message.send", body: "Ekran görüntülerini sabaha kadar bitir" }));
+    const screens = await until(async () => (await agent.listThreads())[0] ?? null, "thread");
+    const replies = async () => (await agent.getMessagesAfter(0)).messages.filter((m: Message) => m.threadId === screens.id).map((m: Message) => m.body);
+    await until(async () => ((await replies()).some((b: string) => b.includes("I wait until")) ? true : null), "waits");
+    const looks = () =>
+      runInDurableObject(agent as unknown as DurableObjectStub, (instance: ProjectAgent) => instance.getSchedules().filter((x) => x.callback === "idleCheck").length);
+    await until(async () => ((await looks()) > 0 ? true : null), "idle look scheduled");
+
+    // The thread is still open, so the old check never woke the goal: nothing ran, the goal slept for good.
+    expect((await agent.getThread(screens.id))?.resolved).toBe(false);
+    await agent.idleCheck();
+    await agent.coordinatorTurn();
+    expect(prompts.at(-1)).toContain("No thread is working now");
+    expect(prompts.at(-1)).toContain(`[${screens.id}]`);
+    await until(async () => ((await replies()).includes("Taking them now.") ? true : null), "note reached the thread");
+    // Waking the waiting thread is the goal's work: the idle count does not grow.
+    expect(await agent.getGoal()).toMatchObject({ wakes: 1, idle: 0 });
+    ws.close();
+  }, 20_000);
+
+  it("without a goal, wakes the coordinator once to pass a note to a thread idle and waiting on it", async () => {
+    const prompts: string[] = [];
+    const tools: string[][] = [];
+    setFakeModel((req) => {
+      if (req.turns > 1 || !isCoordinator(req)) return { text: "", toolCalls: [] };
+      prompts.push(req.prompt);
+      tools.push(req.tools);
+      const id = newMessageId(req.prompt);
+      if (id) {
+        return { text: "", toolCalls: [call("start_thread", { message_id: id, title: "Screens", instructions: "Take the screenshots.", project_ack: "Başlıyorum." })] };
+      }
+      const waiting = /\[(thr_[0-9A-Z]{26})\][^\n]*no turn running now/.exec(req.prompt)?.[1];
+      return req.prompt.includes("no standing goal is open") && waiting
+        ? { text: "", toolCalls: [call("message_thread", { thread_id: waiting, note: "GPU sende.", project_ack: "Not geçildi." })] }
+        : { text: "", toolCalls: [] };
+    });
+    const { ws, agent } = await setup(async (turn) => {
+      await turn.call("reply", { text: turn.prompt.includes("GPU sende") ? "Taking them now." : "I wait until the coordinator writes GPU sende." });
+    });
+    ws.send(JSON.stringify({ type: "message.send", body: "Ekran görüntülerini al" }));
+    const screens = await until(async () => (await agent.listThreads())[0] ?? null, "thread");
+    const replies = async () => (await agent.getMessagesAfter(0)).messages.filter((m: Message) => m.threadId === screens.id).map((m: Message) => m.body);
+    await until(async () => ((await replies()).some((b: string) => b.includes("I wait until")) ? true : null), "waits");
+    // The look counts only threads whose turn is over, not just their reply sent.
+    const turnOver = () =>
+      until(async () => ((await (await getAgentByName(env.THREAD_AGENT, screens.id)).turnState()) === "idle" ? true : null), "turn over");
+    await turnOver();
+    expect(await agent.getGoal()).toBeNull();
+
+    await agent.idleCheck();
+    await agent.coordinatorTurn();
+    const look = prompts.at(-1)!;
+    expect(look).toContain("no standing goal is open");
+    expect(look).toContain("I wait until the coordinator writes GPU sende.");
+    // It may only pass notes on: no new threads, nothing in the project chat.
+    expect(tools.at(-1)).toContain("message_thread");
+    expect(tools.at(-1)).not.toContain("start_thread");
+    expect(tools.at(-1)).not.toContain("post_message");
+    await until(async () => ((await replies()).includes("Taking them now.") ? true : null), "note reached the thread");
+    await turnOver();
+    const chat = (await agent.getMessagesAfter(0)).messages.filter((m: Message) => m.threadId === null);
+    expect(chat.map((m: Message) => m.body)).not.toContain("Not geçildi.");
+
+    // Idle again with new last words, it looks once more; with the same words, not again.
+    const looks = prompts.length;
+    await agent.idleCheck();
+    await agent.coordinatorTurn();
+    expect(prompts.length).toBe(looks + 1);
+    await agent.idleCheck();
+    await agent.coordinatorTurn();
+    expect(prompts.length).toBe(looks + 1);
+    ws.close();
+  }, 20_000);
+
+  it("leaves a standing goal asleep while a thread's turn still runs", async () => {
+    setFakeModel((req) => {
+      if (req.turns > 1 || !isCoordinator(req)) return { text: "", toolCalls: [] };
+      const id = newMessageId(req.prompt);
+      return id
+        ? {
+            text: "",
+            toolCalls: [
+              call("set_goal", { message_id: id, goal: "Keep going.", line: "Devam ediyorum." }),
+              call("start_thread", { message_id: id, title: "Long", instructions: "Long.", project_ack: "On it." }),
+            ],
+          }
+        : { text: "", toolCalls: [] };
+    });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const { ws, agent } = await setup(async (turn) => {
+      await turn.call("reply", { text: "Working on it." });
+      await held;
+    });
+    ws.send(JSON.stringify({ type: "message.send", body: "Keep going until morning" }));
+    const long = await until(async () => (await agent.listThreads())[0] ?? null, "thread");
+    await until(async () => (await agent.getMessagesAfter(0)).messages.some((m: Message) => m.threadId === long.id && m.body === "Working on it.") || null, "running");
+
+    await agent.idleCheck();
+    const { createdAt } = (await agent.getGoal())!;
+    await agent.goalCheck({ createdAt, repeat: true });
+    const inbox = await runInDurableObject(agent as unknown as DurableObjectStub, (_, state) =>
+      state.storage.sql.exec<{ kind: string }>("SELECT kind FROM coordinator_inbox").toArray(),
+    );
+    expect(inbox.filter((r) => r.kind === "goal")).toEqual([]);
+    release();
     ws.close();
   }, 20_000);
 
@@ -1085,6 +1435,63 @@ describe("coordinator and thread agent", () => {
     expect(prompt.trim().split("\n").at(-1)).toContain("[cmsg_A]");
   });
 
+  it("says in the coordinator's thread list which threads really run a turn now", () => {
+    const thread = (id: string, title: string, status: Thread["status"]) =>
+      ({ id, title, status, rootMessageId: "cmsg_R", resolved: false, createdAt: "", updatedAt: "" }) as unknown as Thread;
+    const prompt = coordinatorPrompt({
+      projectName: "P",
+      names: {},
+      chat: [],
+      threads: [thread("thr_A", "Runs", "working"), thread("thr_B", "Queued", "working"), thread("thr_C", "Waits", "working"), thread("thr_D", "Ready", "review_ready")],
+      turns: {
+        thr_A: { state: "running", label: "Bash: render" },
+        thr_B: { state: "queued", label: 'Queued: "Runs" is working in this folder' },
+        thr_C: { state: "idle" },
+        thr_D: { state: "idle" },
+      },
+      routines: [],
+      inbox: [],
+      knowledge: { instructions: "", memoryIndex: "", memory: [], files: [], moreFiles: 0 },
+      now: new Date("2026-10-23T09:30:05Z"),
+      defaultTimezone: "UTC",
+    });
+    expect(prompt).toContain('"Runs" · working · started on cmsg_R · a turn is running now\n');
+    expect(prompt).not.toContain("Bash: render");
+    expect(prompt).toContain('"Queued" · working · started on cmsg_R · a turn is due and waiting to start: Queued: "Runs" is working in this folder');
+    expect(prompt).toContain('"Waits" · working · started on cmsg_R · no turn running now: it is idle, waiting for your answer or note');
+    expect(prompt).toContain('"Ready" · review_ready · started on cmsg_R · no turn running now\n');
+  });
+
+  it("fits the coordinator's prompt for a CLI by leaving out the oldest chat messages, never a new one", () => {
+    const msg = (n: number) =>
+      ({ id: `cmsg_${n}`, threadId: null, authorKind: "user", authorId: "u1", body: `ask ${n} ${"x".repeat(2000)}`, createdAt: "2026-10-23T09:30:00.000Z", seq: n }) as Message;
+    const input = {
+      projectName: "P",
+      names: { u1: "İsmail" },
+      chat: Array.from({ length: 40 }, (_, i) => msg(i + 1)),
+      threads: [],
+      routines: [],
+      inbox: [{ kind: "message" as const, messageId: "cmsg_1" }, { kind: "message" as const, messageId: "cmsg_40" }],
+      knowledge: { instructions: "", memoryIndex: "", memory: [], files: [], moreFiles: 0 },
+      now: new Date("2026-10-23T09:30:05Z"),
+      defaultTimezone: "UTC",
+    };
+    const full = coordinatorPrompt(input);
+    expect(fitCoordinatorPrompt(input, full.length)).toBe(full);
+    const fitted = fitCoordinatorPrompt(input, 30_000);
+    expect(fitted.length).toBeLessThanOrEqual(30_000);
+    // The new ones stay, even the oldest; the oldest of the rest go first, and the prompt says so.
+    expect(fitted).toContain("ask 1 ");
+    expect(fitted).toContain("ask 40 ");
+    expect(fitted).not.toContain("ask 2 ");
+    expect(fitted).toContain("ask 39 ");
+    expect(fitted).toMatch(/\((\d+) older messages left out to fit\)/);
+    // As few as needed: one more message would not fit.
+    const omitted = Number(/\((\d+) older/.exec(fitted)![1]);
+    const kept = input.chat.filter((m, i) => m.id === "cmsg_1" || i >= omitted + 1);
+    expect(coordinatorPrompt({ ...input, chat: [input.chat[omitted]!, ...kept], omitted: omitted - 1 }).length).toBeGreaterThan(30_000);
+  });
+
   it("puts the time last in the coordinator's prompt, so turns share a prefix for the prompt cache", () => {
     const input = {
       projectName: "P",
@@ -1138,19 +1545,21 @@ describe("coordinator and thread agent", () => {
       (await (await api(`/api/usage?days=7&tzOffset=-180${query}`, { token })).json()) as UsageSummary;
     // Coordinator: start_thread, then stop. The thread's agent ran on the person's own CLI and account.
     const summary = await until(async () => {
-      const s = await usage();
+      const s = await usage("&cli=coordinator");
       return s.totals.calls === 2 ? s : null;
     }, "two metered calls");
     await until(async () => (await agent.getMessagesAfter(0)).messages.some((m: Message) => m.body === "Here it is."), "the reply");
 
     // The fake model reports 1000 input / 100 output tokens per call and auto has no built-in price.
-    expect(summary.totals).toEqual({
+    expect(summary.totals).toMatchObject({
       calls: 2,
       inputTokens: 2000,
       cachedInputTokens: 0,
       outputTokens: 200,
       costMicros: 0,
       unpricedCalls: 2,
+      turns: 1,
+      modelOutputTokens: 200,
     });
     // The thread's agent ran on the person's computer, so no sandbox time.
     expect(summary.sandbox).toEqual({ runs: 0, seconds: 0 });
