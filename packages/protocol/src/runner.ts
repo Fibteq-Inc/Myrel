@@ -186,6 +186,7 @@ export type RunnerCli = z.infer<typeof RunnerCli>;
  * "file.read" when its `worktrees` is false.
  * "coordinator": runs task.start's `coordinator` turns (ProjectSettings.coordinator): the CLI with none of
  * its built-in tools, in an empty folder of its own, with only Myrel's coordinator tools.
+ * "mkdir": makes a new folder inside the one being browsed in the folder picker ("dir.create").
  */
 export const RunnerFeature = z.enum([
   "folders",
@@ -209,6 +210,7 @@ export const RunnerFeature = z.enum([
   "cli-accounts",
   "shared-folder",
   "coordinator",
+  "mkdir",
 ]);
 
 /**
@@ -362,6 +364,21 @@ export const RunnerRequestId = z.string().min(1).max(64);
 /** A folder inside the one being browsed. */
 export const RunnerDir = z.object({ name: z.string().max(255), path: z.string().max(1024) });
 export type RunnerDir = z.infer<typeof RunnerDir>;
+
+/**
+ * A new folder's name, made from the folder picker: one name, not a path. The runner checks it again
+ * against its own system's rules.
+ */
+export const RunnerDirName = z
+  .string()
+  .trim()
+  .min(1)
+  .max(255)
+  .refine((name) => name !== "." && name !== ".." && !/[\\/\0]/.test(name), "A folder name cannot contain / or \\.");
+
+/** Makes a folder from the folder picker: `name` inside `path`. */
+export const RunnerDirCreateInput = z.object({ path: z.string().trim().min(1).max(1024), name: RunnerDirName });
+export type RunnerDirCreateInput = z.infer<typeof RunnerDirCreateInput>;
 
 /** One level of the computer's folders, as shown in the folder picker. */
 export const RunnerDirListing = z.object({
@@ -577,6 +594,11 @@ export const ServerToRunner = z.discriminatedUnion("type", [
   z.object({ type: z.literal("pong") }),
   /** List the folders inside `path` (the home folder when absent). Answered with "dirs". */
   z.object({ type: z.literal("dirs.list"), requestId: RunnerRequestId, path: z.string().max(1024).optional() }),
+  /**
+   * Make a folder named `name` inside `path`, from the folder picker (feature "mkdir"). Answered with
+   * "dirs": the new folder's listing, so the picker opens it.
+   */
+  z.object({ type: z.literal("dir.create"), requestId: RunnerRequestId, path: z.string().min(1).max(1024), name: RunnerDirName }),
   /** Share or stop sharing a folder, as asked in the web app. Answered with "folders". */
   z.object({ type: z.literal("folder.share"), requestId: RunnerRequestId, path: z.string().min(1).max(1024) }),
   z.object({ type: z.literal("folder.unshare"), requestId: RunnerRequestId, path: z.string().min(1).max(1024) }),

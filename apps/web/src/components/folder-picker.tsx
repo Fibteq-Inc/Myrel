@@ -2,7 +2,7 @@ import type { Translate } from "@myrel/i18n";
 import { useT } from "@myrel/i18n/react";
 import type { Runner } from "@myrel/protocol";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUp, Check, ChevronRight, Folder, Home } from "lucide-react";
+import { ArrowUp, Check, ChevronRight, Folder, FolderPlus, Home } from "lucide-react";
 import { useState } from "react";
 import { api, runnersQuery } from "../lib/api";
 import { Button, cn, errorMessage, GhostButton, IconButton } from "../lib/ui";
@@ -36,6 +36,9 @@ export function FolderPicker({
   // undefined: the computer's home folder.
   const [path, setPath] = useState<string | undefined>();
   const [typed, setTyped] = useState<string | null>(null);
+  // The new folder's name while one is being made here, null otherwise.
+  const [naming, setNaming] = useState<string | null>(null);
+  const canMake = runner.features.includes("mkdir");
   const listing = useQuery({
     queryKey: ["runners", runner.id, "dirs", path ?? ""],
     queryFn: () => api.listRunnerDirs(runner.id, path),
@@ -49,14 +52,30 @@ export function FolderPicker({
     },
   });
 
+  // A new folder opens at once: its listing comes back with the answer.
+  const make = useMutation({
+    mutationFn: ({ parent, name }: { parent: string; name: string }) => api.createRunnerDir(runner.id, parent, name),
+    onSuccess: (made, { parent }) => {
+      queryClient.setQueryData(["runners", runner.id, "dirs", made.path], made);
+      void queryClient.invalidateQueries({ queryKey: ["runners", runner.id, "dirs", parent] });
+      go(made.path);
+    },
+  });
+
   const current = listing.data;
   const shared = new Set(runner.folders.map((f) => f.path));
   // The home folder and the disk root are too broad to hand to a project.
   const tooBroad = !current || current.path === current.home || current.parent === null;
   const go = (next: string | undefined) => {
     setTyped(null);
+    setNaming(null);
     share.reset();
+    make.reset();
     setPath(next);
+  };
+  const create = () => {
+    const name = naming?.trim();
+    if (current && name && !make.isPending) make.mutate({ parent: current.path, name });
   };
 
   return (
@@ -82,6 +101,20 @@ export function FolderPicker({
         >
           <Home size={15} />
         </IconButton>
+        <IconButton
+          type="button"
+          aria-label={t("folderPicker.newFolderLabel")}
+          title={t("folderPicker.newFolder")}
+          aria-pressed={naming !== null}
+          className="size-8 flex-none"
+          disabled={!current}
+          onClick={() => {
+            make.reset();
+            setNaming((n) => (n === null ? "" : null));
+          }}
+        >
+          <FolderPlus size={15} />
+        </IconButton>
         <input
           aria-label={t("folderPicker.path")}
           value={typed ?? current?.path ?? path ?? ""}
@@ -95,6 +128,46 @@ export function FolderPicker({
           className="h-8 min-w-0 flex-1 rounded-lg border border-edge bg-rail px-2.5 font-mono text-[12px] text-fg outline-none focus:border-accent/70"
         />
       </div>
+
+      {naming !== null &&
+        (canMake ? (
+          <div className="flex items-center gap-1.5">
+            <Folder size={14} className="ml-1 flex-none text-subtle" aria-hidden="true" />
+            <input
+              aria-label={t("folderPicker.newFolderName")}
+              placeholder={t("folderPicker.newFolderName")}
+              value={naming}
+              autoFocus
+              maxLength={255}
+              onChange={(e) => {
+                make.reset();
+                setNaming(e.target.value);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  create();
+                } else if (e.key === "Escape") {
+                  // Only the name box closes, not the dialog around the picker.
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setNaming(null);
+                }
+              }}
+              spellCheck={false}
+              className="h-8 min-w-0 flex-1 rounded-lg border border-edge bg-rail px-2.5 text-[13px] text-fg outline-none focus:border-accent/70"
+            />
+            <GhostButton type="button" onClick={() => setNaming(null)}>
+              {t("folderPicker.cancel")}
+            </GhostButton>
+            <Button type="button" disabled={!naming.trim() || make.isPending} onClick={create}>
+              {make.isPending ? t("folderPicker.creating") : t("folderPicker.create")}
+            </Button>
+          </div>
+        ) : (
+          <p className="text-subtle">{t("folderPicker.mkdirUpdate", { command: "npx myrel-runner@latest update" })}</p>
+        ))}
+      {make.error && <p className="text-bad">{errorMessage(make.error, t)}</p>}
 
       <div className="h-56 overflow-y-auto rounded-lg border border-line bg-panel" aria-busy={listing.isFetching}>
         {listing.isPending ? (

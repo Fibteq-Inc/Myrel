@@ -895,6 +895,11 @@ export class ApiClient {
     return this.request<RunnerDirListing>(`/api/runners/${encodeURIComponent(id)}/dirs${query}`);
   }
 
+  /** Makes a folder named `name` inside `path` on one of your computers; returns the new folder's listing. */
+  createRunnerDir(id: string, path: string, name: string) {
+    return this.request<RunnerDirListing>(`/api/runners/${encodeURIComponent(id)}/dirs`, { method: "POST", body: { path, name } });
+  }
+
   /** Shares a folder on one of your computers, so projects can work in it. */
   async shareRunnerFolder(id: string, path: string) {
     return (

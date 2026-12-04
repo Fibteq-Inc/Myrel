@@ -458,6 +458,15 @@ export class RunnerAgent extends Agent<Env> {
     return { ok: true, listing };
   }
 
+  /** Makes a folder named `name` inside `path` on the computer and returns its listing. Callable over RPC. */
+  async createDir(path: string, name: string): Promise<RunnerResult<{ listing: RunnerDirListing }>> {
+    const answer = await this.ask({ type: "dir.create", path, name }, "mkdir");
+    if (answer.ok === false) return answer;
+    if (answer.type !== "dirs") return { ok: false, reason: "Unexpected answer from the computer." };
+    const { type: _t, requestId: _r, ...listing } = answer;
+    return { ok: true, listing };
+  }
+
   /**
    * One file in a project's folders (`folders`, each shared on the computer) or in the thread's
    * worktree of them, e.g. one an agent's message links to. Callable over RPC.
@@ -571,7 +580,9 @@ export class RunnerAgent extends Agent<Env> {
                 ? "This runner cannot update itself from here. Run `npx myrel-runner@latest update` on the computer once."
                 : feature === "ssh"
                   ? "Update myrel-runner on this computer to use SSH from Myrel (npx myrel-runner@latest update)."
-                  : "Update myrel-runner on this computer to add folders from here (npx myrel-runner@latest update).",
+                  : feature === "mkdir"
+                    ? "Update myrel-runner on this computer to make new folders from here (npx myrel-runner@latest update)."
+                    : "Update myrel-runner on this computer to add folders from here (npx myrel-runner@latest update).",
       };
     }
     const requestId = crypto.randomUUID();

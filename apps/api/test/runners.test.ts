@@ -364,6 +364,12 @@ describe("local workspace", () => {
     });
     expect(await failure(await dirs("/nope"))).toMatchObject({ status: 409, message: "/nope does not exist" });
 
+    // Making a folder needs a runner with "mkdir"; this one is asked to update.
+    const mkdir = (path: string, name: string) =>
+      api(`/api/runners/${runner.id}/dirs`, { method: "POST", token: user, body: JSON.stringify({ path, name }) });
+    expect(await failure(await mkdir("/Users/ismail/code", "site"))).toMatchObject({ status: 409, message: expect.stringContaining("make new folders") });
+    expect((await mkdir("/Users/ismail/code", "../etc")).status).toBe(400);
+
     // Only the computer's owner can browse or share.
     expect((await share("/Users/ismail/code/site", await signUp())).status).toBe(404);
     expect((await share("/Users/ismail/code/site")).status).toBe(200);
@@ -379,6 +385,22 @@ describe("local workspace", () => {
     expect(((await workspace.json()) as { workspace: unknown }).workspace).toBeNull();
     expect((await listRunners(user))[0]!.folders.map((f) => f.path)).toEqual(["/Users/ismail/code/myrel"]);
     ws.close();
+
+    // A runner with "mkdir" makes the folder and answers with its listing, which the picker opens.
+    const newer = await connectRunner(token, ["folders", "mkdir"]);
+    newer.ws.addEventListener("message", (e) => {
+      const frame = JSON.parse(e.data as string) as ServerToRunner;
+      if (frame.type !== "dir.create") return;
+      if (frame.name === "taken") return newer.send({ type: "request.failed", requestId: frame.requestId, message: "taken already exists here." });
+      const made = `${frame.path}/${frame.name}`;
+      newer.send({ type: "dirs", requestId: frame.requestId, path: made, parent: frame.path, home: "/Users/ismail", dirs: [] });
+    });
+    await until(async () => (await listRunners(user)).find((r) => r.features.includes("mkdir")), "mkdir feature");
+    const made = await mkdir("/Users/ismail/code", " site ");
+    expect(made.status).toBe(201);
+    expect(await made.json()).toEqual({ path: "/Users/ismail/code/site", parent: "/Users/ismail/code", home: "/Users/ismail", dirs: [] });
+    expect(await failure(await mkdir("/Users/ismail/code", "taken"))).toMatchObject({ status: 409, message: "taken already exists here." });
+    newer.ws.close();
   });
 
   it("lets the person's Claude Code be the thread's agent, talking through Myrel's tools over MCP", { timeout: 20_000 }, async () => {
