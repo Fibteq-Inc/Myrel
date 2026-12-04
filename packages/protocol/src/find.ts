@@ -16,6 +16,8 @@ export const SEARCH_MAX = 200;
 export const SEARCH_MAX_HITS = 500;
 /** Messages one `since` page brings at most; a jump further back asks again. */
 export const RANGE_PAGE_SIZE = 1000;
+/** Messages a `since` page also brings from before the message jumped to. */
+export const RANGE_CONTEXT = 8;
 
 /** One person's message on the strip. */
 export type OutlineEntry = {
@@ -95,7 +97,8 @@ export function previewText(body: string, max: number): string {
   const plain = body
     .replace(/```[\s\S]*?(```|$)/g, " ")
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/[*_`>#]+/g, "")
+    .replace(/^[ \t]{0,3}(#{1,6}|>|[-*+]|\d+\.)[ \t]+/gm, "")
+    .replace(/\*\*|__|`/g, "")
     .replace(/\s+/g, " ")
     .trim();
   const text = plain || body.replace(/\s+/g, " ").trim();

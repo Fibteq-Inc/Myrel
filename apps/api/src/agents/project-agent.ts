@@ -55,6 +55,7 @@ import {
   type ConversationOutline,
   type ConversationSearch,
   buildOutline,
+  RANGE_CONTEXT,
   RANGE_PAGE_SIZE,
   SEARCH_MAX_HITS,
   searchMessages,
@@ -1107,8 +1108,14 @@ export class ProjectAgent extends Agent<Env> {
    */
   getConversationPage(threadId: string | null, beforeSeq: number | null, limit = CONVERSATION_PAGE_SIZE, sinceSeq?: number): ConversationPage {
     const before = beforeSeq ?? Number.MAX_SAFE_INTEGER;
-    // `since`: every message from that seq on (up to RANGE_PAGE_SIZE), for a jump to an older message.
+    // `since`: every message from that seq on (up to RANGE_PAGE_SIZE), for a jump to an older message,
+    // with a few before it so the message jumped to does not open at the very top.
     if (sinceSeq !== undefined) {
+      const [above] =
+        threadId === null
+          ? this.sql<{ seq: number }>`SELECT seq FROM messages WHERE thread_id IS NULL AND seq < ${sinceSeq} ORDER BY seq DESC LIMIT 1 OFFSET ${RANGE_CONTEXT - 1}`
+          : this.sql<{ seq: number }>`SELECT seq FROM messages WHERE thread_id = ${threadId} AND seq < ${sinceSeq} ORDER BY seq DESC LIMIT 1 OFFSET ${RANGE_CONTEXT - 1}`;
+      sinceSeq = above?.seq ?? 1;
       const [row] =
         threadId === null
           ? this.sql<{ n: number }>`SELECT COUNT(*) AS n FROM messages WHERE thread_id IS NULL AND seq >= ${sinceSeq} AND seq < ${before}`

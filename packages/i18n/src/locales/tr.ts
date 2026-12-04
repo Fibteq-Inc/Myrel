@@ -283,6 +283,23 @@ export const tr: Catalog = {
   "chat.emptyBody":
     "Her şeyi isteyebilirsin. Myrel her iş için bir thread açar ve sonucu orada bildirir, böylece bu sohbet okunaklı kalır.",
 
+  // Konuşmanın yanındaki şerit ve konuşma içi arama
+  "find.label": "Bu konuşmada ara",
+  "find.placeholder": "Bu konuşmada ara",
+  "find.older": "Daha eski eşleşme (Enter)",
+  "find.newer": "Daha yeni eşleşme (Shift+Enter)",
+  "find.close": "Aramayı kapat (Esc)",
+  "find.count": "{index} / {total}",
+  "find.more": "{total}+",
+  "find.none": "Sonuç yok",
+  "find.searching": "Aranıyor",
+  "find.rail": "Bu konuşmada bir mesaja git",
+  "find.you": "Sen",
+  "find.later": "Sonraki mesajları göster",
+  "find.toNewest": "En yeniye dön",
+  "find.loadOnRelease": "Bırakınca yüklenir",
+  "find.matches": { other: "{count} eşleşme" },
+
   // Başlarken: boş proje sohbetindeki örnekler ve sahibin başlangıç listesi
   "starter.try": "Başlamak için birini dene:",
   "starter.page.title": "Tanıtım sayfası yap",

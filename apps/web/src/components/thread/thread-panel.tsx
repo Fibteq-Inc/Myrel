@@ -22,7 +22,11 @@ import { ArtifactCards, ThreadOutputs } from "../artifacts";
 import {
   ChatSkeleton,
   Composer,
+  ConversationFind,
   EarlierMessages,
+  type FindSource,
+  LaterMessages,
+  MESSAGE_ATTR,
   mentionedPullRequests,
   MessageView,
   PlanCard,
@@ -419,6 +423,18 @@ function Conversation({
   // The newest plan card is the one the agent is moving along; the thread's checklist is its freshest state.
   const currentPlan = threadSummary(state, thread.id).planMessageId;
   const planAnchor = (id: string) => `plan-${id}`;
+  // The strip beside the thread and search inside it reach messages not loaded yet through the server.
+  const find: FindSource = {
+    key: `${project.id}:${thread.id}`,
+    messages,
+    hasEarlier: held.hasEarlier,
+    history,
+    loadPage: (before, since) => loadConversation(thread.id, before, since),
+    outline: () => api.conversationOutline(project.id, thread.id),
+    search: (query) => api.searchConversation(project.id, thread.id, query),
+    me,
+    names,
+  };
   const [planOpen, setPlanOpen] = useState(false);
   return (
     <section aria-label={t("thread.messages")} className={cn("min-w-0 flex-1 flex-col", className)}>
@@ -447,6 +463,8 @@ function Conversation({
         mine={last?.authorKind === "user" && last.authorId === me}
         className="flex-1 overflow-y-auto"
         waiting={held.loaded ? { ids: waitingIds, reveal: history.reveal } : undefined}
+        detached={history.later ? history.toNewest : undefined}
+        aside={held.loaded ? (scroller) => <ConversationFind source={find} scroller={scroller} /> : undefined}
       >
         {!held.loaded ? (
           // The thread's shape while its newest messages load, at the bottom where they will be.
@@ -473,18 +491,21 @@ function Conversation({
               if (plan !== null) {
                 const current = m.id === currentPlan;
                 return (
-                  <PlanCard
-                    key={m.id}
-                    id={planAnchor(m.id)}
-                    text={current && thread.statusText ? thread.statusText : plan}
-                    live={current && working}
-                  />
+                  <div key={m.id} {...{ [MESSAGE_ATTR]: m.id }}>
+                    <PlanCard
+                      id={planAnchor(m.id)}
+                      text={current && thread.statusText ? thread.statusText : plan}
+                      live={current && working}
+                    />
+                  </div>
                 );
               }
               const update = m.authorKind === "agent" ? parsePlanUpdate(m.body) : null;
               if (update) {
                 return (
-                  <PlanUpdateNote key={m.id} update={update} onOpenPlan={thread.statusText ? () => setPlanOpen(true) : undefined} />
+                  <div key={m.id} {...{ [MESSAGE_ATTR]: m.id }}>
+                    <PlanUpdateNote update={update} onOpenPlan={thread.statusText ? () => setPlanOpen(true) : undefined} />
+                  </div>
                 );
               }
               const view = (
@@ -512,13 +533,19 @@ function Conversation({
               );
               // The same element while it waits and after, so answering it does not redraw the message.
               return (
-                <div key={m.id} id={waitingCards.has(m.id) ? waitingAnchor(m.id) : undefined} className="scroll-my-6 transition-shadow">
+                <div
+                  key={m.id}
+                  id={waitingCards.has(m.id) ? waitingAnchor(m.id) : undefined}
+                  {...{ [MESSAGE_ATTR]: m.id }}
+                  className="scroll-my-6 transition-shadow"
+                >
                   {view}
                 </div>
               );
             })}
-            <PullRequestCards pullRequests={unmentioned} />
-            {active && (
+            <LaterMessages later={history.later} onShow={history.showLater} />
+            {!history.later && <PullRequestCards pullRequests={unmentioned} />}
+            {active && !history.later && (
               <Thinking
                 label={state.progress[thread.id] ?? (working ? t("message.working") : t("message.thinking"))}
                 cli={threadCli(thread, messages)}

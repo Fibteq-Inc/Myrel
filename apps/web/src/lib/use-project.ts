@@ -134,11 +134,15 @@ export function useProject(projectId: string) {
     [projectId],
   );
 
-  /** Fetches a conversation's newest page (null: the project chat), or the page before `beforeSeq`. */
+  /**
+   * Fetches a conversation's newest page (null: the project chat), or the page before `beforeSeq`;
+   * with `sinceSeq`, everything from that message up to `beforeSeq` (a page at most).
+   */
   const loadConversation = useCallback(
-    async (threadId: string | null, beforeSeq?: number) => {
-      const page = await api.getConversationPage(projectId, threadId, beforeSeq);
+    async (threadId: string | null, beforeSeq?: number, sinceSeq?: number) => {
+      const page = await api.getConversationPage(projectId, threadId, beforeSeq, sinceSeq);
       dispatch({ type: "page", threadId, page });
+      return page;
     },
     [projectId],
   );

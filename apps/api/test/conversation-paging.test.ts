@@ -79,13 +79,19 @@ describe("conversation paging", () => {
   it("pages down to an older message in one go for a jump to it", async () => {
     const { token, project, agent } = await setUp();
     const sent: Message[] = [];
-    for (let i = 0; i < 8; i++) sent.push(await agent.sendMessage({ threadId: null, authorKind: "user", authorId: "u", body: `c${i}` }));
-    // The device holds c6 and c7; a jump to c2 brings c2 to c5 in one page, more than the page size asked for.
+    for (let i = 0; i < 16; i++) sent.push(await agent.sendMessage({ threadId: null, authorKind: "user", authorId: "u", body: `c${i}` }));
+    // The device holds c14 and c15; a jump to c10 brings c10 to c13 in one page, more than the page size
+    // asked for, with RANGE_CONTEXT (8) messages before it.
     const page = (await (
-      await api(`/api/projects/${project.id}/messages?conversation=chat&before=${sent[6]!.seq}&since=${sent[2]!.seq}&limit=2`, { token })
+      await api(`/api/projects/${project.id}/messages?conversation=chat&before=${sent[14]!.seq}&since=${sent[10]!.seq}&limit=2`, { token })
     ).json()) as ConversationPage;
-    expect(page.messages.map((m) => m.body)).toEqual(["c2", "c3", "c4", "c5"]);
+    expect(page.messages.map((m) => m.body)).toEqual(["c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9", "c10", "c11", "c12", "c13"]);
     expect(page.hasEarlier).toBe(true);
+    const start = (await (
+      await api(`/api/projects/${project.id}/messages?conversation=chat&before=${sent[4]!.seq}&since=${sent[2]!.seq}`, { token })
+    ).json()) as ConversationPage;
+    expect(start.messages.map((m) => m.body)).toEqual(["c0", "c1", "c2", "c3"]);
+    expect(start.hasEarlier).toBe(false);
   });
 
   it("outlines and searches a whole conversation, loaded or not", async () => {

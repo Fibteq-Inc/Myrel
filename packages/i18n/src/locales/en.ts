@@ -286,6 +286,23 @@ export const en = {
   "chat.emptyBody":
     "Ask for anything. Myrel opens a thread for each piece of work and reports back there, so this chat stays readable.",
 
+  // Strip beside a conversation and search inside it
+  "find.label": "Search this conversation",
+  "find.placeholder": "Search this conversation",
+  "find.older": "Older match (Enter)",
+  "find.newer": "Newer match (Shift+Enter)",
+  "find.close": "Close search (Esc)",
+  "find.count": "{index} / {total}",
+  "find.more": "{total}+",
+  "find.none": "No results",
+  "find.searching": "Searching",
+  "find.rail": "Go to a message in this conversation",
+  "find.you": "You",
+  "find.later": "Show later messages",
+  "find.toNewest": "Back to newest",
+  "find.loadOnRelease": "Loads when you let go",
+  "find.matches": { one: "1 match", other: "{count} matches" },
+
   // Get started: examples in an empty project chat and the owner's starter list
   "starter.try": "Try one to get started:",
   "starter.page.title": "Make a landing page",
