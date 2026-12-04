@@ -20,11 +20,12 @@ import {
   Server,
   Settings,
 } from "lucide-react";
-import { type FormEvent, useState } from "react";
+import { Fragment, type FormEvent, useState } from "react";
 import { api, canChooseServer, platform, projectsQuery, runnersQuery, server } from "../../lib/api";
 import { cn, errorMessage, MyrelMark, UserAvatar } from "../../lib/ui";
 import { NotificationBell } from "../notifications";
 import { ProjectBadge } from "../project-badge";
+import { PinButton } from "../project-pin";
 import { Menu, MenuItem, MenuLabel, MenuSeparator } from "../ui/menu";
 
 type NavItem = {
@@ -102,7 +103,10 @@ export function AppSidebar({ user, onSignOut }: { user: SessionUser; onSignOut: 
   );
 }
 
-/** The person's projects, each with its open threads under it: the one open on the page, and any they unfold. */
+/**
+ * The person's projects, each with its open threads under it: the one open on the page, and any they unfold.
+ * Pinned ones come first, in the server's order, set apart from the rest by a line.
+ */
 function SidebarProjects({ pathname }: { pathname: string }) {
   const { t } = useI18n();
   // Polled so each project's live work stays current; the home page shares the same query.
@@ -130,15 +134,17 @@ function SidebarProjects({ pathname }: { pathname: string }) {
       </div>
       {creating && <NewProject onDone={() => setCreating(false)} />}
       <ul className="min-h-0 flex-1 overflow-y-auto px-2 pb-2 pt-1">
-        {projects.map((p) => (
-          <SidebarProject
-            key={p.id}
-            project={p}
-            current={p.id === current}
-            open={unfolded[p.id] ?? p.id === current}
-            onToggle={(open) => setUnfolded((u) => ({ ...u, [p.id]: open }))}
-            pathname={pathname}
-          />
+        {projects.map((p, i) => (
+          <Fragment key={p.id}>
+            <SidebarProject
+              project={p}
+              current={p.id === current}
+              open={unfolded[p.id] ?? p.id === current}
+              onToggle={(open) => setUnfolded((u) => ({ ...u, [p.id]: open }))}
+              pathname={pathname}
+            />
+            {p.pinned && projects[i + 1] && !projects[i + 1]?.pinned && <li aria-hidden="true" className="mx-2 my-1.5 border-t border-line" />}
+          </Fragment>
         ))}
       </ul>
     </section>
@@ -174,7 +180,7 @@ function SidebarProject({
         >
           <ChevronRight size={13} className={cn("transition-transform", open && "rotate-90")} aria-hidden="true" />
         </button>
-        <Link to="/projects/$projectId" params={{ projectId: project.id }} className={cn("flex h-full min-w-0 flex-1 items-center gap-2 pr-2.5", current ? "text-fg" : "text-muted group-hover:text-fg")}>
+        <Link to="/projects/$projectId" params={{ projectId: project.id }} className={cn("flex h-full min-w-0 flex-1 items-center gap-2 pr-1", current ? "text-fg" : "text-muted group-hover:text-fg")}>
           <ProjectBadge name={project.name} icon={project.icon} color={project.color} size={20} />
           <span className="min-w-0 flex-1 truncate">{project.name}</span>
           {working > 0 && (
@@ -190,6 +196,7 @@ function SidebarProject({
             </span>
           )}
         </Link>
+        <PinButton project={project} className="mr-1" />
       </div>
       {open && (
         <ul className="mb-1 ml-[18px] flex flex-col gap-px border-l border-line pl-2">

@@ -15,7 +15,8 @@ import { errorMessage, Input, MyrelMark } from "../ui";
 
 /**
  * The app's menu, opened from the home screen's ☰, as the web's sidebar: Home, the person's projects
- * with their open threads, and Settings. A long press pins or unpins a project.
+ * with their open threads, and Settings. Each project has a pin toggle (a long press does the same);
+ * pinned ones come first, set apart from the rest by a line.
  */
 export function HomeDrawer({ open, onClose, projects }: { open: boolean; onClose: () => void; projects: Project[] }) {
   const t = useT();
@@ -92,7 +93,7 @@ export function HomeDrawer({ open, onClose, projects }: { open: boolean; onClose
             </View>
           )}
           <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: 8, paddingBottom: 8 }}>
-            {projects.map((p) => {
+            {projects.map((p, i) => {
               const open = unfolded[p.id] ?? false;
               const live = p.live ?? [];
               const working = p.live ? live.filter((l) => l.state === "working").length : (p.activity?.working ?? 0);
@@ -124,13 +125,22 @@ export function HomeDrawer({ open, onClose, projects }: { open: boolean; onClose
                       <Text style={styles.projectName} numberOfLines={1}>
                         {p.name}
                       </Text>
-                      {p.pinned && <Pin size={12} color={colors.subtle} fill={colors.subtle} />}
                       {working > 0 && <View style={[styles.dot, { backgroundColor: colors.accent }]} accessibilityLabel={t("projects.working", { count: working })} />}
                       {waiting > 0 && (
                         <View style={styles.pill} accessibilityLabel={t("projects.waiting", { count: waiting })}>
                           <Text style={styles.pillText}>{waiting}</Text>
                         </View>
                       )}
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={p.pinned ? t("projects.unpin") : t("projects.pin")}
+                      accessibilityState={{ selected: !!p.pinned }}
+                      hitSlop={6}
+                      onPress={() => pin.mutate({ id: p.id, pinned: !p.pinned })}
+                      style={styles.pin}
+                    >
+                      <Pin size={15} color={p.pinned ? colors.link : colors.subtle} fill={p.pinned ? colors.link : "transparent"} />
                     </Pressable>
                   </View>
                   {open && (
@@ -144,6 +154,7 @@ export function HomeDrawer({ open, onClose, projects }: { open: boolean; onClose
                       </Pressable>
                     </View>
                   )}
+                  {p.pinned && projects[i + 1] && !projects[i + 1]?.pinned && <View style={styles.pinLine} />}
                 </View>
               );
             })}
@@ -189,8 +200,10 @@ const useStyles = makeStyles((colors) =>
     section: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 18, paddingTop: 18, paddingBottom: 8 },
     sectionTitle: { color: colors.subtle, fontSize: 12, fontWeight: "600", letterSpacing: 0.7, textTransform: "uppercase" },
     projectRow: { flexDirection: "row", alignItems: "center" },
+    pin: { width: 34, height: 40, alignItems: "center", justifyContent: "center" },
+    pinLine: { height: StyleSheet.hairlineWidth, backgroundColor: colors.line, marginHorizontal: 8, marginVertical: 6 },
     chevron: { width: 26, height: 40, alignItems: "center", justifyContent: "center" },
-    project: { flex: 1, flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 8, paddingRight: 10, borderRadius: radius.md },
+    project: { flex: 1, flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 8, paddingRight: 4, borderRadius: radius.md },
     projectName: { flex: 1, color: colors.body, fontSize: 15 },
     dot: { width: 6, height: 6, borderRadius: 3 },
     pill: { minWidth: 20, height: 20, borderRadius: 10, paddingHorizontal: 6, alignItems: "center", justifyContent: "center", backgroundColor: colors.warnSoft, borderWidth: 1, borderColor: colors.warnLine },
