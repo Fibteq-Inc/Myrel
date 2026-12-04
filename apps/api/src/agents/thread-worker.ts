@@ -51,6 +51,8 @@ export type ThreadHost = {
   listRepoIssues(repo: string, opts: { state?: "open" | "closed" | "all"; labels?: string; limit?: number }): Promise<string>;
   /** One issue with a page of its comments, as data. */
   readRepoIssue(repo: string, number: number, page?: number): Promise<string>;
+  /** Open Dependabot and code scanning alerts of a connected repository, as data. */
+  readSecurityAlerts(repo: string, opts: { source: "all" | "dependabot" | "code_scanning"; minSeverity?: "low" | "medium" | "high" | "critical"; limit: number }): Promise<string>;
   /** Opens issues on a connected repository through Myrel's GitHub App; one line per issue. */
   openIssues(repo: string, issues: { title: string; body?: string; labels?: string[] }[]): Promise<string>;
   /** Comments on an issue of a connected repository through Myrel's GitHub App. */
@@ -412,6 +414,18 @@ export function threadTools(host: ThreadHost): Tool[] {
         page: z.number().int().min(1).default(1).describe("Page of comments, 30 per page."),
       }),
       run: ({ repo, number, page }) => host.readRepoIssue(repo, number, page),
+    }),
+    tool({
+      name: "repo_security_alerts",
+      description:
+        "Read the open security alerts of a connected GitHub repository: Dependabot (vulnerable dependencies: package, manifest, vulnerable range, first fixed version, advisory) and code scanning (rule, file and line), most severe first. Use it before fixing them; you cannot dismiss alerts, a person does that on GitHub. Secret scanning alerts are not available.",
+      input: z.object({
+        repo: z.string().min(1).describe("owner/name, one of the connected repositories"),
+        source: z.enum(["all", "dependabot", "code_scanning"]).default("all"),
+        min_severity: z.enum(["low", "medium", "high", "critical"]).optional().describe("Only alerts at this severity or above."),
+        limit: z.number().int().min(1).max(100).default(100).describe("Most alerts read per kind."),
+      }),
+      run: ({ repo, source, min_severity, limit }) => host.readSecurityAlerts(repo, { source, minSeverity: min_severity, limit }),
     }),
     tool({
       name: "open_issues",

@@ -36,14 +36,27 @@ export const TimeZone = z
  * - comment_mention: a comment on an issue or pull request contains `phrase` (e.g. "/myrel").
  * - issue: an issue was opened, assigned or labelled (`issueActions`), optionally only with `label`
  *   or for `assignee`.
+ * - security_alert: GitHub opened (or reopened) a Dependabot alert, or a code scanning alert on the
+ *   default branch, at `minSeverity` or above, from `alertSources`. Alerts arriving close together run
+ *   the routine once, a few minutes after the first (SECURITY_ALERT_BATCH_SEC).
  * Only people with a hand in the repository (owner, member, collaborator) trigger one; bots and
- * events on pull requests Myrel's own threads opened never do.
+ * events on pull requests Myrel's own threads opened never do. Security alerts come from GitHub itself.
  */
-export const GithubEventKind = z.enum(["ci_failed", "pull_opened", "comment_mention", "issue"]);
+export const GithubEventKind = z.enum(["ci_failed", "pull_opened", "comment_mention", "issue", "security_alert"]);
 export type GithubEventKind = z.infer<typeof GithubEventKind>;
 
 export const IssueAction = z.enum(["opened", "assigned", "labeled"]);
 export type IssueAction = z.infer<typeof IssueAction>;
+
+/** Severity of a security alert, lowest first. Dependabot's "moderate" is "medium". */
+export const SecurityAlertSeverity = z.enum(["low", "medium", "high", "critical"]);
+export type SecurityAlertSeverity = z.infer<typeof SecurityAlertSeverity>;
+
+export const SecurityAlertSource = z.enum(["dependabot", "code_scanning"]);
+export type SecurityAlertSource = z.infer<typeof SecurityAlertSource>;
+
+/** How long a security alert routine waits after the first alert, gathering the ones GitHub opens with it. */
+export const SECURITY_ALERT_BATCH_SEC = 600;
 
 /** owner/name of a GitHub repository. */
 export const RepoFullName = z
@@ -69,6 +82,10 @@ export const EventSchedule = z.object({
   label: z.string().trim().min(1).max(100).optional(),
   /** issue: only issues assigned to this GitHub login (assigned: only when they are). */
   assignee: z.string().trim().min(1).max(39).optional(),
+  /** security_alert: only alerts at this severity or above (default: all). */
+  minSeverity: SecurityAlertSeverity.optional(),
+  /** security_alert: which alerts count (default: both). */
+  alertSources: z.array(SecurityAlertSource).min(1).max(2).optional(),
   /** "Only if": the server's model reads the event and the routine runs only when it says this holds. */
   onlyIf: z.string().trim().min(1).max(500).optional(),
 });

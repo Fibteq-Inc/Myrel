@@ -9,7 +9,7 @@ when CI fails, someone asks for changes or comments, it starts to conflict with 
 branch, or it is merged or closed. GitHub sends no event for a new conflict, so a push to a
 branch makes Myrel look again at the open pull requests that merge into it. The same webhook
 runs routines set up to run on GitHub events (CI failing on a branch, a new pull request, a
-comment mentioning a phrase, an issue opened, assigned or labelled).
+comment mentioning a phrase, an issue opened, assigned or labelled, a new security alert).
 
 ## Quick setup
 
@@ -52,14 +52,23 @@ Replace `https://myrel.example.com` with your server's public address.
 | Commit statuses | Read-only |
 | Metadata | Read-only (mandatory) |
 | Workflows | Read and write (so agents can push changes to `.github/workflows`) |
+| Dependabot alerts | Read-only (the `repo_security_alerts` tool and security alert routines) |
+| Code scanning alerts | Read-only (the same) |
 
 **Subscribe to events:** Pull request, Pull request review, Pull request review comment,
-Issue comment, Issues, Push, Check run, Repository. Installation events are always sent.
+Issue comment, Issues, Push, Check run, Repository, Dependabot alert, Code scanning alert.
+Installation events are always sent.
 
 An app made before routines could run on issue events lacks **Issues**: on the app's page open
 **Permissions & events**, tick **Issues** under *Subscribe to events* and save. Each installation's
 owner then accepts the change on GitHub (Settings → Applications → the app → review the request);
 until they do, issue routines in their repositories never run. Nothing else needs it.
+
+An app made before agents could read security alerts lacks **Dependabot alerts** and **Code scanning
+alerts** (Read-only, under *Repository permissions*) and the **Dependabot alert** and **Code scanning
+alert** events: add them the same way. Until an installation accepts them, `repo_security_alerts`
+says which permission is missing and security alert routines never run. Secret scanning alerts are
+not asked for on purpose: GitHub returns the leaked secret itself.
 
 **Where can this GitHub App be installed?** "Only on this account" for a private server,
 "Any account" if other people's accounts will connect.

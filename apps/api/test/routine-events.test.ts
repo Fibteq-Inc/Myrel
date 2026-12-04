@@ -71,6 +71,34 @@ const failedRun = (sha: string, branch: string) => ({
   },
 });
 
+const dependabotAlert = (number: number, severity: string, action = "created") => ({
+  action,
+  sender: { login: "github", type: "Organization" },
+  alert: {
+    number,
+    state: "open",
+    html_url: `https://github.com/acme/app/security/dependabot/${number}`,
+    created_at: "2026-12-04T10:00:00Z",
+    dependency: { package: { ecosystem: "npm", name: "cross-spawn" }, manifest_path: "pnpm-lock.yaml", relationship: "transitive" },
+    security_advisory: { ghsa_id: `GHSA-${number}`, summary: "Command injection on Windows", severity },
+    security_vulnerability: { severity, vulnerable_version_range: "< 7.1.0", first_patched_version: { identifier: "7.1.0" } },
+  },
+});
+
+const codeScanningAlert = (number: number, ref: string, level = "high") => ({
+  action: "created",
+  sender: { login: "github-advanced-security[bot]", type: "Bot" },
+  alert: {
+    number,
+    state: "open",
+    html_url: `https://github.com/acme/app/security/code-scanning/${number}`,
+    created_at: "2026-12-04T10:00:00Z",
+    rule: { id: "js/xss", description: "Cross-site scripting", severity: "error", security_severity_level: level },
+    tool: { name: "CodeQL" },
+    most_recent_instance: { ref, location: { path: "src/a.ts", start_line: 3 }, message: { text: "Unsafe HTML" } },
+  },
+});
+
 describe("routine events from webhook deliveries", () => {
   const from = (event: string, payload: object) => routineEventFrom(event, delivery(payload));
 
@@ -145,6 +173,27 @@ describe("routine events from webhook deliveries", () => {
     expect(matchRoutineEvent(s({ issueActions: ["labeled"], label: "myrel" }), e({ action: "labeled", changed: "bug", labels: ["myrel", "bug"] }))).toBe(false);
     expect(matchRoutineEvent(s({ issueActions: ["opened"], assignee: "ayse" }), e({ action: "opened", assignees: ["Ayse"] }))).toBe(true);
     expect(matchRoutineEvent({ ...s({}), repo: "acme/docs" }, e({ action: "opened" }))).toBe(false);
+  });
+
+  it("takes security alerts GitHub opens, code scanning only on the default branch", () => {
+    expect(from("dependabot_alert", dependabotAlert(50, "critical"))).toMatchObject({
+      kind: "security_alert",
+      key: "dependabot:50:created",
+      alertSource: "dependabot",
+      severity: "critical",
+      number: 50,
+    });
+    expect(from("dependabot_alert", dependabotAlert(50, "moderate", "reopened"))).toMatchObject({ severity: "medium", key: "dependabot:50:reopened" });
+    expect(from("dependabot_alert", dependabotAlert(50, "high", "dismissed"))).toBeNull();
+    expect(from("code_scanning_alert", codeScanningAlert(2, "refs/heads/main"))).toMatchObject({ kind: "security_alert", alertSource: "code_scanning", severity: "high" });
+    expect(from("code_scanning_alert", codeScanningAlert(3, "refs/pull/9/merge"))).toBeNull();
+
+    const alert = from("dependabot_alert", dependabotAlert(50, "high"))!;
+    const s = (over: Partial<EventSchedule>) => ({ kind: "event", source: "github", repo: "acme/app", event: "security_alert", ...over }) as EventSchedule;
+    expect(matchRoutineEvent(s({}), alert)).toBe(true);
+    expect(matchRoutineEvent(s({ minSeverity: "high" }), alert)).toBe(true);
+    expect(matchRoutineEvent(s({ minSeverity: "critical" }), alert)).toBe(false);
+    expect(matchRoutineEvent(s({ alertSources: ["code_scanning"] }), alert)).toBe(false);
   });
 
   it("asks a mention routine for its words", () => {
@@ -266,6 +315,28 @@ describe("routines on GitHub events", () => {
     await until(async () => (await runs(agent, routine.id)).paused, "the routine to pause");
     expect((await runs(agent, routine.id)).runCount).toBe(6);
     expect((await routinePosts(project.id)).at(-1)).toContain("⏸ On GitHub paused");
+  });
+
+  it("runs once for security alerts that arrive together, at its severity or above", async () => {
+    const { project, agent, create } = await setup();
+    const { routine } = await create({ kind: "event", repo: "acme/app", event: "security_alert", minSeverity: "high" });
+    const n = Math.floor(Math.random() * 1e6);
+    await hook("dependabot_alert", dependabotAlert(n, "critical"));
+    await hook("dependabot_alert", dependabotAlert(n + 1, "low"));
+    await hook("code_scanning_alert", codeScanningAlert(n + 2, "refs/heads/main"));
+    await hook("code_scanning_alert", codeScanningAlert(n + 3, "refs/pull/4/merge"));
+    // A redelivery counts once.
+    await hook("dependabot_alert", dependabotAlert(n, "critical"));
+    await drain();
+    // Nothing runs before the batch's time.
+    expect((await runs(agent, routine.id)).runCount).toBe(0);
+    await agent.securityAlertBatch({ routineId: routine.id });
+    expect((await runs(agent, routine.id)).runCount).toBe(1);
+    const post = (await routinePosts(project.id)).at(-1)!;
+    expect(post).toContain("GitHub: 2 new security alerts in acme/app (1 critical, 1 high): https://github.com/acme/app/security");
+    // An empty batch runs nothing.
+    await agent.securityAlertBatch({ routineId: routine.id });
+    expect((await runs(agent, routine.id)).runCount).toBe(1);
   });
 
   it("gives a thread the text people wrote, marking it when an outsider wrote it", async () => {
