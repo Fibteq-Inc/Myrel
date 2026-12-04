@@ -28,6 +28,13 @@ export function FileRefProvider({ children }: { children: ReactNode }) {
   return <FileRefs value={value}>{children}</FileRefs>;
 }
 
+const NO_FILE_REFS: FileRefContext = { projectFiles: new Set(), workspace: null };
+
+/** Outside a project (the home chat): no path in a message is a file that opens. */
+export function NoFileRefs({ children }: { children: ReactNode }) {
+  return <FileRefs value={NO_FILE_REFS}>{children}</FileRefs>;
+}
+
 /** What file paths in this project's messages can open: its files, and its local folder if it has one. */
 export function useFileRefContext(): FileRefContext {
   const value = use(FileRefs);

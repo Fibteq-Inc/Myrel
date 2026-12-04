@@ -24,7 +24,7 @@ export default function AppLayout() {
         contentStyle: { backgroundColor: colors.ground },
       }}
     >
-      <Stack.Screen name="index" options={{ title: t("projects.title"), headerLargeTitle: true }} />
+      <Stack.Screen name="index" options={{ title: t("nav.home") }} />
       <Stack.Screen name="projects/[projectId]" options={{ headerShown: false }} />
       <Stack.Screen name="artifact" options={{ presentation: "modal", title: "" }} />
       <Stack.Screen name="settings" options={{ presentation: "modal", title: t("settings.title") }} />
