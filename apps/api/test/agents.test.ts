@@ -263,7 +263,8 @@ describe("coordinator and thread agent", () => {
     expect(prompts[1]).toContain("## Your plan from the earlier round");
     expect(prompts[2]).toContain("## Your current plan, as the thread shows it\nFix\n\n✓ Tests");
     ws.close();
-  });
+    // Three turns in a row: about 1.5 s alone, past 5 s on a busy CI runner.
+  }, 15_000);
 
   it("refuses to open a thread on a person's message without an acknowledgement line", async () => {
     setFakeModel((req) => {
