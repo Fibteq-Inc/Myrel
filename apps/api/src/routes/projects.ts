@@ -35,7 +35,8 @@ import { SESSION_HEADER, USER_ID_HEADER } from "../agents/project-agent";
 import { GithubError, githubConfigured, installationToken } from "../github/app";
 import { projectIssue, projectIssues } from "../github/issues";
 import { listPullRequests, MergeError, mergePullRequest, pageOfFiles, pullFiles, pullMergeState } from "../github/pulls";
-import { canUseInstallation, githubGrantStale, listProjectRepos, userCanReachRepo } from "../github/store";
+import { freshGithubGrant } from "../github/grant";
+import { canUseInstallation, listProjectRepos, userCanReachRepo } from "../github/store";
 import { type AppEnv, requireUser } from "../middleware";
 import { canCreateProject } from "../extensions";
 import { deleteProject } from "../projects/delete";
@@ -421,9 +422,11 @@ export const projectRoutes = new Hono<AppEnv>()
     const input = AddProjectRepoInput.safeParse(await c.req.json().catch(() => null));
     if (!input.success) return c.json({ error: "invalid_input", issues: input.error.issues }, 400);
     const { installationId, repoId } = input.data;
+    // A reading too old to go by is read again with the person's refresh token, when Myrel has one.
+    const fresh = await freshGithubGrant(c.env, userId);
     const grant = await canUseInstallation(c.env.DB, userId, installationId);
     if (grant === "no") return c.json({ error: "forbidden" }, 403);
-    if (grant === "stale" || (await githubGrantStale(c.env.DB, userId))) {
+    if (!fresh || grant === "stale") {
       return c.json({ error: "github_reauth", message: "Sign in to GitHub again to pick repositories." }, 409);
     }
     // The installation may cover repositories this person cannot see on GitHub.

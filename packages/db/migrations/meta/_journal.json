@@ -358,6 +358,13 @@
       "when": 1796378108831,
       "tag": "0050_connector_renewal",
       "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "6",
+      "when": 1796378613868,
+      "tag": "0051_github_user_tokens",
+      "breakpoints": true
     }
   ]
 }
