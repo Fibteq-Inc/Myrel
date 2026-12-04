@@ -73,61 +73,64 @@ const MarkdownBody = memo(function MarkdownBody({
   answers,
   onChoose,
 }: BodyProps) {
-  const { projectId, threadId } = useParams({ strict: false });
-  const projectFiles = useProjectFiles(projectId);
-  const remarkPlugins = useMemo(() => [remarkGfm, remarkFilePaths(projectFiles)], [projectFiles]);
-  const components: Components = {
-    pre: ({ children }) => <>{children}</>,
-    code: ({ className, children }) => {
-      const lang = /language-([\w-]+)/.exec(className ?? "")?.[1];
-      const text = String(children ?? "");
-      // Inline code has no language and no newline. A file's path in it opens the file.
-      if (!lang && !text.includes("\n")) {
-        if (projectId && mayBeFileName(text)) return <FileCode projectId={projectId} threadId={threadId} code={text} />;
-        return <code>{children}</code>;
-      }
-      if (lang === DECISION_LANG) {
-        const parsed = parseDecision(text);
-        if (parsed) {
-          // Each card answers on its own: a pick on one leaves the message's other cards open.
-          const card = Math.max(0, decisionIndex(body, parsed));
+  const { projectId } = useParams({ strict: false });
+  const files = useMentionedFiles(body, useProjectFiles(projectId));
+  // react-markdown parses again on every draw, so the drawn body is kept until what it shows changes:
+  // the project's file list arriving after the conversation (or a thread opening beside it) leaves it be.
+  return useMemo(() => {
+    const components: Components = {
+      pre: ({ children }) => <>{children}</>,
+      code: ({ className, children }) => {
+        const lang = /language-([\w-]+)/.exec(className ?? "")?.[1];
+        const text = String(children ?? "");
+        // Inline code has no language and no newline. A file's path in it opens the file.
+        if (!lang && !text.includes("\n")) {
+          if (projectId && mayBeFileName(text)) return <FileCode projectId={projectId} code={text} />;
+          return <code>{children}</code>;
+        }
+        if (lang === DECISION_LANG) {
+          const parsed = parseDecision(text);
+          if (parsed) {
+            // Each card answers on its own: a pick on one leaves the message's other cards open.
+            const card = Math.max(0, decisionIndex(body, parsed));
+            return (
+              <DecisionCard
+                decision={parsed}
+                answer={answers?.[card]}
+                onChoose={onChoose && ((label) => onChoose(label, card))}
+              />
+            );
+          }
+        }
+        return <CodeBlock lang={lang}>{text.replace(/\n$/, "")}</CodeBlock>;
+      },
+      a: ({ href, children }) => {
+        // [Title](#thr_…) opens that thread's panel.
+        const linked = threadIdFromHref(href);
+        if (linked && projectId) return <ThreadLink projectId={projectId} threadId={linked}>{children}</ThreadLink>;
+        // A file: in the project's files, or one the agent wrote in the project's folders on a computer (DURUM.md, /Users/…/notes.md).
+        if (href && projectId && isLocalHref(href)) {
           return (
-            <DecisionCard
-              decision={parsed}
-              answer={answers?.[card]}
-              onChoose={onChoose && ((label) => onChoose(label, card))}
-            />
+            <FileLink projectId={projectId} href={href}>
+              {children}
+            </FileLink>
           );
         }
-      }
-      return <CodeBlock lang={lang}>{text.replace(/\n$/, "")}</CodeBlock>;
-    },
-    a: ({ href, children }) => {
-      // [Title](#thr_…) opens that thread's panel.
-      const linked = threadIdFromHref(href);
-      if (linked && projectId) return <ThreadLink projectId={projectId} threadId={linked}>{children}</ThreadLink>;
-      // A file: in the project's files, or one the agent wrote in the project's folders on a computer (DURUM.md, /Users/…/notes.md).
-      if (href && projectId && isLocalHref(href)) {
         return (
-          <FileLink projectId={projectId} threadId={threadId} href={href}>
+          <a href={href} target="_blank" rel="noreferrer">
             {children}
-          </FileLink>
+          </a>
         );
-      }
-      return (
-        <a href={href} target="_blank" rel="noreferrer">
-          {children}
-        </a>
-      );
-    },
-  };
-  return (
-    <div className="prose-myrel">
-      <Markdown remarkPlugins={remarkPlugins} components={components}>
-        {body}
-      </Markdown>
-    </div>
-  );
+      },
+    };
+    return (
+      <div className="prose-myrel">
+        <Markdown remarkPlugins={[remarkGfm, remarkFilePaths(files)]} components={components}>
+          {body}
+        </Markdown>
+      </div>
+    );
+  }, [body, files, projectId, answers, onChoose]);
 }, sameBody);
 
 const OUTSIDE_LINK = /^(https?:|mailto:)/i;
@@ -179,6 +182,46 @@ function useProjectFiles(projectId: string | undefined): ReadonlySet<string> {
   return useMemo(() => new Set(files.data?.map((f) => f.path)), [files.data]);
 }
 
+const NO_FILES: ReadonlySet<string> = new Set();
+/** Project file paths by their last part, built once per file list. */
+const byName = new WeakMap<ReadonlySet<string>, Map<string, string[]>>();
+
+/**
+ * The project files a body may name, the same set while those stay the same: a message that names
+ * none is not parsed again when the file list arrives or changes. A path in the text keeps its last
+ * part as written, so a body without it cannot name the file; escapes and entities (`\_`, `&#95;`)
+ * can hide it, so a body with them is matched against every file.
+ */
+function useMentionedFiles(body: string, projectFiles: ReadonlySet<string>): ReadonlySet<string> {
+  const mentioned = useMemo(() => {
+    if (projectFiles.size === 0) return NO_FILES;
+    if (body.includes("\\") || body.includes("&")) return projectFiles;
+    let names = byName.get(projectFiles);
+    if (!names) {
+      names = new Map();
+      for (const path of projectFiles) {
+        const name = path.slice(path.lastIndexOf("/") + 1);
+        const list = names.get(name);
+        if (list) list.push(path);
+        else names.set(name, [path]);
+      }
+      byName.set(projectFiles, names);
+    }
+    const found: string[] = [];
+    for (const [name, paths] of names) if (body.includes(name)) found.push(...paths);
+    return found.length ? new Set(found) : NO_FILES;
+  }, [body, projectFiles]);
+  const kept = useRef(mentioned);
+  if (kept.current !== mentioned && !sameSet(kept.current, mentioned)) kept.current = mentioned;
+  return kept.current;
+}
+
+function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const x of a) if (!b.has(x)) return false;
+  return true;
+}
+
 type MdNode = { type: string; value?: string; url?: string; children?: MdNode[] };
 
 /**
@@ -219,7 +262,7 @@ function useFileRefContext(projectId: string): FileRefContext {
 }
 
 /** A link to a path: a file chip when it can be opened, otherwise an ordinary link. */
-function FileLink({ projectId, threadId, href, children }: { projectId: string; threadId?: string; href: string; children: ReactNode }) {
+function FileLink({ projectId, href, children }: { projectId: string; href: string; children: ReactNode }) {
   const file = resolveFileHref(href, useFileRefContext(projectId));
   if (!file) {
     return (
@@ -229,26 +272,28 @@ function FileLink({ projectId, threadId, href, children }: { projectId: string; 
     );
   }
   return (
-    <FileChip projectId={projectId} threadId={threadId} file={file}>
+    <FileChip projectId={projectId} file={file}>
       {children}
     </FileChip>
   );
 }
 
 /** Inline code naming a file: a file chip when it can be opened, otherwise just code. */
-function FileCode({ projectId, threadId, code }: { projectId: string; threadId?: string; code: string }) {
+function FileCode({ projectId, code }: { projectId: string; code: string }) {
   const file = resolveFileCode(code, useFileRefContext(projectId));
   if (!file) return <code>{code}</code>;
   return (
-    <FileChip projectId={projectId} threadId={threadId} file={file}>
+    <FileChip projectId={projectId} file={file}>
       <code className="bg-transparent p-0">{code}</code>
     </FileChip>
   );
 }
 
 /** Opens a file in a preview: a project file, or one read from the computer the project's folder is on. */
-function FileChip({ projectId, threadId, file, children }: { projectId: string; threadId?: string; file: FileRef; children: ReactNode }) {
+function FileChip({ projectId, file, children }: { projectId: string; file: FileRef; children: ReactNode }) {
   const t = useT();
+  // Read here rather than by the message, so a thread opening beside the conversation does not redraw its messages.
+  const { threadId } = useParams({ strict: false });
   const [open, setOpen] = useState(false);
   const elsewhere = file.kind === "elsewhere";
   return (

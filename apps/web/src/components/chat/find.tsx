@@ -59,7 +59,46 @@ type Cursor = { id: string; occ: number | "last" };
 /** A message (or a match in it) to scroll to once drawn; `smooth` only for a short move within what is drawn. */
 type Pending = { id: string; occ?: number | "last"; smooth?: boolean };
 
+/** Runs `fn` once the page is idle (soon after at the latest); returns a cancel. */
+function whenIdle(fn: () => void): () => void {
+  if (typeof requestIdleCallback === "function") {
+    const id = requestIdleCallback(fn, { timeout: 2000 });
+    return () => cancelIdleCallback(id);
+  }
+  const id = setTimeout(fn, 500);
+  return () => clearTimeout(id);
+}
+
 const canHighlight = () => typeof CSS !== "undefined" && "highlights" in CSS && typeof Highlight !== "undefined";
+
+/**
+ * How matches look. The rules are on the page only while a search marks something: with a
+ * ::highlight rule in a stylesheet the browser works out the marks' style for every element each
+ * time it restyles, which made every conversation slower to draw.
+ */
+const HIGHLIGHT_CSS = `::highlight(${HIGHLIGHT}) {
+  background-color: color-mix(in srgb, var(--color-warn) 30%, transparent);
+  color: var(--color-fg);
+}
+::highlight(${HIGHLIGHT_CURRENT}) {
+  background-color: var(--color-warn);
+  color: var(--color-ground);
+}`;
+let marking = 0;
+let markStyle: HTMLStyleElement | null = null;
+
+/** Counts a conversation starting (+1) or stopping (-1) to mark matches; the rules stay while any does. */
+function marks(delta: 1 | -1) {
+  marking = Math.max(0, marking + delta);
+  if (marking > 0 && !markStyle) {
+    markStyle = document.createElement("style");
+    markStyle.textContent = HIGHLIGHT_CSS;
+    document.head.append(markStyle);
+  } else if (marking === 0 && markStyle) {
+    markStyle.remove();
+    markStyle = null;
+  }
+}
 
 /** Conversations on screen, the one used last at the end: Ctrl/Cmd+F opens its search. */
 const finders: { scope: HTMLElement; input: () => HTMLInputElement | null; open: () => void }[] = [];
@@ -123,10 +162,17 @@ export function ConversationFind({ source, scroller }: { source: FindSource; scr
     () => (searching ? mergeSearch(messages, query, hasEarlier ? server.data : null) : []),
     [searching, messages, query, hasEarlier, server.data],
   );
+  // The outline reads the whole conversation on the server: asked for once the conversation is drawn
+  // and the page is idle, so it does not hold up the messages being opened.
+  const [idle, setIdle] = useState<string | null>(null);
+  useEffect(() => {
+    if (!hasEarlier) return;
+    return whenIdle(() => setIdle(key));
+  }, [key, hasEarlier]);
   const outlineQuery = useQuery({
     queryKey: ["conversation-outline", key],
     queryFn: () => src.current.outline(),
-    enabled: hasEarlier,
+    enabled: hasEarlier && idle === key,
     staleTime: 60_000,
   });
   const entries = useMemo(() => mergeOutline(messages, hasEarlier ? outlineQuery.data : null), [messages, hasEarlier, outlineQuery.data]);
@@ -149,14 +195,22 @@ export function ConversationFind({ source, scroller }: { source: FindSource; scr
   );
 
   /** Marks every match drawn, the current one apart. */
+  const painted = useRef(false);
   const paint = useCallback(() => {
     if (!canHighlight()) return;
-    ranges.current = new Map();
     if (!searching || !hits.length) {
+      // Runs after every draw: with nothing marked there is nothing to clear.
+      if (!painted.current) return;
+      painted.current = false;
+      marks(-1);
+      ranges.current = new Map();
       CSS.highlights.delete(HIGHLIGHT);
       CSS.highlights.delete(HIGHLIGHT_CURRENT);
       return;
     }
+    if (!painted.current) marks(1);
+    painted.current = true;
+    ranges.current = new Map();
     const all: Range[] = [];
     for (const hit of hits) {
       const el = messageEl(hit.id);
@@ -232,7 +286,9 @@ export function ConversationFind({ source, scroller }: { source: FindSource; scr
   }, [scroller, searching, paint, settle]);
   useEffect(
     () => () => {
-      if (!canHighlight()) return;
+      if (!canHighlight() || !painted.current) return;
+      painted.current = false;
+      marks(-1);
       CSS.highlights.delete(HIGHLIGHT);
       CSS.highlights.delete(HIGHLIGHT_CURRENT);
     },
@@ -510,7 +566,9 @@ function NavRail({
         const edge = content.getBoundingClientRect().right - parseFloat(getComputedStyle(content).paddingRight);
         gutter = box.left + el.clientLeft + el.clientWidth - edge;
       }
-      setSize({ height: el.clientHeight, width: el.clientWidth, gutter });
+      const next = { height: el.clientHeight, width: el.clientWidth, gutter };
+      // The content is watched for its width, but it also grows with every message drawn.
+      setSize((s) => (s.height === next.height && s.width === next.width && s.gutter === next.gutter ? s : next));
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -528,11 +586,17 @@ function NavRail({
     let idle: ReturnType<typeof setTimeout> | undefined;
     const read = () => {
       const line = el.getBoundingClientRect().top + el.clientHeight * READING_LINE;
-      let seq = -1;
-      for (const node of el.querySelectorAll<HTMLElement>(`[${MESSAGE_ATTR}]`)) {
-        if (node.getBoundingClientRect().top > line) break;
-        seq = seqOf.get(node.getAttribute(MESSAGE_ATTR)!) ?? seq;
+      // Messages are drawn top to bottom: the last one starting above the line is found in a few measurements.
+      const nodes = el.querySelectorAll<HTMLElement>(`[${MESSAGE_ATTR}]`);
+      let lo = 0;
+      let hi = nodes.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (nodes[mid]!.getBoundingClientRect().top > line) hi = mid;
+        else lo = mid + 1;
       }
+      let seq = -1;
+      for (let i = lo - 1; i >= 0 && seq < 0; i--) seq = seqOf.get(nodes[i]!.getAttribute(MESSAGE_ATTR)!) ?? -1;
       let id: string | null = null;
       for (const e of entries) {
         if (e.seq > seq) break;
@@ -548,7 +612,8 @@ function NavRail({
       clearTimeout(idle);
       idle = setTimeout(() => setScrolling(false), 1200);
     };
-    read();
+    // In the next frame, with the layout the browser makes anyway, rather than forcing one now.
+    frame = requestAnimationFrame(read);
     el.addEventListener("scroll", onScroll, { passive: true });
     return () => {
       el.removeEventListener("scroll", onScroll);

@@ -317,7 +317,7 @@ export function HomeChat({ projects }: { projects: Project[] }) {
             />
             {data.length > 0 && (
               <>
-                <FindRail find={find} scrolling={scrolling.scrolling} me={HOME_ME} names={NO_NAMES} />
+                <FindRail find={find} scrolling={scrolling} me={HOME_ME} names={NO_NAMES} />
                 <FindButton find={find} />
               </>
             )}

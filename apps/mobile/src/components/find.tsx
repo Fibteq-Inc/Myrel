@@ -42,6 +42,8 @@ export type FindSource = {
 
 /** How long a message the strip went to stays marked. */
 const MARK = 1600;
+/** How long (ms) after a conversation opens its outline is fetched. */
+const OUTLINE_DELAY = 800;
 /** How long after scrolling stops the strip stays in view. */
 const IDLE = 1400;
 
@@ -61,11 +63,19 @@ export function useConversationFind(source: FindSource, scrollTo: (id: string) =
     return () => clearTimeout(id);
   }, [text]);
   const searching = open && query.length >= SEARCH_MIN;
-  // One request per conversation for the strip and one per search, never one per message.
+  // One request per conversation for the strip and one per search, never one per message. The outline
+  // reads the whole conversation on the server, so it is asked for a moment after the conversation opens
+  // rather than alongside its messages.
+  const [settled, setSettled] = useState<string | null>(null);
+  useEffect(() => {
+    if (!hasEarlier) return;
+    const id = setTimeout(() => setSettled(key), OUTLINE_DELAY);
+    return () => clearTimeout(id);
+  }, [key, hasEarlier]);
   const outline = useQuery({
     queryKey: ["conversation-outline", key],
     queryFn: () => src.current.outline(),
-    enabled: hasEarlier,
+    enabled: hasEarlier && settled === key,
     staleTime: 30_000,
   });
   const server = useQuery({
@@ -260,17 +270,23 @@ export function FindButton({ find }: { find: ConversationFindState }) {
   );
 }
 
-/** Whether the list is being scrolled, for the strip that shows only then. */
-export function useScrolling() {
-  const [scrolling, setScrolling] = useState(false);
+/** Tells the strip whether its list is being scrolled (FindRail shows only then). */
+export type Scrolling = { onScroll: () => void; listen: { current: ((scrolling: boolean) => void) | null } };
+
+/**
+ * Whether the list is being scrolled, for the strip that shows only then. Kept out of the
+ * conversation's own state: starting and stopping a scroll redraws the strip, not the whole list.
+ */
+export function useScrolling(): Scrolling {
+  const listen = useRef<((scrolling: boolean) => void) | null>(null);
   const idle = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const onScroll = useCallback(() => {
-    setScrolling(true);
+    listen.current?.(true);
     clearTimeout(idle.current);
-    idle.current = setTimeout(() => setScrolling(false), IDLE);
+    idle.current = setTimeout(() => listen.current?.(false), IDLE);
   }, []);
   useEffect(() => () => clearTimeout(idle.current), []);
-  return { scrolling, onScroll };
+  return useMemo(() => ({ onScroll, listen }), [onScroll]);
 }
 
 /**
@@ -279,7 +295,14 @@ export function useScrolling() {
  * be told apart; a mark at its top says older ones were left out. Pressing and dragging previews the
  * message under the finger; letting go goes there (loading it first if it is not held).
  */
-export function FindRail({ find, scrolling, me, names }: { find: ConversationFindState; scrolling: boolean; me: string; names: Names }) {
+export function FindRail({ find, scrolling: scroll, me, names }: { find: ConversationFindState; scrolling: Scrolling; me: string; names: Names }) {
+  const [scrolling, setScrolling] = useState(false);
+  useEffect(() => {
+    scroll.listen.current = setScrolling;
+    return () => {
+      scroll.listen.current = null;
+    };
+  }, [scroll]);
   const t = useT();
   const colors = useColors();
   const styles = useStyles();
