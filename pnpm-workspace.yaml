@@ -22,3 +22,11 @@ overrides:
   "xcode>uuid": ^11.1.1
   # drizzle-kit's deprecated @esbuild-kit loader pins esbuild 0.18 (GHSA-67mh-4wv8-2f99).
   "@esbuild-kit/core-utils>esbuild": ^0.25.0
+  # Each advisory's first fixed version, kept within the major the parents ask for
+  # (cross-spawn, ws and node-forge via Expo's CLI, ws via miniflare, terser via Metro).
+  "cross-spawn@>=7.0.0 <7.1.0": ^7.1.0
+  "ws@>=7.0.0 <7.5.14": ^7.5.14
+  "ws@>=8.0.0 <8.23.0": ^8.23.0
+  "node-forge@<1.4.4": ^1.4.4
+  "terser@>=5.0.0 <5.51.3": ^5.51.3
+  "glob@>=13.0.0 <13.0.7": ^13.0.7
