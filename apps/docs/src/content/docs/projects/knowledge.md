@@ -13,6 +13,8 @@ Rules every task in the project follows, such as the tone to write in, the branc
 2. Write your rules in plain words.
 3. Choose **Save instructions**.
 
+Under them, **From the repositories** shows the `AGENTS.md` and `CLAUDE.md` at the root of each connected repository. Agents follow those too, as coding CLIs read them from the checkout. They are shown read-only: change them in the repository (**Open on GitHub**). A `CLAUDE.md` that only points at `AGENTS.md` (`@AGENTS.md`) is left out.
+
 ## Memory
 
 Notes Myrel keeps across tasks, so you don't explain the same thing twice: decisions you made and why, where the project is heading, how you like things done, facts about the project. Myrel writes and updates these itself; you can read and edit them.

@@ -51,6 +51,9 @@ export const memoryUpkeepQuery = (id: string) =>
   queryOptions({ queryKey: ["projects", id, "memory", "upkeep"], queryFn: () => api.memoryUpkeep(id) });
 export const instructionsQuery = (id: string) =>
   queryOptions({ queryKey: ["projects", id, "instructions"], queryFn: () => api.getInstructions(id) });
+/** Under "repos" so connecting or removing a repository refetches it. */
+export const repoInstructionsQuery = (id: string) =>
+  queryOptions({ queryKey: ["projects", id, "repos", "instructions"], queryFn: () => api.repoInstructions(id), staleTime: 5 * 60_000 });
 export const githubStatusQuery = queryOptions({ queryKey: ["github"], queryFn: () => api.getGithubStatus() });
 export const githubReposQuery = queryOptions({ queryKey: ["github", "repos"], queryFn: () => api.listGithubRepos() });
 export const projectReposQuery = (id: string) =>
