@@ -101,3 +101,32 @@ export function caretAfterEdit(before: string, after: string): number {
   while (suffix < max - prefix && before[before.length - 1 - suffix] === after[after.length - 1 - suffix]) suffix++;
   return after.length - suffix;
 }
+
+/**
+ * The home chat's messages held on a device: `held` (older pages and earlier polls, oldest first) with
+ * the newest page from the server laid over it. Messages in the page replace their old copies; ones
+ * that slid out of the page as new ones came stay, so nothing goes missing between a page loaded
+ * above and the newest page. Unchanged messages keep their objects, so their views need not redraw.
+ */
+export function mergeHomePage(held: HomeMessage[], page: HomeMessage[]): HomeMessage[] {
+  if (page.length === 0) return held;
+  const first = held.findIndex((m) => m.id === page[0]!.id);
+  const ids = new Set(page.map((m) => m.id));
+  const before = first >= 0 ? held.slice(0, first) : held.filter((m) => !ids.has(m.id));
+  const old = new Map(held.map((m) => [m.id, m]));
+  const same = (a: HomeMessage, b: HomeMessage) => a === b || JSON.stringify(a) === JSON.stringify(b);
+  const merged = [...before, ...page.map((m) => (old.has(m.id) && same(old.get(m.id)!, m) ? old.get(m.id)! : m))];
+  return merged.length === held.length && merged.every((m, i) => m === held[i]) ? held : merged;
+}
+
+/** An older page fetched from the server, put before the messages held (any it already holds left out). */
+export function prependHomePage(held: HomeMessage[], page: HomeMessage[]): HomeMessage[] {
+  const ids = new Set(held.map((m) => m.id));
+  return [...page.filter((m) => !ids.has(m.id)), ...held];
+}
+
+/** The answer from a project to a message sent there from home (tagged, or a sent forward card), if it came (see homeAnswers). */
+export function homeAnswerFor(message: HomeMessage, answers: Map<string, HomeMessage>): HomeMessage | undefined {
+  const sentId = message.mention?.messageId ?? message.forward?.messageId;
+  return sentId ? answers.get(sentId) : undefined;
+}

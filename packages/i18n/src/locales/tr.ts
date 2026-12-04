@@ -109,7 +109,6 @@ export const tr: Catalog = {
   "home.intro": "Projelerinden herhangi birini sor: seni ne bekliyor, ne bitti, bir iş parçacığı nasıl gidiyor. Bir projeye iş göndermeyi de önerebilir; sen Gönder'e basmadan hiçbir şey gitmez.",
   "home.placeholder": "Projelerini sor ya da @ ile bir projeye yaz…",
   "home.send": "Gönder",
-  "home.earlier": "Önceki mesajlar",
   "home.working": "Projelerine bakıyor…",
   "home.waiting": "Sorun, {computer} çevrimiçi olunca cevaplanacak.",
   "home.waitingHint": "Ana koordinatör oradaki CLI'nla çalışıyor. Ayarlar › Ana koordinatör'den değiştirebilirsin.",

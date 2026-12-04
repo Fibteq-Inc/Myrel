@@ -156,7 +156,8 @@ export class HomeAgent extends Agent<Env> {
         }
         for (const { message, sentId } of list) {
           const track = tracks[sentId];
-          if (!track) continue;
+          // Unchanged since the last ask: nothing to write.
+          if (!track || JSON.stringify(track) === JSON.stringify((message.mention ?? message.forward)?.track)) continue;
           if (message.mention) {
             message.mention = { ...message.mention, track };
             this.sql`UPDATE messages SET mention = ${JSON.stringify(message.mention)} WHERE id = ${message.id}`;
