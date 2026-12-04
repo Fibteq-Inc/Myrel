@@ -25,6 +25,10 @@ const WAITING_POLL = 15_000;
 const ANSWER_POLL = 4_000;
 /** Otherwise, now and then, for answers that came later. */
 const IDLE_POLL = 30_000;
+/** Room (px) kept between the conversation's end and the view's edge when it is brought into view. */
+const END_ROOM = 16;
+/** The class that lights a message just sent for a moment (styles.css). */
+const SENT_GLOW = "sent-glow";
 
 /**
  * The home page: one chat over all of the person's projects. They ask the home coordinator, which answers
@@ -79,18 +83,53 @@ export function HomeCoordinator({ projects, header }: { projects: Project[]; hea
   const history = useHistoryWindow(shown, { hasEarlier, load: loadEarlier }, 40);
   const busy = turn.state === "working";
 
-  // The newest message stays in view as answers come in, unless the person scrolled up to read.
+  // The newest message stays in view as answers come in, unless the person scrolled up to read. The
+  // cards waiting for an answer sit below the conversation: at the very bottom the view follows the
+  // bottom, cards and all; above the cards it follows the conversation's end, so they do not push it away.
   const list = useRef<HTMLDivElement>(null);
+  const end = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
+  const following = useRef(true);
   const last = chat?.messages.at(-1)?.id;
   const [cardCount, setCardCount] = useState(0);
   const later = history.later;
+  /** Scrolls by what the conversation's end lies below the view (negative: above it). */
+  const endBelow = () => {
+    const el = list.current;
+    const mark = end.current;
+    return el && mark ? mark.getBoundingClientRect().top - el.getBoundingClientRect().bottom + END_ROOM : 0;
+  };
+  const measure = (el: HTMLDivElement) => {
+    pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+    following.current = endBelow() < 40 + END_ROOM;
+  };
   useEffect(() => {
     const el = list.current;
     // After a jump to an older message only a stretch around it is drawn; following the end would leave it.
-    if (el && pinned.current && !later) el.scrollTop = el.scrollHeight;
+    if (!el || later) return;
+    if (pinned.current) el.scrollTop = el.scrollHeight;
+    else if (following.current) el.scrollTop += Math.max(0, endBelow());
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [last, turn.state, cardCount]);
+  // A message just sent: brought into view with the line under it (not the cards below), and lit for a moment.
+  const [sent, setSent] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    const el = list.current;
+    const node = sent ? el?.querySelector<HTMLElement>(`[${MESSAGE_ATTR}="${CSS.escape(sent)}"]`) : null;
+    if (!el || !node) return;
+    setSent(null);
+    el.scrollTop += endBelow();
+    // Taller than the view: its start shows rather than its end.
+    const over = el.getBoundingClientRect().top + END_ROOM - node.getBoundingClientRect().top;
+    if (over > 0) el.scrollTop -= over;
+    measure(el);
+    following.current = true;
+    node.classList.remove(SENT_GLOW);
+    void node.offsetWidth;
+    node.classList.add(SENT_GLOW);
+    setTimeout(() => node.classList.remove(SENT_GLOW), 2000);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sent, history.visible]);
   // Back at the newest page (from the pill, or a message sent): brought to its end once it is drawn.
   const toEnd = useRef(false);
   const toNewest = history.toNewest;
@@ -174,10 +213,7 @@ export function HomeCoordinator({ projects, header }: { projects: Project[]; hea
         <div className="relative flex min-h-0 flex-1 flex-col">
           <div
             ref={list}
-            onScroll={(e) => {
-              const el = e.currentTarget;
-              pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
-            }}
+            onScroll={(e) => measure(e.currentTarget)}
             className="min-h-0 flex-1 overflow-y-auto"
           >
             <div className="mx-auto flex w-full max-w-[820px] flex-col gap-5 px-4 py-6 sm:px-6" aria-live="polite">
@@ -204,6 +240,8 @@ export function HomeCoordinator({ projects, header }: { projects: Project[]; hea
                 />
               )}
               {action.error && <p className="text-xs text-bad">{errorMessage(action.error, t)}</p>}
+              {/* The conversation's end, above the cards: what following it keeps in view. */}
+              <div ref={end} aria-hidden="true" className="-mt-5" />
               {/* Kept while a stretch above is drawn, hidden, so the status line still counts its cards. */}
               <div className={later ? "hidden" : "contents"}>
                 <HomeCards projects={projects} onCount={setCardCount} />
@@ -244,8 +282,9 @@ export function HomeCoordinator({ projects, header }: { projects: Project[]; hea
             onMention={setMention}
             onSend={async (body, mention, attachments) => {
               if (later) backToNewest();
-              pinned.current = true;
-              setChat(await api.postHome(body, mention, attachments));
+              const next = await api.postHome(body, mention, attachments);
+              setSent(next.messages.findLast((m) => m.authorKind === "user")?.id ?? null);
+              setChat(next);
               if (mention) await refreshProjects();
             }}
           />
@@ -780,7 +819,7 @@ const HomeMessageView = memo(function HomeMessageView({
     const mention = message.mention;
     return (
       <div className="flex flex-col items-end gap-1">
-        <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-bubble px-3.5 py-2 text-[14px] text-fg">
+        <div data-bubble className="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-bubble px-3.5 py-2 text-[14px] text-fg">
           {mention && (
             <span className="mr-1.5 inline-flex items-center rounded-md bg-accent-soft px-1.5 text-[13px] font-medium text-link">
               @{homePlace(mention)}

@@ -57,6 +57,8 @@ import {
 import { type ComponentRef, memo, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
+  Animated,
+  Easing,
   FlatList,
   Keyboard,
   KeyboardAvoidingView,
@@ -222,6 +224,15 @@ export function HomeChat({ projects }: { projects: Project[] }) {
   );
   const onDismissForward = useCallback((id: string) => mutateAction(() => api.dismissHomeForward(id)), [api, mutateAction]);
   const onToCards = useCallback(() => list.current?.scrollToOffset({ offset: 0, animated: true }), []);
+  // The cards waiting for an answer sit under the conversation (at the list's start, as it is inverted):
+  // a message just sent is brought into view with the line under it, the cards scrolled past, and lit for a moment.
+  const header = useRef({ height: 0, cardsTop: 0 });
+  const [sent, setSent] = useState<string | null>(null);
+  useEffect(() => {
+    if (!sent) return;
+    const id = setTimeout(() => setSent(null), 2200);
+    return () => clearTimeout(id);
+  }, [sent]);
   const turn = chat.data?.turn;
   const cards = useHomeCards(projects);
   const [mention, setMention] = useState<Mention | null>(null);
@@ -270,7 +281,7 @@ export function HomeChat({ projects }: { projects: Project[] }) {
               }}
               // Inverted: the header sits under the newest message.
               ListHeaderComponent={
-                <View style={{ gap: 16 }}>
+                <View style={{ gap: 16 }} onLayout={(e) => (header.current.height = e.nativeEvent.layout.height)}>
                   <TurnLine
                     turn={turn}
                     pending={action.isPending}
@@ -278,7 +289,11 @@ export function HomeChat({ projects }: { projects: Project[] }) {
                     onAskServer={() => action.mutate(() => api.askHomeServer())}
                   />
                   {action.error && <Text style={styles.error}>{errorMessage(action.error, t("common.error"))}</Text>}
-                  <HomeCards projects={projects} cards={cards} />
+                  {cards.length > 0 && (
+                    <View onLayout={(e) => (header.current.cardsTop = e.nativeEvent.layout.y)}>
+                      <HomeCards projects={projects} cards={cards} />
+                    </View>
+                  )}
                 </View>
               }
               onEndReached={() => hasEarlier && !loadEarlier.isPending && loadEarlier.mutate()}
@@ -292,6 +307,7 @@ export function HomeChat({ projects }: { projects: Project[] }) {
                     message={item}
                     projects={projects}
                     answer={homeAnswerFor(item, answers)}
+                    glow={item.id === sent}
                     onToCards={onToCards}
                     onSend={onSendForward}
                     onDismiss={onDismissForward}
@@ -320,8 +336,11 @@ export function HomeChat({ projects }: { projects: Project[] }) {
                 inputRef={composerInput}
                 busy={turn?.state === "working"}
                 onSend={async (body, mention, attachments) => {
-                  setChat(await api.postHome(body, mention, attachments));
-                  list.current?.scrollToOffset({ offset: 0, animated: true });
+                  const next = await api.postHome(body, mention, attachments);
+                  setChat(next);
+                  setSent(next.messages.findLast((m) => m.authorKind === "user")?.id ?? null);
+                  const { height, cardsTop } = header.current;
+                  list.current?.scrollToOffset({ offset: cards.length > 0 ? Math.max(0, height - cardsTop) : 0, animated: true });
                   if (mention) await refreshProjects();
                 }}
               />
@@ -683,10 +702,23 @@ function HomeComposer({
   );
 }
 
+/** Around a message just sent: lit, then fading out. */
+function SentGlow() {
+  const styles = useStyles();
+  const opacity = useRef(new Animated.Value(1)).current;
+  useEffect(() => {
+    const fade = Animated.timing(opacity, { toValue: 0, duration: 1300, delay: 500, easing: Easing.out(Easing.quad), useNativeDriver: true });
+    fade.start();
+    return () => fade.stop();
+  }, [opacity]);
+  return <Animated.View pointerEvents="none" style={[styles.sentGlow, { opacity }]} />;
+}
+
 const HomeMessageView = memo(function HomeMessageView({
   message,
   projects,
   answer,
+  glow,
   onToCards,
   onSend,
   onDismiss,
@@ -695,6 +727,8 @@ const HomeMessageView = memo(function HomeMessageView({
   projects: Project[];
   /** The answer to this message from the project it was sent to (homeAnswerFor). */
   answer: HomeMessage | undefined;
+  /** Just sent: lit for a moment. */
+  glow?: boolean;
   onToCards: () => void;
   onSend: (id: string, input: { projectId?: string; text?: string }) => Promise<void>;
   onDismiss: (id: string) => void;
@@ -710,11 +744,14 @@ const HomeMessageView = memo(function HomeMessageView({
     const mention = message.mention;
     return (
       <View style={{ alignItems: "flex-end", gap: 4 }}>
-        <View style={styles.bubble}>
-          <Text style={styles.bubbleText}>
-            {mention && <Text style={styles.inlineTag}>@{homePlace(mention)} </Text>}
-            {message.body}
-          </Text>
+        <View style={styles.bubbleWrap}>
+          {glow && <SentGlow />}
+          <View style={styles.bubble}>
+            <Text style={styles.bubbleText}>
+              {mention && <Text style={styles.inlineTag}>@{homePlace(mention)} </Text>}
+              {message.body}
+            </Text>
+          </View>
         </View>
         {mention && <Attachments projectId={mention.projectId} attachments={message.attachments} />}
         {mention && (
@@ -1218,7 +1255,20 @@ const useStyles = makeStyles((colors) =>
     hint: { color: colors.subtle, fontSize: 14, lineHeight: 20 },
     small: { color: colors.subtle, fontSize: 12.5 },
     error: { color: colors.bad, fontSize: 13 },
-    bubble: { maxWidth: "85%", backgroundColor: colors.bubble, borderRadius: 18, borderBottomRightRadius: 6, paddingHorizontal: 14, paddingVertical: 9 },
+    bubbleWrap: { maxWidth: "85%" },
+    sentGlow: {
+      position: "absolute",
+      top: -3,
+      bottom: -3,
+      left: -3,
+      right: -3,
+      borderRadius: 21,
+      borderBottomRightRadius: 9,
+      borderWidth: 2,
+      borderColor: colors.accentLine,
+      backgroundColor: colors.accentSoft,
+    },
+    bubble: { backgroundColor: colors.bubble, borderRadius: 18, borderBottomRightRadius: 6, paddingHorizontal: 14, paddingVertical: 9 },
     bubbleText: { color: colors.fg, fontSize: 15, lineHeight: 21 },
     inlineTag: { color: colors.link, fontWeight: "600" },
     track: { alignSelf: "stretch", maxWidth: 460, marginLeft: "auto", paddingVertical: 10 },
