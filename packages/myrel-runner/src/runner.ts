@@ -33,7 +33,8 @@ const AUTO_UPDATE_EVERY_MS = 6 * 60 * 60 * 1000;
 
 /** Trades a pairing code from the web app for a runner token, and saves it. */
 export async function pair(input: { server: string; code: string; name?: string }): Promise<RunnerConfig> {
-  const server = input.server.replace(/\/+$/, "");
+  let server = input.server;
+  while (server.endsWith("/")) server = server.slice(0, -1);
   const res = await fetch(`${server}/api/runner/pair`, {
     method: "POST",
     headers: { "content-type": "application/json" },

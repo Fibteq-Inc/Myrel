@@ -52,6 +52,9 @@ export const readMarker = () => readJson<UpdateMarker>(markerPath()).catch(() =>
 export const writeMarker = (marker: UpdateMarker) => writeJson(markerPath(), marker);
 export const clearMarker = () => rm(markerPath(), { force: true });
 
+/** A published version: major.minor.patch with an optional pre-release tag. */
+const RELEASE_VERSION = /^\d{1,6}\.\d{1,6}\.\d{1,6}(?:-[0-9A-Za-z.]{1,40})?$/;
+
 /** A failed update is shown this long, then forgotten. */
 export const FAILED_SHOWN_MS = 24 * 60 * 60 * 1000;
 
@@ -60,12 +63,18 @@ export const FAILED_SHOWN_MS = 24 * 60 * 60 * 1000;
  * returns its bundled CLI (dist/cli.js), without running npm.
  */
 export async function downloadRunner(version: string, registry = "https://registry.npmjs.org"): Promise<Buffer> {
-  const meta = await fetch(`${registry}/${PACKAGE_PATH}/${version}`, { signal: AbortSignal.timeout(30_000) });
+  // The version comes from the registry's answer: only a plain version may go into the URL, and the
+  // download must come from the registry itself.
+  if (!RELEASE_VERSION.test(version)) throw new Error(`"${version.slice(0, 40)}" is not a myrel-runner version.`);
+  const origin = new URL(registry).origin;
+  const meta = await fetch(new URL(`/${PACKAGE_PATH}/${encodeURIComponent(version)}`, origin), { signal: AbortSignal.timeout(30_000) });
   if (!meta.ok) throw new Error(`npm does not have myrel-runner ${version} (${meta.status}).`);
   const { dist } = (await meta.json()) as { dist?: { tarball?: string; integrity?: string } };
   const integrity = dist?.integrity?.match(/^sha512-([A-Za-z0-9+/=]+)$/)?.[1];
   if (!dist?.tarball || !integrity) throw new Error("npm sent no download for this version.");
-  const res = await fetch(dist.tarball, { signal: AbortSignal.timeout(120_000) });
+  const download = new URL(dist.tarball);
+  if (download.origin !== origin) throw new Error("npm pointed the download somewhere else, so it was not installed.");
+  const res = await fetch(new URL(download.pathname, origin), { signal: AbortSignal.timeout(120_000) });
   if (!res.ok) throw new Error(`Could not download myrel-runner ${version} (${res.status}).`);
   const tarball = Buffer.from(await res.arrayBuffer());
   if (createHash("sha512").update(tarball).digest("base64") !== integrity) {

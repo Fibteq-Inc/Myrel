@@ -35,7 +35,7 @@ describe("Turnstile on sign-up", () => {
     const realFetch = globalThis.fetch;
     vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = input instanceof Request ? input.url : String(input);
-      if (!url.includes("challenges.cloudflare.com")) return realFetch(input, init);
+      if (new URL(url).hostname !== "challenges.cloudflare.com") return realFetch(input, init);
       const { response, secret } = JSON.parse(String(init?.body)) as { response: string; secret: string };
       verified.push(secret);
       return Response.json({ success: response === "good" });

@@ -127,7 +127,7 @@ export function parseSkillMd(text: string): SkillFrontMatter {
   const lines = match[1]!.split(/\r?\n/);
   const out: SkillFrontMatter = { body: text.slice(match[0].length) };
   for (let i = 0; i < lines.length; i++) {
-    const m = /^(name|description):[ \t]*(.*)$/.exec(lines[i]!);
+    const m = /^(name|description):(.*)$/.exec(lines[i]!);
     if (!m) continue;
     const key = m[1] as "name" | "description";
     let value = m[2]!.trim();
@@ -158,8 +158,9 @@ function unquote(value: string): string {
     }
   }
   if (value.length >= 2 && value.startsWith("'") && value.endsWith("'")) return value.slice(1, -1).replace(/''/g, "'");
-  // A trailing comment is not part of a plain value.
-  return value.replace(/\s+#.*$/, "");
+  // A trailing comment is not part of a plain value (found without a backtracking regex).
+  const comment = value.search(/\s#/);
+  return comment === -1 ? value : value.slice(0, comment).trimEnd();
 }
 
 /** A SKILL.md for a skill written in the settings. */

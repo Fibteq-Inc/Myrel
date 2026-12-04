@@ -35,9 +35,10 @@ export function accountId(name: string, taken: string[]): CliAccountId {
       .replace(/[̀-ͯ]/g, "")
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "")
+      // One dash at most at either end: runs were collapsed above (and a quantifier here is a ReDoS).
+      .replace(/^-|-$/g, "")
       .slice(0, 32)
-      .replace(/-+$/, "") || "account";
+      .replace(/-$/, "") || "account";
   // "default" would read as the CLI's own login.
   let id = base === "default" ? "default-2" : base;
   for (let n = 2; taken.includes(id); n++) id = `${base}-${n}`;
