@@ -46,7 +46,9 @@ type ProjectValue = {
   /** Loads a thread's tasks (the open ones with their terminal output) and the pull requests they opened. */
   loadTasks(threadId: string): Promise<void>;
   /** Fetches a conversation's newest page (null: the project chat), or the page before `beforeSeq`. */
-  loadConversation(threadId: string | null, beforeSeq?: number): Promise<void>;
+  /** A conversation's newest page, the page before `beforeSeq`, or (`sinceSeq`) everything from that message up to it. */
+  /** Fetches a page of a conversation into the project's state, and hands it back. */
+  loadConversation(threadId: string | null, beforeSeq?: number, sinceSeq?: number): Promise<ConversationPage>;
 };
 
 const ProjectContext = createContext<ProjectValue | null>(null);
@@ -144,9 +146,10 @@ export function ProjectProvider({ projectId, children }: { projectId: string; ch
     [api, projectId],
   );
   const loadConversation = useCallback(
-    async (threadId: string | null, beforeSeq?: number) => {
-      const page = await api.getConversationPage(projectId, threadId, beforeSeq);
+    async (threadId: string | null, beforeSeq?: number, sinceSeq?: number) => {
+      const page = await api.getConversationPage(projectId, threadId, beforeSeq, sinceSeq);
       dispatch({ type: "page", threadId, page });
+      return page;
     },
     [api, projectId],
   );

@@ -116,7 +116,7 @@ export default function ProjectScreen() {
 function ChatTab({ owner }: { owner: boolean }) {
   const t = useT();
   const styles = useStyles();
-  const { user } = useSession();
+  const { user, api } = useSession();
   const { projectId, state, status, ready, send, emit, loadConversation } = useProject();
   const names = useNames(projectId);
   const threads = useMemo(() => threadByCard(state), [state]);
@@ -145,6 +145,12 @@ function ChatTab({ owner }: { owner: boolean }) {
       loading={!ready}
       hasEarlier={ready && conversationState(state, null).hasEarlier}
       onLoadEarlier={() => loadConversation(null, messages[0]?.seq)}
+      find={{
+        key: `${projectId}:chat`,
+        loadPage: (before, since) => loadConversation(null, before, since),
+        outline: () => api.conversationOutline(projectId, null),
+        search: (query) => api.searchConversation(projectId, null, query),
+      }}
       me={user?.id ?? ""}
       names={names}
       reactions={state.reactions}

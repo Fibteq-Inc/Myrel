@@ -1,5 +1,7 @@
 import type {
   ConversationPage,
+  ConversationOutline,
+  ConversationSearch,
   AddProjectRepoInput,
   Artifact,
   ArtifactVersion,
@@ -632,10 +634,26 @@ export class ApiClient {
   }
 
   /** One page of a conversation (null: the project chat), from its newest message back, or ending before `beforeSeq`. */
-  getConversationPage(projectId: string, threadId: string | null, beforeSeq?: number) {
+  getConversationPage(projectId: string, threadId: string | null, beforeSeq?: number, sinceSeq?: number) {
     const before = beforeSeq ? `&before=${beforeSeq}` : "";
+    // `since`: every message down to that one (in pages of RANGE_PAGE_SIZE), for a jump to it.
+    const since = sinceSeq ? `&since=${sinceSeq}` : "";
     return this.request<ConversationPage>(
-      `/api/projects/${encodeURIComponent(projectId)}/messages?conversation=${encodeURIComponent(threadId ?? "chat")}${before}`,
+      `/api/projects/${encodeURIComponent(projectId)}/messages?conversation=${encodeURIComponent(threadId ?? "chat")}${before}${since}`,
+    );
+  }
+
+  /** The strip beside a conversation (null: the project chat): its people's messages, loaded or not. */
+  conversationOutline(projectId: string, threadId: string | null) {
+    return this.request<ConversationOutline>(
+      `/api/projects/${encodeURIComponent(projectId)}/messages/outline?conversation=${encodeURIComponent(threadId ?? "chat")}`,
+    );
+  }
+
+  /** The messages of a conversation (null: the project chat) where `query` occurs, loaded or not. */
+  searchConversation(projectId: string, threadId: string | null, query: string) {
+    return this.request<ConversationSearch>(
+      `/api/projects/${encodeURIComponent(projectId)}/messages/search?conversation=${encodeURIComponent(threadId ?? "chat")}&q=${encodeURIComponent(query)}`,
     );
   }
 
@@ -1090,8 +1108,23 @@ export class ApiClient {
   // --- home coordinator ---
 
   /** The person's home chat; before: a page of older messages ending before that point. */
-  homeChat(before?: number) {
-    return this.request<HomeChat & { before: number | null }>(`/api/home${before ? `?before=${before}` : ""}`);
+  homeChat(before?: number, since?: number) {
+    const query = new URLSearchParams();
+    if (before) query.set("before", String(before));
+    // since: down to that message, for a jump to one not loaded yet.
+    if (since) query.set("since", String(since));
+    const qs = query.toString();
+    return this.request<HomeChat & { before: number | null }>(`/api/home${qs ? `?${qs}` : ""}`);
+  }
+
+  /** The strip beside the home chat: the person's messages, loaded or not. */
+  homeOutline() {
+    return this.request<ConversationOutline>("/api/home/outline");
+  }
+
+  /** Search inside the home chat, loaded or not. */
+  searchHome(query: string) {
+    return this.request<ConversationSearch>(`/api/home/search?q=${encodeURIComponent(query)}`);
   }
 
   /**

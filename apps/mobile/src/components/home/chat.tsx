@@ -17,6 +17,8 @@ import {
 } from "@myrel/client";
 import { useT } from "@myrel/i18n/react";
 import {
+  type FindableMessage,
+  HOME_ME,
   type HomeCard,
   type HomeChat as HomeChatData,
   type HomeForward,
@@ -78,6 +80,7 @@ import { Attachments } from "../message";
 import { MessageStatsLine } from "../message-stats";
 import { ProjectBadge } from "../project-badge";
 import { OngoingSheet, useClosedThreads } from "./ongoing-sheet";
+import { FindBar, FindButton, FindRail, type FindSource, useConversationFind, useScrolling } from "../find";
 import { errorMessage, MyrelMark, Spinner, useRelativeTime } from "../ui";
 
 /** While a turn runs the chat is asked again this often; while it waits for a computer, less often. */
@@ -163,6 +166,51 @@ export function HomeChat({ projects }: { projects: Project[] }) {
     return messages.filter((m) => !folded.has(m.id)).reverse();
   }, [messages, answers]);
   const list = useRef<FlatList<HomeMessage>>(null);
+  // The strip at the list's edge and search inside the chat; both reach messages not loaded yet. A
+  // project's answer copied here shows in the card of the message it answers, so it is left out.
+  const findable = useMemo(
+    () =>
+      data
+        .filter((m) => !m.relay && m.seq)
+        .reverse()
+        .map(
+          (m): FindableMessage => ({
+            id: m.id,
+            seq: m.seq!,
+            authorKind: m.authorKind,
+            authorId: m.authorKind === "user" ? HOME_ME : "home",
+            body: m.body,
+            createdAt: m.createdAt,
+          }),
+        ),
+    [data],
+  );
+  const findSource: FindSource = {
+    key: `home:${server}`,
+    messages: findable,
+    hasEarlier,
+    loadPage: async (before, since) => {
+      const page = await api.homeChat(before, since);
+      held.current = prependHomePage(held.current, page.messages);
+      setOlder({ before: page.before, hasEarlier: page.hasEarlier });
+      setHeldVersion((v) => v + 1);
+      return { messages: page.messages.map((m) => ({ seq: m.seq ?? 0 })), hasEarlier: page.hasEarlier };
+    },
+    outline: () => api.homeOutline(),
+    search: (query) => api.searchHome(query),
+    me: HOME_ME,
+    names: NO_NAMES,
+  };
+  const dataRef = useRef(data);
+  dataRef.current = data;
+  const scrollTo = useCallback((id: string) => {
+    const index = dataRef.current.findIndex((m) => m.id === id);
+    if (index < 0) return false;
+    list.current?.scrollToIndex({ index, viewPosition: 0.4, animated: true });
+    return true;
+  }, []);
+  const find = useConversationFind(findSource, scrollTo, data);
+  const scrolling = useScrolling();
   // Stable, so a row redraws only when its message (or what it shows) changes.
   const mutateAction = action.mutate;
   const onSendForward = useCallback(
@@ -204,57 +252,81 @@ export function HomeChat({ projects }: { projects: Project[] }) {
     <NoFileRefs>
       <View ref={frame} style={{ flex: 1 }} onLayout={() => frame.current?.measureInWindow((_x, y) => setTop(y))}>
         <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding" keyboardVerticalOffset={top}>
-          <FlatList
-            ref={list}
-            inverted
-            data={data}
-            keyExtractor={(m) => m.id}
-            contentContainerStyle={styles.list}
-            keyboardDismissMode="interactive"
-            keyboardShouldPersistTaps="handled"
-            // Inverted: the header sits under the newest message.
-            ListHeaderComponent={
-              <View style={{ gap: 16 }}>
-                <TurnLine
-                  turn={turn}
-                  pending={action.isPending}
-                  onRetry={() => action.mutate(() => api.retryHome())}
-                  onAskServer={() => action.mutate(() => api.askHomeServer())}
-                />
-                {action.error && <Text style={styles.error}>{errorMessage(action.error, t("common.error"))}</Text>}
-                <HomeCards projects={projects} cards={cards} />
-              </View>
-            }
-            onEndReached={() => hasEarlier && !loadEarlier.isPending && loadEarlier.mutate()}
-            onEndReachedThreshold={0.5}
-            ListFooterComponent={chat.isPending ? <Spinner size={20} color={colors.subtle} /> : undefined}
-            ListEmptyComponent={chat.data ? <HomeIntro /> : undefined}
-            renderItem={({ item }) => (
-              <HomeMessageView
-                message={item}
-                projects={projects}
-                answer={homeAnswerFor(item, answers)}
-                onToCards={onToCards}
-                onSend={onSendForward}
-                onDismiss={onDismissForward}
-              />
-            )}
-          />
-          <View style={[styles.bottom, { paddingBottom: keyboardOpen ? 8 : Math.max(insets.bottom, 8) }]}>
-            <StatusLine projects={projects} onPress={(closedFirst) => setOngoingOpen(closedFirst ? "closed" : "ongoing")} />
-            <HomeComposer
-              projects={projects}
-              mention={mention}
-              onMention={setMention}
-              inputRef={composerInput}
-              busy={turn?.state === "working"}
-              onSend={async (body, mention, attachments) => {
-                setChat(await api.postHome(body, mention, attachments));
-                list.current?.scrollToOffset({ offset: 0, animated: true });
-                if (mention) await refreshProjects();
+          <View style={{ flex: 1 }}>
+            <FlatList
+              ref={list}
+              inverted
+              data={data}
+              keyExtractor={(m) => m.id}
+              contentContainerStyle={styles.list}
+              keyboardDismissMode="interactive"
+              keyboardShouldPersistTaps="handled"
+              onScroll={scrolling.onScroll}
+              scrollEventThrottle={100}
+              // A row not drawn yet has no place to scroll to: go near it, then to it once it is drawn.
+              onScrollToIndexFailed={(info) => {
+                list.current?.scrollToOffset({ offset: info.averageItemLength * info.index, animated: true });
+                setTimeout(() => list.current?.scrollToIndex({ index: info.index, viewPosition: 0.4, animated: true }), 300);
               }}
+              // Inverted: the header sits under the newest message.
+              ListHeaderComponent={
+                <View style={{ gap: 16 }}>
+                  <TurnLine
+                    turn={turn}
+                    pending={action.isPending}
+                    onRetry={() => action.mutate(() => api.retryHome())}
+                    onAskServer={() => action.mutate(() => api.askHomeServer())}
+                  />
+                  {action.error && <Text style={styles.error}>{errorMessage(action.error, t("common.error"))}</Text>}
+                  <HomeCards projects={projects} cards={cards} />
+                </View>
+              }
+              onEndReached={() => hasEarlier && !loadEarlier.isPending && loadEarlier.mutate()}
+              onEndReachedThreshold={0.5}
+              ListFooterComponent={chat.isPending ? <Spinner size={20} color={colors.subtle} /> : undefined}
+              ListEmptyComponent={chat.data ? <HomeIntro /> : undefined}
+              renderItem={({ item }) => (
+                // Always wrapped, so a mark for a moment does not draw the message anew.
+                <View style={item.id === find.marked ? styles.marked : styles.unmarked}>
+                  <HomeMessageView
+                    message={item}
+                    projects={projects}
+                    answer={homeAnswerFor(item, answers)}
+                    onToCards={onToCards}
+                    onSend={onSendForward}
+                    onDismiss={onDismissForward}
+                  />
+                </View>
+              )}
             />
+            {data.length > 0 && (
+              <>
+                <FindRail find={find} scrolling={scrolling.scrolling} me={HOME_ME} names={NO_NAMES} />
+                <FindButton find={find} />
+              </>
+            )}
           </View>
+          {find.open ? (
+            <View style={{ paddingBottom: keyboardOpen ? 8 : Math.max(insets.bottom, 8) }}>
+              <FindBar find={find} />
+            </View>
+          ) : (
+            <View style={[styles.bottom, { paddingBottom: keyboardOpen ? 8 : Math.max(insets.bottom, 8) }]}>
+              <StatusLine projects={projects} onPress={(closedFirst) => setOngoingOpen(closedFirst ? "closed" : "ongoing")} />
+              <HomeComposer
+                projects={projects}
+                mention={mention}
+                onMention={setMention}
+                inputRef={composerInput}
+                busy={turn?.state === "working"}
+                onSend={async (body, mention, attachments) => {
+                  setChat(await api.postHome(body, mention, attachments));
+                  list.current?.scrollToOffset({ offset: 0, animated: true });
+                  if (mention) await refreshProjects();
+                }}
+              />
+            </View>
+          )}
         </KeyboardAvoidingView>
       </View>
       {ongoingOpen && (
@@ -1131,9 +1203,13 @@ function HomeCardView({
   );
 }
 
+const NO_NAMES: Record<string, string> = {};
+
 const useStyles = makeStyles((colors) =>
   StyleSheet.create({
     list: { paddingHorizontal: 16, paddingVertical: 16, gap: 18, flexGrow: 1 },
+    marked: { borderRadius: 16, borderWidth: 2, borderColor: colors.warn, padding: 4, margin: -6 },
+    unmarked: { borderWidth: 2, borderColor: "transparent", padding: 4, margin: -6 },
     bottom: { paddingHorizontal: 12, paddingTop: 6, gap: 6, backgroundColor: colors.ground },
     row: { flexDirection: "row", alignItems: "center", gap: 8 },
     agent: { flexDirection: "row", alignItems: "flex-start", gap: 10 },

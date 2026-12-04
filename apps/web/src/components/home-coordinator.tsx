@@ -1,19 +1,22 @@
 import { useT } from "@myrel/i18n/react";
-import { type HomeCard, type HomeChat, MAX_ATTACHMENTS, type ProjectFile, type HomeForward, type HomeMessage, type HomeSummary, type HomeSummaryThread, type HomeTrack, type HomeTrackThread, MAX_FORWARD_TEXT, MAX_HOME_MESSAGE, type Project } from "@myrel/protocol";
+import { type FindableMessage, HOME_ME, type HomeCard, type HomeChat, MAX_ATTACHMENTS, type ProjectFile, type HomeForward, type HomeMessage, type HomeSummary, type HomeSummaryThread, type HomeTrack, type HomeTrackThread, MAX_FORWARD_TEXT, MAX_HOME_MESSAGE, type Project } from "@myrel/protocol";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { awaitingHomeAnswer, followingHomeTracks, HOME_TRACK_POLL, homeActivity, homeAnswerFor, homeAnswers, homePlace, mergeHomePage, prependHomePage, type LiveThreadRow, matchProjects, recentThreads, typedTag, withoutTag } from "@myrel/client";
 import { Link, useRouter } from "@tanstack/react-router";
-import { ArrowUp, ArrowUpRight, Check, Paperclip, ChevronUp, CircleAlert, CircleCheck, CircleDashed, CirclePause, ChevronLeft, CloudCog, History, LoaderCircle, MonitorOff, RotateCw, Send, Sunrise, TriangleAlert, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpRight, Check, Paperclip, ChevronUp, CircleAlert, CircleCheck, CircleDashed, CirclePause, ChevronLeft, CloudCog, History, LoaderCircle, MonitorOff, RotateCw, Send, Sunrise, TriangleAlert, X } from "lucide-react";
 import { type FormEvent, type KeyboardEvent, memo, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api, homeCardsQuery, homeChatQuery, notificationsQuery, projectsQuery } from "../lib/api";
 import { Button, cn, errorMessage, GhostButton, MyrelMark, useRelativeTime } from "../lib/ui";
-import { EarlierMessages, useHistoryWindow } from "./chat/history";
+import { ConversationFind, type FindSource, MESSAGE_ATTR } from "./chat/find";
+import { EarlierMessages, LaterMessages, useHistoryWindow } from "./chat/history";
 import { MessageStatsLine } from "./chat/message-stats";
 import { AttachmentList, PendingAttachments } from "./files";
 import { ClosedThreadList, LiveThreadList, liveThreadCount, RecentlyClosed, useClosedThreads } from "./live-threads";
 import { ProjectBadge } from "./project-badge";
+
+const NO_NAMES: Record<string, string> = {};
 
 /** While a turn runs the chat is asked again this often; while it waits for a computer, less often. */
 const WORKING_POLL = 2_000;
@@ -72,7 +75,8 @@ export function HomeCoordinator({ projects, header }: { projects: Project[]; hea
     return messages.filter((m) => !folded.has(m.id));
   }, [messages, answers]);
   // Only the newest page is drawn; scrolling up draws (and fetches) the ones above, as in a project chat.
-  const history = useHistoryWindow(shown, { hasEarlier: older ? older.hasEarlier : !!chat?.hasEarlier, load: loadEarlier }, 40);
+  const hasEarlier = older ? older.hasEarlier : !!chat?.hasEarlier;
+  const history = useHistoryWindow(shown, { hasEarlier, load: loadEarlier }, 40);
   const busy = turn.state === "working";
 
   // The newest message stays in view as answers come in, unless the person scrolled up to read.
@@ -80,10 +84,64 @@ export function HomeCoordinator({ projects, header }: { projects: Project[]; hea
   const pinned = useRef(true);
   const last = chat?.messages.at(-1)?.id;
   const [cardCount, setCardCount] = useState(0);
+  const later = history.later;
   useEffect(() => {
     const el = list.current;
-    if (el && pinned.current) el.scrollTop = el.scrollHeight;
+    // After a jump to an older message only a stretch around it is drawn; following the end would leave it.
+    if (el && pinned.current && !later) el.scrollTop = el.scrollHeight;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [last, turn.state, cardCount]);
+  // Back at the newest page (from the pill, or a message sent): brought to its end once it is drawn.
+  const toEnd = useRef(false);
+  const toNewest = history.toNewest;
+  const backToNewest = useCallback(() => {
+    toEnd.current = true;
+    pinned.current = true;
+    toNewest();
+  }, [toNewest]);
+  useLayoutEffect(() => {
+    const el = list.current;
+    if (!later && toEnd.current && el) {
+      toEnd.current = false;
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [later]);
+
+  // The strip beside the chat and search inside it; both reach messages not loaded yet through the server.
+  // A project's answer copied here shows in the card of the message it answers, so it is left out.
+  const findable = useMemo(
+    () =>
+      shown
+        .filter((m) => !m.relay && m.seq)
+        .map(
+          (m): FindableMessage => ({
+            id: m.id,
+            seq: m.seq!,
+            authorKind: m.authorKind,
+            authorId: m.authorKind === "user" ? HOME_ME : "home",
+            body: m.body,
+            createdAt: m.createdAt,
+          }),
+        ),
+    [shown],
+  );
+  const find: FindSource = {
+    key: "home",
+    messages: findable,
+    hasEarlier,
+    history,
+    loadPage: async (before, since) => {
+      const page = await api.homeChat(before, since);
+      held.current = prependHomePage(held.current, page.messages);
+      setOlder({ before: page.before, hasEarlier: page.hasEarlier });
+      setHeldVersion((v) => v + 1);
+      return { messages: page.messages.map((m) => ({ seq: m.seq ?? 0 })), hasEarlier: page.hasEarlier };
+    },
+    outline: () => api.homeOutline(),
+    search: (query) => api.searchHome(query),
+    me: HOME_ME,
+    names: NO_NAMES,
+  };
 
   // A forward or tagged message that was sent changes the project's activity; the cards list may change too.
   const refreshProjects = useCallback(
@@ -113,36 +171,58 @@ export function HomeCoordinator({ projects, header }: { projects: Project[]; hea
     <div className="flex min-h-0 flex-1">
       <section aria-label={t("home.title")} className="flex min-h-0 min-w-0 flex-1 flex-col">
         {header}
-        <div
-          ref={list}
-          onScroll={(e) => {
-            const el = e.currentTarget;
-            pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
-          }}
-          className="min-h-0 flex-1 overflow-y-auto"
-        >
-          <div className="mx-auto flex w-full max-w-[820px] flex-col gap-5 px-4 py-6 sm:px-6" aria-live="polite">
-            <EarlierMessages hidden={history.hidden} more={history.more} loading={history.loading} onShow={history.showEarlier} />
-            {chat && messages.length === 0 && <HomeIntro />}
-            {history.visible.map((m) => (
-              <HomeMessageView
-                key={m.id}
-                message={m}
-                answer={homeAnswerFor(m, answers)}
-                projects={projects}
-                onSend={onSendForward}
-                onDismiss={onDismissForward}
-              />
-            ))}
-            <TurnLine
-              chat={chat}
-              onRetry={() => action.mutate(() => api.retryHome())}
-              onAskServer={() => action.mutate(() => api.askHomeServer())}
-              pending={action.isPending}
-            />
-            {action.error && <p className="text-xs text-bad">{errorMessage(action.error, t)}</p>}
-            <HomeCards projects={projects} onCount={setCardCount} />
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <div
+            ref={list}
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+            }}
+            className="min-h-0 flex-1 overflow-y-auto"
+          >
+            <div className="mx-auto flex w-full max-w-[820px] flex-col gap-5 px-4 py-6 sm:px-6" aria-live="polite">
+              <EarlierMessages hidden={history.hidden} more={history.more} loading={history.loading} onShow={history.showEarlier} />
+              {chat && messages.length === 0 && <HomeIntro />}
+              {history.visible.map((m) => (
+                <div key={m.id} {...{ [MESSAGE_ATTR]: m.id }} className="transition-shadow">
+                  <HomeMessageView
+                    message={m}
+                    answer={homeAnswerFor(m, answers)}
+                    projects={projects}
+                    onSend={onSendForward}
+                    onDismiss={onDismissForward}
+                  />
+                </div>
+              ))}
+              <LaterMessages later={later} onShow={history.showLater} />
+              {!later && (
+                <TurnLine
+                  chat={chat}
+                  onRetry={() => action.mutate(() => api.retryHome())}
+                  onAskServer={() => action.mutate(() => api.askHomeServer())}
+                  pending={action.isPending}
+                />
+              )}
+              {action.error && <p className="text-xs text-bad">{errorMessage(action.error, t)}</p>}
+              {/* Kept while a stretch above is drawn, hidden, so the status line still counts its cards. */}
+              <div className={later ? "hidden" : "contents"}>
+                <HomeCards projects={projects} onCount={setCardCount} />
+              </div>
+            </div>
           </div>
+          {chat && messages.length > 0 && <ConversationFind source={find} scroller={list} />}
+          {later && (
+            <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center px-3">
+              <button
+                type="button"
+                onClick={backToNewest}
+                className="pointer-events-auto flex h-9 items-center gap-1.5 rounded-full border border-line bg-raised px-3.5 text-[13px] text-fg shadow-lg transition-colors hover:border-edge"
+              >
+                <ArrowDown size={15} aria-hidden="true" />
+                {t("find.toNewest")}
+              </button>
+            </div>
+          )}
         </div>
         <div className="mx-auto flex w-full max-w-[820px] flex-none flex-col gap-2 px-4 pb-4 sm:px-6">
           <StatusLine
@@ -150,7 +230,12 @@ export function HomeCoordinator({ projects, header }: { projects: Project[]; hea
             cards={cardCount}
             selected={mention?.thread?.id ?? null}
             onPick={pickThread}
-            onCards={() => document.getElementById("home-cards")?.scrollIntoView({ behavior: "smooth", block: "start" })}
+            onCards={() => {
+              const show = () => document.getElementById("home-cards")?.scrollIntoView({ behavior: "smooth", block: "start" });
+              if (!later) return show();
+              backToNewest();
+              requestAnimationFrame(show);
+            }}
           />
           <HomeComposer
             busy={busy}
@@ -158,6 +243,7 @@ export function HomeCoordinator({ projects, header }: { projects: Project[]; hea
             mention={mention}
             onMention={setMention}
             onSend={async (body, mention, attachments) => {
+              if (later) backToNewest();
               pinned.current = true;
               setChat(await api.postHome(body, mention, attachments));
               if (mention) await refreshProjects();

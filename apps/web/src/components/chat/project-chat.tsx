@@ -10,7 +10,8 @@ import { ArtifactCards } from "../artifacts";
 import { AskCliPicker, OfferedClis, usePickableClis } from "./cli-picker";
 import { Composer, type ComposerHandle } from "./composer";
 import { GoalBanner } from "./goal-banner";
-import { EarlierMessages, useHistoryWindow } from "./history";
+import { ConversationFind, type FindSource, MESSAGE_ATTR } from "./find";
+import { EarlierMessages, LaterMessages, useHistoryWindow } from "./history";
 import { MessageView, Thinking } from "./message";
 import { ScrollToEnd } from "./scroll-to-end";
 import { ChatSkeleton } from "./skeleton";
@@ -45,6 +46,18 @@ export function ProjectChat({ me, className = "" }: { me: string; className?: st
   const [clis, setClis] = useState<CliId[]>([]);
   const composer = useRef<ComposerHandle>(null);
   const asked = chat.length > 0;
+  // The strip beside the chat and search inside it reach messages not loaded yet through the server.
+  const find: FindSource = {
+    key: `${project.id}:chat`,
+    messages: chat,
+    hasEarlier: ready && conversationState(state, null).hasEarlier,
+    history,
+    loadPage: (before, since) => loadConversation(null, before, since),
+    outline: () => api.conversationOutline(project.id, null),
+    search: (query) => api.searchConversation(project.id, null, query),
+    me,
+    names,
+  };
 
   return (
     <div className={cn("@container flex min-h-0 min-w-0 flex-1 flex-col", className)}>
@@ -63,6 +76,8 @@ export function ProjectChat({ me, className = "" }: { me: string; className?: st
         busy={thinking}
         mine={last?.authorKind === "user" && last.authorId === me}
         className="flex-1 overflow-y-auto"
+        detached={history.later ? history.toNewest : undefined}
+        aside={ready && asked ? (scroller) => <ConversationFind source={find} scroller={scroller} /> : undefined}
       >
         {/* While loading, the placeholder sits at the bottom, where the newest messages will. */}
         <div className={cn("mx-auto flex w-full max-w-[760px] flex-col gap-7 px-4 py-7 sm:px-6", !ready && "h-full justify-end overflow-hidden")}>
@@ -83,27 +98,29 @@ export function ProjectChat({ me, className = "" }: { me: string; className?: st
             // A pick that opened a thread keeps its bubble, which carries the thread's card.
             if (picks.has(m.id) && !thread) return null;
             return (
-              <MessageView
-                key={m.id}
-                message={m}
-                me={me}
-                names={names}
-                reactions={state.reactions[m.id]}
-                decision={{ answers: answers.get(m.id), onChoose: (label, card) => choose(m.id, card, label) }}
-                onEdit={(body) => emit({ type: "message.edit", messageId: m.id, body })}
-              >
-                {m.artifacts?.length ? (
-                  <ArtifactCards projectId={project.id} refs={m.artifacts} artifacts={state.artifacts} />
-                ) : null}
-                {m.clis?.length ? <OfferedClis clis={m.clis} /> : null}
-                {thread && (
-                  <ThreadCard projectId={project.id} thread={thread} replies={threadReplyCount(state, thread.id)} checks={checks.get(thread.id)} />
-                )}
-              </MessageView>
+              <div key={m.id} {...{ [MESSAGE_ATTR]: m.id }} className="transition-shadow">
+                <MessageView
+                  message={m}
+                  me={me}
+                  names={names}
+                  reactions={state.reactions[m.id]}
+                  decision={{ answers: answers.get(m.id), onChoose: (label, card) => choose(m.id, card, label) }}
+                  onEdit={(body) => emit({ type: "message.edit", messageId: m.id, body })}
+                >
+                  {m.artifacts?.length ? (
+                    <ArtifactCards projectId={project.id} refs={m.artifacts} artifacts={state.artifacts} />
+                  ) : null}
+                  {m.clis?.length ? <OfferedClis clis={m.clis} /> : null}
+                  {thread && (
+                    <ThreadCard projectId={project.id} thread={thread} replies={threadReplyCount(state, thread.id)} checks={checks.get(thread.id)} />
+                  )}
+                </MessageView>
+              </div>
             );
           })}
-          {thinking && <Thinking />}
-          {ready && asked && <ComputerTip threads={Object.values(state.threads)} />}
+          <LaterMessages later={history.later} onShow={history.showLater} />
+          {thinking && !history.later && <Thinking />}
+          {ready && asked && !history.later && <ComputerTip threads={Object.values(state.threads)} />}
         </div>
       </ScrollToEnd>
 

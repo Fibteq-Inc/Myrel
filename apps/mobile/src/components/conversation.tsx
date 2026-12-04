@@ -12,6 +12,7 @@ import { makeStyles, useColors } from "../theme";
 import { ChatSkeleton } from "./chat-skeleton";
 import { PlanCard, PlanUpdateNote } from "./checklist";
 import { Composer, type ComposerHandle } from "./composer";
+import { FindBar, FindButton, FindRail, type FindSource, useConversationFind, useScrolling } from "./find";
 import { MessageView, type Names, Thinking } from "./message";
 import { MessageSheet } from "./moderation";
 
@@ -48,13 +49,14 @@ export function Conversation({
   empty,
   tools,
   composer,
+  find,
 }: {
   messages: Message[];
   /** The first sync is still running: a placeholder instead of messages, so the list opens at its newest one. */
   loading?: boolean;
   /** Older messages are still on the server: scrolling up to the oldest held fetches the page before it. */
   hasEarlier?: boolean;
-  onLoadEarlier?: () => Promise<void>;
+  onLoadEarlier?: () => Promise<unknown>;
   me: string;
   names: Names;
   reactions: Record<string, Reaction[]>;
@@ -90,6 +92,8 @@ export function Conversation({
   tools?: ReactNode;
   /** Puts text in the composer from outside, e.g. a picked example task. */
   composer?: Ref<ComposerHandle>;
+  /** The strip at the list's edge and search inside the conversation, reaching messages not loaded yet. */
+  find?: Pick<FindSource, "key" | "loadPage" | "outline" | "search">;
 }) {
   const t = useT();
   const colors = useColors();
@@ -137,6 +141,28 @@ export function Conversation({
   // Far from the newest message, a button takes the reader back down in one tap.
   const [away, setAway] = useState(false);
   const waiting = useWaitingCards(messages, answers, data, list);
+  // The strip and search: a message they go to is brought to the reading line once the list holds it.
+  const scrollTo = useLatest((id: string) => {
+    const index = data.findIndex((m) => m.id === id);
+    if (index < 0) return false;
+    list.current?.scrollToIndex({ index, viewPosition: 0.4, animated: true });
+    return true;
+  });
+  const findState = useConversationFind(
+    {
+      key: find?.key ?? "",
+      messages,
+      hasEarlier: !!find && hasEarlier,
+      loadPage: find?.loadPage ?? NO_PAGE,
+      outline: find?.outline ?? NO_OUTLINE,
+      search: find?.search ?? NO_SEARCH,
+      me,
+      names,
+    },
+    scrollTo,
+    data,
+  );
+  const scrolling = useScrolling();
   // KeyboardAvoidingView measures itself relative to its parent, so anything
   // above it (the navigation header, the project tabs) would leave the
   // composer under the keyboard. Its distance from the top of the window
@@ -182,7 +208,10 @@ export function Conversation({
             // A new message keeps what the reader is looking at in place, and follows only near the newest one.
             maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: FOLLOW }}
             // Inverted: the offset is the distance from the newest message.
-            onScroll={(e) => setAway(e.nativeEvent.contentOffset.y > AWAY)}
+            onScroll={(e) => {
+              setAway(e.nativeEvent.contentOffset.y > AWAY);
+              scrolling.onScroll();
+            }}
             scrollEventThrottle={100}
             onViewableItemsChanged={waiting.onViewableItemsChanged}
             viewabilityConfig={VIEWABLE}
@@ -230,13 +259,19 @@ export function Conversation({
                   onChoose={choose}
                   hidden={hiddenByBlock(item, blocked)}
                   onActions={openActions}
-                  flash={item.id === waiting.flash}
+                  flash={item.id === waiting.flash || item.id === findState.marked}
                 >
                   {footer}
                 </Row>
               );
             }}
           />
+          {find && !drawing && data.length > 0 && (
+            <>
+              <FindRail find={findState} scrolling={scrolling.scrolling} me={me} names={names} />
+              <FindButton find={findState} />
+            </>
+          )}
           {(away || (!drawing && waiting.hidden.length > 0)) && (
             <View style={styles.floating} pointerEvents="box-none">
               {!drawing && waiting.hidden.length > 0 && (
@@ -265,7 +300,11 @@ export function Conversation({
           )}
         </View>
         <View style={{ paddingBottom: keyboardOpen ? 8 : Platform.OS === "ios" ? insets.bottom : insets.bottom + 4 }}>
-          <Composer placeholder={placeholder} onSend={onSend} tools={tools} handle={composer} threadId={threadId} />
+          {findState.open ? (
+            <FindBar find={findState} />
+          ) : (
+            <Composer placeholder={placeholder} onSend={onSend} tools={tools} handle={composer} threadId={threadId} />
+          )}
         </View>
       </KeyboardAvoidingView>
       {acting && <MessageSheet key={acting.id} message={acting} me={me} names={names} onClose={() => setActing(null)} />}
@@ -439,6 +478,9 @@ const FIRST = 6;
 const BATCH = 3;
 
 const NO_MESSAGES: Message[] = [];
+const NO_PAGE = async () => ({ messages: [], hasEarlier: false });
+const NO_OUTLINE = async () => ({ entries: [], lastSeq: 0 });
+const NO_SEARCH = async () => ({ hits: [], truncated: false, lastSeq: 0 });
 
 const useStyles = makeStyles((colors) =>
   StyleSheet.create({
