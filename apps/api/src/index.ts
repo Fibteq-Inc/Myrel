@@ -39,7 +39,7 @@ import { streamSkillBundle } from "./skills/store";
 import { gatewayError, proxyMcp, signedOutMessage } from "./connectors/gateway";
 import { projectTaskModel } from "./keys";
 import { pruneErrors, reportError } from "./errors";
-import { DEFAULT_PRICES, messagesBaseUrl, modelCallAllowed, parsePrices, proxyModel } from "./llm";
+import { DEFAULT_PRICES, mcpStatus, messagesBaseUrl, modelCallAllowed, parsePrices, proxyModel } from "./llm";
 
 export { HomeAgent } from "./agents/home-agent";
 export { ProjectAgent } from "./agents/project-agent";
@@ -90,7 +90,7 @@ const app = new Hono<AppEnv>()
     const thread = await getAgentByName(c.env.THREAD_AGENT, threadId.data);
     const result = await thread.agentMcp(token, body);
     if (!result.ok) return c.json({ error: "unauthorized" }, 401);
-    return result.answer === null ? c.body(null, 202) : c.json(result.answer);
+    return result.answer === null ? c.body(null, 202) : c.json(result.answer, mcpStatus(result.answer));
   })
   // MCP endpoint of the coordinator while it works with a member's CLI (ProjectSettings.coordinator): the
   // bearer token is the one the project gave that coordinator turn, which opens only its tools.
@@ -104,7 +104,7 @@ const app = new Hono<AppEnv>()
     const project = await getAgentByName(c.env.PROJECT_AGENT, projectId.data);
     const result = await project.coordinatorMcp(token, body);
     if (!result.ok) return c.json({ error: "unauthorized" }, 401);
-    return result.answer === null ? c.body(null, 202) : c.json(result.answer);
+    return result.answer === null ? c.body(null, 202) : c.json(result.answer, mcpStatus(result.answer));
   })
   // MCP endpoint of a person's home coordinator while it works with their CLI: the bearer token is the
   // one its turn got, which opens only that turn's tools.
@@ -118,7 +118,7 @@ const app = new Hono<AppEnv>()
     const home = await getAgentByName(c.env.HOME_AGENT, userId);
     const result = await home.homeMcp(token, body);
     if (!result.ok) return c.json({ error: "unauthorized" }, 401);
-    return result.answer === null ? c.body(null, 202) : c.json(result.answer);
+    return result.answer === null ? c.body(null, 202) : c.json(result.answer, mcpStatus(result.answer));
   })
   // A remote connector (MCP server) of the thread's agent, through Myrel: the turn's token in, the
   // connector's own credentials added here. Streams the server's answer (JSON or SSE) back as is.

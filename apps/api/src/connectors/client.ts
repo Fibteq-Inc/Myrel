@@ -1,53 +1,76 @@
 import type { ConnectorTool } from "@myrel/protocol";
 
 /**
- * Just enough of an MCP client to check a remote server: initialize, then tools/list, over
- * Streamable HTTP (a JSON or an SSE answer) with the connector's headers. The agent's own calls do
- * not come through here; they pass through the gateway (gateway.ts) unchanged.
+ * Just enough of an MCP client to check a remote server and list its tools, over Streamable HTTP (a
+ * JSON or an SSE answer) with the connector's headers. It speaks MCP 2026-07-28 first (no handshake:
+ * `server/discover`, then requests that carry their version) and falls back to the 2025-06-18
+ * handshake (`initialize`) for a server that does not know it, as the spec's version negotiation
+ * says. The agent's own calls do not come through here; they pass through the gateway (gateway.ts).
  */
 
-const PROTOCOL_VERSION = "2025-06-18";
+/** The handshake-free MCP version, and the one before it this client falls back to. */
+export const MODERN_VERSION = "2026-07-28";
+const LEGACY_VERSION = "2025-06-18";
 const TIMEOUT_MS = 15_000;
+const CLIENT_INFO = { name: "myrel", version: "1" };
 
-export type ProbeResult = { ok: true; tools: ConnectorTool[] } | { ok: false; error: string };
+export type ProbeResult = { ok: true; tools: ConnectorTool[]; version: string } | { ok: false; error: string };
+
+/** A JSON-RPC error a server answered, with the HTTP status it came with. */
+class RpcFailure extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: number | undefined,
+    message: string,
+    readonly data?: unknown,
+  ) {
+    super(message);
+  }
+}
 
 export async function probeConnector(url: string, headers: Record<string, string>, fetcher: typeof fetch = fetch): Promise<ProbeResult> {
   const blocked = blockedUrl(url);
   if (blocked) return { ok: false, error: blocked };
   try {
+    let id = 0;
     let session: string | null = null;
-    const call = async (id: number | null, method: string, params?: object) => {
+    const post = async (version: string, modern: boolean, method: string, params?: Record<string, unknown>, notify = false) => {
+      const rpcId = notify ? null : ++id;
+      const body = modern ? { ...params, _meta: modernMeta(version) } : params;
       const res = await fetcher(url, {
         method: "POST",
         headers: {
           ...headers,
           "content-type": "application/json",
           accept: "application/json, text/event-stream",
-          "mcp-protocol-version": PROTOCOL_VERSION,
-          ...(session && { "mcp-session-id": session }),
+          "mcp-protocol-version": version,
+          ...(modern && { "mcp-method": method }),
+          ...(!modern && session && { "mcp-session-id": session }),
         },
-        body: JSON.stringify({ jsonrpc: "2.0", ...(id !== null && { id }), method, ...(params && { params }) }),
+        body: JSON.stringify({ jsonrpc: "2.0", ...(rpcId !== null && { id: rpcId }), method, ...(body && { params: body }) }),
         redirect: "manual",
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
-      session = res.headers.get("mcp-session-id") ?? session;
-      if (id === null) return null;
+      if (!modern) session = res.headers.get("mcp-session-id") ?? session;
+      if (rpcId === null) return null;
       if (res.status === 401 || res.status === 403) throw new Error(`The server refused the credentials (HTTP ${res.status}).`);
-      if (!res.ok) throw new Error(`The server answered HTTP ${res.status}.`);
-      const answer = await readAnswer(res, id);
-      if (answer.error) throw new Error(`The server answered "${answer.error.message ?? "error"}".`);
+      const answer = await readAnswer(res, rpcId).catch(() => null);
+      if (answer?.error) throw new RpcFailure(res.status, answer.error.code, `The server answered "${answer.error.message ?? "error"}".`, answer.error.data);
+      if (!res.ok) throw new RpcFailure(res.status, undefined, `The server answered HTTP ${res.status}.`);
+      if (!answer) throw new Error("The server's answer could not be read.");
       return answer.result;
     };
-    await call(1, "initialize", {
-      protocolVersion: PROTOCOL_VERSION,
-      capabilities: {},
-      clientInfo: { name: "myrel", version: "1" },
-    });
-    await call(null, "notifications/initialized");
+
+    const version = await negotiate(post);
+    const modern = version === MODERN_VERSION;
+    if (!modern) {
+      await post(version, false, "initialize", { protocolVersion: version, capabilities: {}, clientInfo: CLIENT_INFO });
+      await post(version, false, "notifications/initialized", undefined, true);
+    }
     const tools: ConnectorTool[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < 10; page++) {
-      const result = (await call(2 + page, "tools/list", cursor ? { cursor } : {})) as { tools?: unknown[]; nextCursor?: string } | null;
+      const result = (await post(version, modern, "tools/list", cursor ? { cursor } : {})) as { tools?: unknown[]; nextCursor?: string } | null;
       for (const t of result?.tools ?? []) {
         const tool = t as { name?: unknown; description?: unknown };
         if (typeof tool.name !== "string") continue;
@@ -56,14 +79,50 @@ export async function probeConnector(url: string, headers: Record<string, string
       cursor = result?.nextCursor;
       if (!cursor) break;
     }
-    return { ok: true, tools: tools.slice(0, 200) };
+    return { ok: true, tools: tools.slice(0, 200), version };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return { ok: false, error: message.slice(0, 500) };
   }
 }
 
-type RpcAnswer = { id?: unknown; result?: unknown; error?: { message?: string } };
+type Post = (version: string, modern: boolean, method: string, params?: Record<string, unknown>) => Promise<unknown>;
+
+/**
+ * Which version to talk: 2026-07-28 when the server answers `server/discover` (or names it among
+ * the versions it supports), else the handshake of 2025-06-18. Any other answer to the modern
+ * request (an old server's 400/404/405, "method not found", "not initialized") means an old server.
+ */
+async function negotiate(post: Post): Promise<string> {
+  try {
+    const found = (await post(MODERN_VERSION, true, "server/discover", {})) as { supportedVersions?: unknown } | null;
+    const versions = Array.isArray(found?.supportedVersions) ? found.supportedVersions : [];
+    return versions.length && !versions.includes(MODERN_VERSION) ? LEGACY_VERSION : MODERN_VERSION;
+  } catch (err) {
+    if (!(err instanceof RpcFailure)) throw err;
+    if (err.code === UNSUPPORTED_VERSION) {
+      const supported = (err.data as { supported?: unknown } | undefined)?.supported;
+      if (Array.isArray(supported) && supported.includes(MODERN_VERSION)) return MODERN_VERSION;
+    }
+    return LEGACY_VERSION;
+  }
+}
+
+/** JSON-RPC error codes MCP 2026-07-28 reserves. */
+export const HEADER_MISMATCH = -32020;
+export const MISSING_CLIENT_CAPABILITY = -32021;
+export const UNSUPPORTED_VERSION = -32022;
+
+/** What a 2026-07-28 request carries in params._meta instead of a handshake. */
+export function modernMeta(version = MODERN_VERSION, capabilities: Record<string, unknown> = {}) {
+  return {
+    "io.modelcontextprotocol/protocolVersion": version,
+    "io.modelcontextprotocol/clientInfo": CLIENT_INFO,
+    "io.modelcontextprotocol/clientCapabilities": capabilities,
+  };
+}
+
+type RpcAnswer = { id?: unknown; result?: unknown; error?: { code?: number; message?: string; data?: unknown } };
 
 /** The answer to request `id`, from a JSON body or from the SSE stream the server opened for it. */
 async function readAnswer(res: Response, id: number): Promise<RpcAnswer> {

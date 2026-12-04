@@ -1,8 +1,14 @@
 import { wrapExternal } from "../agents/external";
 import { blockedUrl } from "./client";
 
-/** Request headers an MCP client sends that the server needs too. */
-const FORWARD_REQUEST = ["content-type", "accept", "mcp-session-id", "mcp-protocol-version", "last-event-id"];
+/**
+ * Request headers an MCP client sends that the server needs too: those of 2025-06-18 (session,
+ * resumption) and those MCP 2026-07-28 requires on every request (`Mcp-Method`, `Mcp-Name` for a
+ * tool call, `Mcp-Param-*` for arguments a tool marks with `x-mcp-header`), without which a modern
+ * server refuses the call with 400 / -32020.
+ */
+const FORWARD_REQUEST = ["content-type", "accept", "mcp-session-id", "mcp-protocol-version", "last-event-id", "mcp-method", "mcp-name"];
+const FORWARD_REQUEST_PREFIX = "mcp-param-";
 /** Response headers the client needs back. */
 const FORWARD_RESPONSE = ["content-type", "mcp-session-id", "mcp-protocol-version", "cache-control"];
 
@@ -31,9 +37,8 @@ export async function proxyMcp(
   if (calls && onToolCall) await onToolCall().catch((err) => console.warn("marking the connector call failed", err));
   const send = (credentials: Record<string, string>) => {
     const headers = new Headers(credentials);
-    for (const name of FORWARD_REQUEST) {
-      const value = request.headers.get(name);
-      if (value) headers.set(name, value);
+    for (const [name, value] of request.headers) {
+      if (FORWARD_REQUEST.includes(name) || name.startsWith(FORWARD_REQUEST_PREFIX)) headers.set(name, value);
     }
     return fetcher(target.url, { method: request.method, headers, body, redirect: "manual" });
   };
