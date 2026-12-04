@@ -1,0 +1,792 @@
+import {
+  awaitingHomeAnswer,
+  caretAfterEdit,
+  homeActivity,
+  homePlace,
+  matchProjects,
+  recentThreads,
+  typedTag,
+  withoutTag,
+} from "@myrel/client";
+import { useT } from "@myrel/i18n/react";
+import {
+  type HomeCard,
+  type HomeChat as HomeChatData,
+  type HomeForward,
+  type HomeMessage,
+  type HomeSummary,
+  type HomeSummaryThread,
+  MAX_FORWARD_TEXT,
+  MAX_HOME_MESSAGE,
+  type Project,
+} from "@myrel/protocol";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type Href, useRouter } from "expo-router";
+import { ArrowUp, Check, CircleAlert, CloudCog, MonitorOff, RotateCw, Send, Sunrise, X } from "lucide-react-native";
+import { type ComponentRef, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import {
+  FlatList,
+  Keyboard,
+  KeyboardAvoidingView,
+  Linking,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { NoFileRefs } from "../../lib/file-refs";
+import { useSession } from "../../lib/session";
+import { makeStyles, radius, useColors } from "../../theme";
+import { DecisionCard } from "../decision-card";
+import { MessageMarkdown } from "../markdown";
+import { MessageStatsLine } from "../message-stats";
+import { ProjectBadge } from "../project-badge";
+import { errorMessage, MyrelMark, Spinner, useRelativeTime } from "../ui";
+
+/** While a turn runs the chat is asked again this often; while it waits for a computer, less often. */
+const WORKING_POLL = 2_000;
+const WAITING_POLL = 15_000;
+/** While a tagged message waits for its answer from the project. */
+const ANSWER_POLL = 4_000;
+/** Otherwise, now and then, for answers that came later. */
+const IDLE_POLL = 30_000;
+
+export const homeChatKey = (server: string) => ["home", server] as const;
+const homeCardsKey = (server: string) => ["home", "cards", server] as const;
+
+type Place = { projectId: string; threadId: string | null };
+
+/** Opens where a tagged message went or an answer came from: the thread, else the project. */
+function useOpenPlace() {
+  const router = useRouter();
+  return useCallback(
+    (place: Place) => router.push((place.threadId ? `/projects/${place.projectId}/threads/${place.threadId}` : `/projects/${place.projectId}`) as Href),
+    [router],
+  );
+}
+
+/**
+ * The home screen's chat over all of the person's projects, as on the web: the home coordinator answers
+ * from what it reads there; work it suggests comes as a forward card they send or let go; a message
+ * tagged with @project (or a thread) goes straight there and its answer comes back here. Cards waiting
+ * for them sit at the bottom, under one line saying what is at work.
+ */
+export function HomeChat({ projects }: { projects: Project[] }) {
+  const t = useT();
+  const colors = useColors();
+  const styles = useStyles();
+  const insets = useSafeAreaInsets();
+  const { api, server } = useSession();
+  const queryClient = useQueryClient();
+  const chat = useQuery({
+    queryKey: homeChatKey(server),
+    queryFn: () => api.homeChat(),
+    refetchInterval: (q) => {
+      const data = q.state.data;
+      if (data?.turn.state === "working") return WORKING_POLL;
+      if (data && awaitingHomeAnswer(data.messages)) return ANSWER_POLL;
+      return data?.turn.state === "waiting" ? WAITING_POLL : IDLE_POLL;
+    },
+  });
+  const [earlier, setEarlier] = useState<HomeMessage[]>([]);
+  const [before, setBefore] = useState<number | null>(null);
+  const [hasEarlier, setHasEarlier] = useState<boolean | null>(null);
+  const setChat = (next: HomeChatData) =>
+    queryClient.setQueryData<HomeChatData & { before: number | null }>(homeChatKey(server), (old) => ({ ...next, before: old?.before ?? null }));
+  const loadEarlier = useMutation({
+    mutationFn: () => api.homeChat(before ?? chat.data?.before ?? undefined),
+    onSuccess: (page) => {
+      setEarlier((e) => [...page.messages, ...e]);
+      setBefore(page.before);
+      setHasEarlier(page.hasEarlier);
+    },
+  });
+  const refreshProjects = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["projects", server] }),
+      queryClient.invalidateQueries({ queryKey: homeCardsKey(server) }),
+    ]);
+  const action = useMutation({ mutationFn: (run: () => Promise<HomeChatData>) => run(), onSuccess: setChat });
+  const messages = [...earlier, ...(chat.data?.messages ?? [])];
+  // Inverted: the newest message first, at the bottom.
+  const data = [...messages].reverse();
+  const list = useRef<FlatList<HomeMessage>>(null);
+  const turn = chat.data?.turn;
+  const cards = useHomeCards(projects);
+
+  // KeyboardAvoidingView measures itself from its parent, so the header above it is made up for (see Conversation).
+  const frame = useRef<ComponentRef<typeof View>>(null);
+  const [top, setTop] = useState(0);
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+  useEffect(() => {
+    const ios = Platform.OS === "ios";
+    const show = Keyboard.addListener(ios ? "keyboardWillShow" : "keyboardDidShow", () => setKeyboardOpen(true));
+    const hide = Keyboard.addListener(ios ? "keyboardWillHide" : "keyboardDidHide", () => setKeyboardOpen(false));
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
+
+  return (
+    <NoFileRefs>
+      <View ref={frame} style={{ flex: 1 }} onLayout={() => frame.current?.measureInWindow((_x, y) => setTop(y))}>
+        <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding" keyboardVerticalOffset={top}>
+          <FlatList
+            ref={list}
+            inverted
+            data={data}
+            keyExtractor={(m) => m.id}
+            contentContainerStyle={styles.list}
+            keyboardDismissMode="interactive"
+            keyboardShouldPersistTaps="handled"
+            // Inverted: the header sits under the newest message.
+            ListHeaderComponent={
+              <View style={{ gap: 16 }}>
+                <TurnLine
+                  turn={turn}
+                  pending={action.isPending}
+                  onRetry={() => action.mutate(() => api.retryHome())}
+                  onAskServer={() => action.mutate(() => api.askHomeServer())}
+                />
+                {action.error && <Text style={styles.error}>{errorMessage(action.error, t("common.error"))}</Text>}
+                <HomeCards projects={projects} cards={cards} />
+              </View>
+            }
+            onEndReached={() => (hasEarlier ?? chat.data?.hasEarlier) && !loadEarlier.isPending && loadEarlier.mutate()}
+            onEndReachedThreshold={0.5}
+            ListFooterComponent={chat.isPending ? <Spinner size={20} color={colors.subtle} /> : undefined}
+            ListEmptyComponent={chat.data ? <HomeIntro /> : undefined}
+            renderItem={({ item }) => (
+              <HomeMessageView
+                message={item}
+                projects={projects}
+                onSend={async (input) => {
+                  setChat(await api.sendHomeForward(item.id, input));
+                  await refreshProjects();
+                }}
+                onDismiss={() => action.mutate(() => api.dismissHomeForward(item.id))}
+              />
+            )}
+          />
+          <View style={[styles.bottom, { paddingBottom: keyboardOpen ? 8 : Math.max(insets.bottom, 8) }]}>
+            <StatusLine projects={projects} onPress={() => list.current?.scrollToOffset({ offset: 0, animated: true })} />
+            <HomeComposer
+              projects={projects}
+              busy={turn?.state === "working"}
+              onSend={async (body, mention) => {
+                setChat(await api.postHome(body, mention));
+                list.current?.scrollToOffset({ offset: 0, animated: true });
+                if (mention) await refreshProjects();
+              }}
+            />
+          </View>
+        </KeyboardAvoidingView>
+      </View>
+    </NoFileRefs>
+  );
+}
+
+function HomeIntro() {
+  const t = useT();
+  const styles = useStyles();
+  return (
+    <View style={[styles.row, { alignItems: "flex-start" }]}>
+      <MyrelMark size={24} />
+      <View style={{ flex: 1, gap: 6 }}>
+        <Text style={styles.body}>{t("home.intro")}</Text>
+        <Text style={styles.hint}>{t("home.introMention")}</Text>
+      </View>
+    </View>
+  );
+}
+
+/** One line over the composer: threads at work and what waits for the person; a tap goes down to the cards. */
+function StatusLine({ projects, onPress }: { projects: Project[]; onPress: () => void }) {
+  const t = useT();
+  const colors = useColors();
+  const styles = useStyles();
+  const { working, waiting } = homeActivity(projects);
+  if (!working && !waiting) return null;
+  return (
+    <Pressable accessibilityRole="button" onPress={onPress} style={styles.status}>
+      {working > 0 && (
+        <View style={styles.statusItem}>
+          <View style={[styles.dot, { backgroundColor: colors.accent }]} />
+          <Text style={styles.statusText}>{t("projects.working", { count: working })}</Text>
+        </View>
+      )}
+      {waiting > 0 && (
+        <View style={styles.statusItem}>
+          <View style={[styles.dot, { backgroundColor: colors.warn }]} />
+          <Text style={styles.statusText}>{t("projects.waiting", { count: waiting })}</Text>
+        </View>
+      )}
+    </Pressable>
+  );
+}
+
+function TurnLine({
+  turn,
+  pending,
+  onRetry,
+  onAskServer,
+}: {
+  turn: HomeChatData["turn"] | undefined;
+  pending: boolean;
+  onRetry: () => void;
+  onAskServer: () => void;
+}) {
+  const t = useT();
+  const colors = useColors();
+  const styles = useStyles();
+  const relativeTime = useRelativeTime();
+  if (!turn || turn.state === "idle") return null;
+  if (turn.state === "working") {
+    return (
+      <View style={styles.row}>
+        <Spinner size={14} color={colors.subtle} />
+        <Text style={styles.hint}>{t("home.working")}</Text>
+      </View>
+    );
+  }
+  if (turn.state === "waiting") {
+    return (
+      <View style={styles.box}>
+        <View style={styles.row}>
+          <MonitorOff size={15} color={colors.warn} />
+          <Text style={[styles.body, { flex: 1 }]}>{t("home.waiting", { computer: turn.computer })}</Text>
+          <Text style={styles.small}>{relativeTime(turn.since)}</Text>
+        </View>
+        <Text style={styles.small}>{t("home.waitingHint")}</Text>
+        <View style={styles.actions}>
+          <SmallButton icon={<RotateCw size={14} color={colors.fg} />} label={t("home.retry")} disabled={pending} onPress={onRetry} />
+          <SmallButton icon={<CloudCog size={14} color={colors.fg} />} label={t("home.askServer")} disabled={pending} onPress={onAskServer} />
+        </View>
+      </View>
+    );
+  }
+  return (
+    <View style={[styles.box, { borderColor: colors.bad, backgroundColor: colors.badSoft }]}>
+      <View style={styles.row}>
+        <CircleAlert size={15} color={colors.bad} />
+        <Text style={[styles.body, { flex: 1 }]}>{t("home.failed", { reason: turn.reason })}</Text>
+      </View>
+      <View style={styles.actions}>
+        <SmallButton icon={<RotateCw size={14} color={colors.fg} />} label={t("home.retry")} disabled={pending} onPress={onRetry} />
+      </View>
+    </View>
+  );
+}
+
+function SmallButton({ icon, label, onPress, disabled, primary }: { icon?: ReactNode; label: string; onPress: () => void; disabled?: boolean; primary?: boolean }) {
+  const colors = useColors();
+  const styles = useStyles();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      disabled={disabled}
+      onPress={onPress}
+      style={({ pressed }) => [styles.small_button, primary && { backgroundColor: colors.accent, borderColor: colors.accent }, (pressed || disabled) && { opacity: 0.6 }]}
+    >
+      {icon}
+      <Text style={[styles.smallButtonText, primary && { color: colors.onAccent }]}>{label}</Text>
+    </Pressable>
+  );
+}
+
+type Mention = { project: Project; thread: { id: string; title: string } | null };
+type Pick = { key: string; label: string; project: Project; thread: { id: string; title: string } | null; dot?: string };
+
+/**
+ * The composer. Typing @ offers the person's projects; picking one tags the message for that project's
+ * chat, then offers its threads (open ones, then those that last finished) for a thread instead.
+ */
+function HomeComposer({
+  projects,
+  busy,
+  onSend,
+}: {
+  projects: Project[];
+  busy: boolean;
+  onSend: (body: string, mention?: { projectId: string; threadId?: string }) => Promise<void>;
+}) {
+  const t = useT();
+  const colors = useColors();
+  const styles = useStyles();
+  const { api, server } = useSession();
+  const notifications = useQuery({ queryKey: ["notifications", server], queryFn: () => api.listNotifications(), staleTime: 60_000 });
+  const [draft, setDraft] = useState("");
+  const [mention, setMention] = useState<Mention | null>(null);
+  const [tag, setTag] = useState<{ start: number; query: string } | null>(null);
+  const [threadsOpen, setThreadsOpen] = useState(false);
+  const input = useRef<ComponentRef<typeof TextInput>>(null);
+  const dotColor = { working: colors.accent, queued: colors.subtle, waiting: colors.warn, failed: colors.bad } as const;
+
+  const picks: Pick[] = (() => {
+    if (tag && !mention) return matchProjects(projects, tag.query).map((p) => ({ key: p.id, label: p.name, project: p, thread: null }));
+    if (threadsOpen && mention && !mention.thread) {
+      const project = mention.project;
+      const recent = recentThreads(notifications.data?.notifications ?? [], projects).filter((r) => r.project.id === project.id);
+      return [
+        { key: "chat", label: t("home.mention.projectChat"), project, thread: null },
+        ...(project.live ?? []).map((l) => ({ key: l.id, label: l.title, project, thread: { id: l.id, title: l.title }, dot: dotColor[l.state] })),
+        ...recent.map((r) => ({
+          key: r.notification.threadId!,
+          label: r.notification.title,
+          project,
+          thread: { id: r.notification.threadId!, title: r.notification.title },
+          dot: colors.ok,
+        })),
+      ].slice(0, 9);
+    }
+    return [];
+  })();
+
+  const send = useMutation({
+    mutationFn: ({ body, mention }: { body: string; mention: Mention | null }) =>
+      onSend(body, mention ? { projectId: mention.project.id, ...(mention.thread && { threadId: mention.thread.id }) } : undefined),
+    onSuccess: () => {
+      setDraft("");
+      setMention(null);
+      setThreadsOpen(false);
+    },
+  });
+  const submit = () => {
+    const body = draft.trim();
+    if (body && !send.isPending) send.mutate({ body, mention });
+  };
+  const choose = (pick: Pick) => {
+    if (!mention && tag) {
+      setDraft((d) => withoutTag(d, tag));
+      setMention({ project: pick.project, thread: null });
+      setTag(null);
+      setThreadsOpen(true);
+    } else {
+      setMention({ project: pick.project, thread: pick.thread });
+      setThreadsOpen(false);
+    }
+    input.current?.focus();
+  };
+
+  return (
+    <View style={{ gap: 6 }}>
+      {picks.length > 0 && (
+        <View style={styles.picker}>
+          <Text style={styles.pickerTitle}>{tag ? t("home.mention.projects") : t("home.mention.threads", { project: mention?.project.name ?? "" })}</Text>
+          <ScrollView keyboardShouldPersistTaps="always" style={{ maxHeight: 240 }}>
+            {picks.map((pick) => (
+              <Pressable
+                key={pick.key}
+                accessibilityRole="button"
+                onPress={() => choose(pick)}
+                style={({ pressed }) => [styles.pick, pressed && { backgroundColor: colors.hover }]}
+              >
+                {pick.thread || pick.key === "chat" ? (
+                  <View style={[styles.pickDot, pick.dot ? { backgroundColor: pick.dot } : { borderWidth: 1, borderColor: colors.subtle }]} />
+                ) : (
+                  <ProjectBadge name={pick.project.name} icon={pick.project.icon} color={pick.project.color} size={22} />
+                )}
+                <Text style={[styles.body, { flex: 1 }]} numberOfLines={1}>
+                  {pick.label}
+                </Text>
+                {!pick.thread && pick.key !== "chat" && (pick.project.activity?.waiting ?? 0) > 0 && (
+                  <Text style={[styles.small, { color: colors.warn }]}>{t("projects.waiting", { count: pick.project.activity!.waiting })}</Text>
+                )}
+              </Pressable>
+            ))}
+          </ScrollView>
+        </View>
+      )}
+      <View style={styles.composer}>
+        {mention && (
+          <View style={styles.tag}>
+            <ProjectBadge name={mention.project.name} icon={mention.project.icon} color={mention.project.color} size={18} />
+            <Text style={styles.tagText} numberOfLines={1}>
+              {homePlace({ projectName: mention.project.name, threadTitle: mention.thread?.title ?? null })}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("home.mention.remove")}
+              hitSlop={10}
+              onPress={() => {
+                setMention(null);
+                setThreadsOpen(false);
+              }}
+            >
+              <X size={14} color={colors.link} />
+            </Pressable>
+          </View>
+        )}
+        <View style={styles.inputRow}>
+          <TextInput
+            ref={input}
+            value={draft}
+            onChangeText={(next) => {
+              const caret = caretAfterEdit(draft, next);
+              setDraft(next);
+              setThreadsOpen(false);
+              setTag(mention ? null : typedTag(next, caret));
+            }}
+            onKeyPress={(e) => {
+              // Backspace in an empty box takes the tag off, the thread first.
+              if (e.nativeEvent.key === "Backspace" && draft === "" && mention) setMention(mention.thread ? { ...mention, thread: null } : null);
+            }}
+            placeholder={mention ? t("home.mention.placeholder", { project: mention.project.name }) : t("home.placeholder")}
+            placeholderTextColor={colors.subtle}
+            maxLength={MAX_HOME_MESSAGE}
+            multiline
+            style={styles.input}
+          />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("home.send")}
+            disabled={!draft.trim() || send.isPending}
+            onPress={submit}
+            style={[styles.send, (!draft.trim() || send.isPending) && { opacity: 0.5 }]}
+          >
+            {send.isPending || (busy && !mention) ? <Spinner size={15} color="#ffffff" /> : <ArrowUp size={18} color="#ffffff" />}
+          </Pressable>
+        </View>
+      </View>
+      {send.error && <Text style={styles.error}>{errorMessage(send.error, t("common.error"))}</Text>}
+    </View>
+  );
+}
+
+function HomeMessageView({
+  message,
+  projects,
+  onSend,
+  onDismiss,
+}: {
+  message: HomeMessage;
+  projects: Project[];
+  onSend: (input: { projectId?: string; text?: string }) => Promise<void>;
+  onDismiss: () => void;
+}) {
+  const t = useT();
+  const colors = useColors();
+  const styles = useStyles();
+  const relativeTime = useRelativeTime();
+  const openPlace = useOpenPlace();
+  const onLink = useHomeLink();
+  if (message.summary) return <SummaryView summary={message.summary} createdAt={message.createdAt} />;
+  if (message.authorKind === "user") {
+    const mention = message.mention;
+    return (
+      <View style={{ alignItems: "flex-end", gap: 4 }}>
+        <View style={styles.bubble}>
+          <Text style={styles.bubbleText}>
+            {mention && <Text style={styles.inlineTag}>@{homePlace(mention)} </Text>}
+            {message.body}
+          </Text>
+        </View>
+        {mention && (
+          <Pressable accessibilityRole="link" onPress={() => openPlace(mention)} style={styles.row}>
+            <Check size={12} color={colors.ok} />
+            <Text style={styles.small}>{mention.threadTitle ? t("home.mention.sentThread") : t("home.mention.sentChat", { project: mention.projectName })}</Text>
+          </Pressable>
+        )}
+      </View>
+    );
+  }
+  if (message.authorKind === "system") return <Text style={[styles.small, { textAlign: "center" }]}>{message.body}</Text>;
+  if (message.relay) {
+    const relay = message.relay;
+    const project = projects.find((p) => p.id === relay.projectId);
+    return (
+      <View style={styles.agent}>
+        <ProjectBadge name={project?.name ?? relay.projectName} icon={project?.icon} color={project?.color} size={24} />
+        <View style={{ flex: 1, gap: 4 }}>
+          <Text style={styles.author} numberOfLines={1}>
+            {relay.threadTitle ? homePlace(relay) : t("home.relay.coordinator", { project: relay.projectName })}
+          </Text>
+          {!!message.body && <MessageMarkdown body={message.body} onLink={onLink} />}
+          <View style={styles.row}>
+            <Text style={styles.small}>{relativeTime(message.createdAt)}</Text>
+            <Pressable accessibilityRole="link" hitSlop={8} onPress={() => openPlace(relay)}>
+              <Text style={[styles.small, { color: colors.link }]}>{relay.threadId ? t("home.relay.openThread") : t("home.relay.openChat")}</Text>
+            </Pressable>
+          </View>
+        </View>
+      </View>
+    );
+  }
+  return (
+    <View style={styles.agent}>
+      <MyrelMark size={24} />
+      <View style={{ flex: 1, gap: 8 }}>
+        {!!message.body && <MessageMarkdown body={message.body} onLink={onLink} />}
+        {message.forward && <ForwardCard forward={message.forward} projects={projects} onSend={onSend} onDismiss={onDismiss} />}
+        <View style={styles.row}>
+          {message.stats && <MessageStatsLine stats={message.stats} />}
+          <Text style={styles.small}>{relativeTime(message.createdAt)}</Text>
+        </View>
+      </View>
+    </View>
+  );
+}
+
+/** Links in the home coordinator's answers: into the person's projects (/projects/…), or web, mail and phone links to the OS. */
+function useHomeLink() {
+  const router = useRouter();
+  return useCallback(
+    (href: string) => {
+      const inApp = href.match(/^\/projects\/([^/?#]+)(?:\/threads\/([^/?#]+))?/);
+      if (inApp) router.push((inApp[2] ? `/projects/${inApp[1]}/threads/${inApp[2]}` : `/projects/${inApp[1]}`) as Href);
+      else if (/^(https?|mailto|tel):/i.test(href)) void Linking.openURL(href).catch(() => {});
+    },
+    [router],
+  );
+}
+
+/** Work the home coordinator suggests for a project; nothing goes until the person taps Send, maybe to another project and in their own words. */
+function ForwardCard({
+  forward,
+  projects,
+  onSend,
+  onDismiss,
+}: {
+  forward: HomeForward;
+  projects: Project[];
+  onSend: (input: { projectId?: string; text?: string }) => Promise<void>;
+  onDismiss: () => void;
+}) {
+  const t = useT();
+  const colors = useColors();
+  const styles = useStyles();
+  const openPlace = useOpenPlace();
+  const [editing, setEditing] = useState(false);
+  const [projectId, setProjectId] = useState(forward.projectId);
+  const [text, setText] = useState(forward.text);
+  const send = useMutation({
+    mutationFn: () =>
+      onSend({
+        ...(projectId !== forward.projectId && { projectId }),
+        ...(text.trim() !== forward.text && { text: text.trim() }),
+      }),
+  });
+  const project = projects.find((p) => p.id === (forward.status === "proposed" ? projectId : forward.projectId));
+  const name = project?.name ?? forward.projectName;
+
+  if (forward.status !== "proposed") {
+    return (
+      <Pressable
+        accessibilityRole="link"
+        disabled={forward.status !== "sent"}
+        onPress={() => openPlace({ projectId: forward.projectId, threadId: null })}
+        style={[styles.box, styles.row]}
+      >
+        <Send size={13} color={forward.status === "sent" ? colors.ok : colors.subtle} />
+        <Text style={[styles.small, { flex: 1 }]} numberOfLines={1}>
+          {forward.status === "sent" ? t("home.forward.sent", { project: name }) : t("home.forward.dismissed", { project: name })}
+        </Text>
+        {forward.status === "sent" && <Text style={[styles.small, { color: colors.link }]}>{t("home.forward.open")}</Text>}
+      </Pressable>
+    );
+  }
+  return (
+    <View style={[styles.box, { borderColor: colors.accentLine, backgroundColor: colors.accentSoft, gap: 10 }]}>
+      <View style={styles.row}>
+        <Send size={13} color={colors.accent} />
+        {project && <ProjectBadge name={project.name} icon={project.icon} color={project.color} size={18} />}
+        <Text style={[styles.small, { color: colors.accent, fontWeight: "600", flex: 1 }]} numberOfLines={1}>
+          {t("home.forward.to", { project: name })}
+        </Text>
+      </View>
+      {editing ? (
+        <>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+            {projects.map((p) => (
+              <Pressable
+                key={p.id}
+                accessibilityRole="radio"
+                accessibilityState={{ selected: p.id === projectId }}
+                onPress={() => setProjectId(p.id)}
+                style={[styles.chip, p.id === projectId && { borderColor: colors.accent }]}
+              >
+                <ProjectBadge name={p.name} icon={p.icon} color={p.color} size={16} />
+                <Text style={styles.small}>{p.name}</Text>
+              </Pressable>
+            ))}
+          </ScrollView>
+          <TextInput
+            value={text}
+            onChangeText={setText}
+            maxLength={MAX_FORWARD_TEXT}
+            multiline
+            accessibilityLabel={t("home.forward.text")}
+            style={[styles.input, styles.field]}
+          />
+        </>
+      ) : (
+        <Text style={styles.body}>{text}</Text>
+      )}
+      <Text style={styles.small}>{t("home.forward.hint")}</Text>
+      <View style={styles.actions}>
+        <SmallButton primary icon={<Send size={14} color={colors.onAccent} />} label={t("home.forward.send")} disabled={send.isPending || !text.trim()} onPress={() => send.mutate()} />
+        {!editing && <SmallButton label={t("home.forward.edit")} disabled={send.isPending} onPress={() => setEditing(true)} />}
+        <SmallButton label={t("home.forward.dismiss")} disabled={send.isPending} onPress={onDismiss} />
+      </View>
+      {send.error && <Text style={styles.error}>{errorMessage(send.error, t("common.error"))}</Text>}
+    </View>
+  );
+}
+
+function SummaryView({ summary, createdAt }: { summary: HomeSummary; createdAt: string }) {
+  const t = useT();
+  const colors = useColors();
+  const styles = useStyles();
+  const relativeTime = useRelativeTime();
+  const quiet = !summary.waiting.length && !summary.finished.length && !summary.failed.length;
+  return (
+    <View style={[styles.box, { gap: 10 }]}>
+      <View style={styles.row}>
+        <Sunrise size={15} color={colors.warn} />
+        <Text style={[styles.body, { fontWeight: "600", flex: 1 }]}>{t("home.summary.title")}</Text>
+        <Text style={styles.small}>{relativeTime(createdAt)}</Text>
+      </View>
+      {quiet && <Text style={styles.hint}>{t("home.summary.quiet")}</Text>}
+      <SummaryList title={t("home.summary.waiting")} rows={summary.waiting} tone={colors.warn} />
+      <SummaryList title={t("home.summary.finished")} rows={summary.finished} tone={colors.ok} />
+      <SummaryList title={t("home.summary.failed")} rows={summary.failed} tone={colors.bad} />
+      {summary.working > 0 && <Text style={styles.hint}>{t("home.summary.working", { count: summary.working })}</Text>}
+    </View>
+  );
+}
+
+function SummaryList({ title, rows, tone }: { title: string; rows: HomeSummaryThread[]; tone: string }) {
+  const t = useT();
+  const styles = useStyles();
+  const openPlace = useOpenPlace();
+  if (rows.length === 0) return null;
+  return (
+    <View style={{ gap: 4 }}>
+      <Text style={[styles.small, { color: tone, fontWeight: "600" }]}>{title}</Text>
+      {rows.map((r, i) => (
+        <Pressable key={`${r.projectId}-${r.threadId ?? i}`} accessibilityRole="link" onPress={() => openPlace(r)} style={styles.row}>
+          <Text style={[styles.body, { flex: 1 }]} numberOfLines={1}>
+            {r.title || t("home.summary.inChat")}
+          </Text>
+          <Text style={styles.small} numberOfLines={1}>
+            {r.projectName}
+          </Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
+/** Cards waiting for the person across their projects; asked again as the projects' waiting counts change. */
+function useHomeCards(projects: Project[]) {
+  const { api, server } = useSession();
+  const waiting = projects.some((p) => (p.activity?.waiting ?? 0) > 0);
+  const signature = projects.map((p) => `${p.id}:${p.activity?.waiting ?? 0}`).join(",");
+  const cards = useQuery({ queryKey: [...homeCardsKey(server), signature], queryFn: () => api.homeCards(), enabled: waiting });
+  return waiting ? (cards.data ?? []) : [];
+}
+
+/** The cards at the bottom of the chat, each answered right here with one of its options, as if tapped in its project. */
+function HomeCards({ projects, cards }: { projects: Project[]; cards: HomeCard[] }) {
+  const t = useT();
+  const styles = useStyles();
+  const { api, server } = useSession();
+  const queryClient = useQueryClient();
+  const openPlace = useOpenPlace();
+  const pick = useMutation({
+    mutationFn: ({ card, label }: { card: HomeCard; label: string }) =>
+      api.pickHomeCard({ projectId: card.projectId, messageId: card.messageId, card: card.card, label }),
+    onSettled: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: homeCardsKey(server) }),
+        queryClient.invalidateQueries({ queryKey: ["projects", server] }),
+      ]),
+  });
+  if (cards.length === 0) return null;
+  return (
+    <View style={styles.agent}>
+      <MyrelMark size={24} />
+      <View style={{ flex: 1, gap: 12 }}>
+        <Text style={styles.body}>{t("home.cards.title", { count: cards.length })}</Text>
+        {cards.map((card) => {
+          const project = projects.find((p) => p.id === card.projectId);
+          return (
+            <View key={`${card.messageId}-${card.card}`} style={{ gap: 6 }}>
+              <Pressable accessibilityRole="link" onPress={() => openPlace(card)} style={styles.row}>
+                {project && <ProjectBadge name={project.name} icon={project.icon} color={project.color} size={18} />}
+                <Text style={[styles.small, { flex: 1 }]} numberOfLines={1}>
+                  {card.projectName} › {card.threadTitle ?? t("home.cards.inChat")}
+                </Text>
+              </Pressable>
+              {/* Only the card's options answer from here; the agent's own words go in the thread. */}
+              <DecisionCard decision={{ ...card.decision, fromAgent: false }} onChoose={(label) => pick.mutate({ card, label })} />
+            </View>
+          );
+        })}
+        {pick.error && <Text style={styles.error}>{errorMessage(pick.error, t("common.error"))}</Text>}
+      </View>
+    </View>
+  );
+}
+
+const useStyles = makeStyles((colors) =>
+  StyleSheet.create({
+    list: { paddingHorizontal: 16, paddingVertical: 16, gap: 18, flexGrow: 1 },
+    bottom: { paddingHorizontal: 12, paddingTop: 6, gap: 6, backgroundColor: colors.ground },
+    row: { flexDirection: "row", alignItems: "center", gap: 8 },
+    agent: { flexDirection: "row", alignItems: "flex-start", gap: 10 },
+    author: { color: colors.fg, fontSize: 13, fontWeight: "600" },
+    body: { color: colors.body, fontSize: 15, lineHeight: 22 },
+    hint: { color: colors.subtle, fontSize: 14, lineHeight: 20 },
+    small: { color: colors.subtle, fontSize: 12.5 },
+    error: { color: colors.bad, fontSize: 13 },
+    bubble: { maxWidth: "85%", backgroundColor: colors.bubble, borderRadius: 18, borderBottomRightRadius: 6, paddingHorizontal: 14, paddingVertical: 9 },
+    bubbleText: { color: colors.fg, fontSize: 15, lineHeight: 21 },
+    inlineTag: { color: colors.link, fontWeight: "600" },
+    box: { borderWidth: 1, borderColor: colors.line, backgroundColor: colors.raised, borderRadius: radius.md, padding: 12, gap: 8 },
+    actions: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+    small_button: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 6,
+      borderWidth: 1,
+      borderColor: colors.edge,
+      borderRadius: 9,
+      paddingHorizontal: 12,
+      paddingVertical: 7,
+      backgroundColor: colors.option,
+    },
+    smallButtonText: { color: colors.fg, fontSize: 13.5, fontWeight: "500" },
+    chip: { flexDirection: "row", alignItems: "center", gap: 6, borderWidth: 1, borderColor: colors.edge, borderRadius: 8, paddingHorizontal: 8, paddingVertical: 5 },
+    status: {
+      flexDirection: "row",
+      alignSelf: "flex-start",
+      gap: 12,
+      borderWidth: 1,
+      borderColor: colors.line,
+      backgroundColor: colors.raised,
+      borderRadius: 999,
+      paddingHorizontal: 12,
+      paddingVertical: 5,
+    },
+    statusItem: { flexDirection: "row", alignItems: "center", gap: 6 },
+    statusText: { color: colors.muted, fontSize: 12.5 },
+    dot: { width: 6, height: 6, borderRadius: 3 },
+    picker: { borderWidth: 1, borderColor: colors.edge, backgroundColor: colors.option, borderRadius: radius.md, padding: 6 },
+    pickerTitle: { color: colors.subtle, fontSize: 11, fontWeight: "600", letterSpacing: 0.6, textTransform: "uppercase", paddingHorizontal: 8, paddingVertical: 4 },
+    pick: { flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 8, paddingVertical: 9, borderRadius: 8 },
+    pickDot: { width: 7, height: 7, borderRadius: 4, marginHorizontal: 7 },
+    composer: { borderWidth: 1, borderColor: colors.edge, backgroundColor: colors.raised, borderRadius: 20, paddingHorizontal: 12, paddingVertical: 8, gap: 6 },
+    tag: { flexDirection: "row", alignItems: "center", alignSelf: "flex-start", maxWidth: "100%", gap: 6, backgroundColor: colors.accentSoft, borderRadius: 8, paddingVertical: 3, paddingLeft: 4, paddingRight: 8 },
+    tagText: { color: colors.link, fontSize: 13, fontWeight: "600", flexShrink: 1 },
+    inputRow: { flexDirection: "row", alignItems: "flex-end", gap: 8 },
+    input: { flex: 1, color: colors.fg, fontSize: 16, maxHeight: 140, paddingVertical: 6 },
+    field: { borderWidth: 1, borderColor: colors.edge, borderRadius: 8, paddingHorizontal: 10, minHeight: 80, textAlignVertical: "top" },
+    send: { width: 34, height: 34, borderRadius: 17, backgroundColor: colors.send, alignItems: "center", justifyContent: "center" },
+  }),
+);

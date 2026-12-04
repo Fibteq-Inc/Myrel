@@ -1,7 +1,7 @@
 import { useT } from "@myrel/i18n/react";
 import { type HomeCard, type HomeChat, type HomeForward, type HomeMessage, type HomeSummary, type HomeSummaryThread, MAX_FORWARD_TEXT, MAX_HOME_MESSAGE, type Project } from "@myrel/protocol";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { recentThreads } from "@myrel/client";
+import { awaitingHomeAnswer, homeActivity, homePlace, matchProjects, recentThreads, typedTag, withoutTag } from "@myrel/client";
 import { Link, useRouter } from "@tanstack/react-router";
 import { ArrowUp, Check, CircleAlert, CloudCog, LoaderCircle, MonitorOff, RotateCw, Send, Sunrise, X } from "lucide-react";
 import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
@@ -16,19 +16,10 @@ import { ProjectBadge } from "./project-badge";
 /** While a turn runs the chat is asked again this often; while it waits for a computer, less often. */
 const WORKING_POLL = 2_000;
 const WAITING_POLL = 15_000;
-/** While a tagged message waits for its answer from the project, the chat is asked this often, for this long. */
+/** While a tagged message waits for its answer from the project, the chat is asked this often. */
 const ANSWER_POLL = 4_000;
-const ANSWER_WAIT_MS = 10 * 60 * 1000;
 /** Otherwise, now and then, for answers that came later. */
 const IDLE_POLL = 30_000;
-
-/** Whether the newest tagged message has had no answer from its project yet, and is recent enough to wait for one. */
-function awaitingAnswer(messages: HomeMessage[]): boolean {
-  const i = messages.findLastIndex((m) => m.mention);
-  if (i < 0 || Date.now() - Date.parse(messages[i]!.createdAt) > ANSWER_WAIT_MS) return false;
-  const { projectId, threadId } = messages[i]!.mention!;
-  return !messages.slice(i + 1).some((m) => m.relay?.projectId === projectId && m.relay.threadId === threadId);
-}
 
 /**
  * The home page: one chat over all of the person's projects. They ask the home coordinator, which answers
@@ -44,7 +35,7 @@ export function HomeCoordinator({ projects }: { projects: Project[] }) {
     refetchInterval: (q) => {
       const data = q.state.data;
       if (data?.turn.state === "working") return WORKING_POLL;
-      if (data && awaitingAnswer(data.messages)) return ANSWER_POLL;
+      if (data && awaitingHomeAnswer(data.messages)) return ANSWER_POLL;
       return data?.turn.state === "waiting" ? WAITING_POLL : IDLE_POLL;
     },
   });
@@ -162,8 +153,7 @@ function HomeIntro() {
 /** One line over the composer: how many threads are at work and how many cards wait, the latter a tap from them. */
 function StatusLine({ projects, cards, onCards }: { projects: Project[]; cards: number; onCards: () => void }) {
   const t = useT();
-  const working = projects.reduce((n, p) => n + (p.live ? p.live.filter((l) => l.state === "working").length : (p.activity?.working ?? 0)), 0);
-  const waiting = projects.reduce((n, p) => n + (p.activity?.waiting ?? 0), 0);
+  const { working, waiting } = homeActivity(projects);
   if (!working && !waiting) return null;
   const content = (
     <>
@@ -247,16 +237,6 @@ function TurnLine({ chat, onRetry, onAskServer, pending }: { chat: HomeChat | un
 type Mention = { project: Project; thread: { id: string; title: string } | null };
 type Pick = { key: string; label: string; project: Project; thread: { id: string; title: string } | null; dot?: string };
 
-/** An @ being typed right before the caret (at the start or after a space), and what follows it. */
-function typedTag(text: string, caret: number): { start: number; query: string } | null {
-  const before = text.slice(0, caret);
-  const at = before.lastIndexOf("@");
-  if (at < 0 || (at > 0 && !/\s/.test(before[at - 1]!))) return null;
-  const query = before.slice(at + 1);
-  if (query.length > 40 || query.includes("\n")) return null;
-  return { start: at, query };
-}
-
 const STATE_DOT: Record<string, string> = { working: "animate-pulse bg-accent", queued: "bg-subtle", waiting: "bg-warn", failed: "bg-bad" };
 
 /**
@@ -283,14 +263,7 @@ function HomeComposer({
 
   const picks: Pick[] = (() => {
     if (tag && !mention) {
-      const q = tag.query.toLocaleLowerCase();
-      // Names starting with what was typed first, then the closest match, then the shortest name.
-      const at = (p: Project) => p.name.toLocaleLowerCase().indexOf(q);
-      return projects
-        .filter((p) => at(p) >= 0)
-        .sort((a, b) => at(a) - at(b) || a.name.length - b.name.length)
-        .slice(0, 8)
-        .map((p) => ({ key: p.id, label: p.name, project: p, thread: null }));
+      return matchProjects(projects, tag.query).map((p) => ({ key: p.id, label: p.name, project: p, thread: null }));
     }
     if (threadsOpen && mention && !mention.thread) {
       const project = mention.project;
@@ -327,7 +300,7 @@ function HomeComposer({
   const choose = (pick: Pick) => {
     if (!mention && tag) {
       // The typed @name gives way to the tag above the box.
-      setDraft((d) => d.slice(0, tag.start) + d.slice(tag.start + 1 + tag.query.length));
+      setDraft((d) => withoutTag(d, tag));
       setMention({ project: pick.project, thread: null });
       setTag(null);
       setThreadsOpen(true);
@@ -414,7 +387,7 @@ function HomeComposer({
           <span className="flex min-w-0 items-center gap-1.5 self-start rounded-md bg-accent-soft py-0.5 pl-1 pr-1.5 text-[12.5px] font-medium text-link">
             <ProjectBadge name={mention.project.name} icon={mention.project.icon} color={mention.project.color} size={16} />
             <span className="min-w-0 truncate">
-              {mention.thread ? `${mention.project.name} › ${mention.thread.title}` : mention.project.name}
+              {homePlace({ projectName: mention.project.name, threadTitle: mention.thread?.title ?? null })}
             </span>
             <button
               type="button"
@@ -485,7 +458,7 @@ function HomeMessageView({
         <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-bubble px-3.5 py-2 text-[14px] text-fg">
           {mention && (
             <span className="mr-1.5 inline-flex items-center rounded-md bg-accent-soft px-1.5 text-[13px] font-medium text-link">
-              @{mention.threadTitle ? `${mention.projectName} › ${mention.threadTitle}` : mention.projectName}
+              @{homePlace(mention)}
             </span>
           )}
           {message.body}
@@ -512,7 +485,7 @@ function HomeMessageView({
         </span>
         <div className="flex min-w-0 flex-1 flex-col gap-1 text-[14px]">
           <span className="truncate text-xs text-subtle">
-            <span className="font-medium text-fg">{relay.threadTitle ? `${relay.projectName} › ${relay.threadTitle}` : t("home.relay.coordinator", { project: relay.projectName })}</span>
+            <span className="font-medium text-fg">{relay.threadTitle ? homePlace(relay) : t("home.relay.coordinator", { project: relay.projectName })}</span>
           </span>
           {message.body && <HomeMarkdown body={message.body} />}
           <span className="flex items-center gap-2 text-xs text-subtle">
