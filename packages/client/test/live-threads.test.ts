@@ -1,6 +1,6 @@
 import type { LiveThread, Notification, Project } from "@myrel/protocol";
 import { describe, expect, it } from "vitest";
-import { liveThreadGroups, recentThreads } from "../src/live-threads";
+import { closedThreads, liveThreadGroups, recentThreads } from "../src/live-threads";
 
 const thread = (id: string, state: LiveThread["state"]): LiveThread => ({
   id,
@@ -62,5 +62,26 @@ describe("recentThreads", () => {
 
   it("stops at five", () => {
     expect(titles(["a", "b", "c", "d", "e", "f"].map((id) => news(id, "done")), [project("p")])).toHaveLength(5);
+  });
+});
+
+describe("closedThreads", () => {
+  const closed = (notifications: Notification[], projects: Project[]) => closedThreads(notifications, projects).map((r) => r.notification.title);
+
+  it("lists closed threads newest first, each once", () => {
+    expect(closed([news("a", "done"), news("b", "done"), news("a", "done")], [project("p")])).toEqual(["a", "b"]);
+  });
+
+  it("leaves out a thread whose latest news is not its closing", () => {
+    expect(closed([news("a", "ready"), news("a", "done"), news("b", "failed")], [project("p")])).toEqual([]);
+  });
+
+  it("leaves out a reopened thread at work, other projects and news with no thread", () => {
+    const projects = [project("p", [thread("live", "working")])];
+    expect(closed([news("live", "done"), news("x", "done", "gone"), news(null, "done"), news("a", "done")], projects)).toEqual(["a"]);
+  });
+
+  it("stops at ten", () => {
+    expect(closed("abcdefghijkl".split("").map((id) => news(id, "done")), [project("p")])).toHaveLength(10);
   });
 });

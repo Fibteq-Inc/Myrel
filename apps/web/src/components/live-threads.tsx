@@ -1,9 +1,12 @@
-import { liveThreadGroups, type LiveThreadRow } from "@myrel/client";
+import { closedThreads, liveThreadGroups, type LiveThreadRow, type RecentThread } from "@myrel/client";
 import type { LiveThread, Project } from "@myrel/protocol";
 import { useT } from "@myrel/i18n/react";
+import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { ArrowUpRight, CircleAlert, CircleDashed, CirclePause, LoaderCircle } from "lucide-react";
-import { cn } from "../lib/ui";
+import { ArrowUpRight, CircleAlert, CircleCheck, CircleDashed, CirclePause, History, LoaderCircle } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { notificationsQuery } from "../lib/api";
+import { cn, useRelativeTime } from "../lib/ui";
 import { WaitingBadge } from "./chat/thread-status";
 import { ProjectBadge } from "./project-badge";
 
@@ -96,7 +99,8 @@ function StateIcon({ state }: { state: LiveThread["state"] }) {
   const props = { size: 15, "aria-hidden": true } as const;
   switch (state) {
     case "working":
-      return <LoaderCircle {...props} className="flex-none animate-spin text-accent motion-reduce:animate-none" />;
+      // Turns even with reduced motion: it is how a thread at work tells itself apart from a stuck one.
+      return <LoaderCircle {...props} className="flex-none animate-spin text-accent" />;
     case "queued":
       return <CircleDashed {...props} className="flex-none text-subtle" />;
     case "waiting":
@@ -121,5 +125,90 @@ function StateLabel({ thread }: { thread: LiveThread }) {
       <span className="truncate">{thread.step ?? t("status.working")}</span>
       {thread.progress && <span className="flex-none tabular-nums">{thread.progress}</span>}
     </>
+  );
+}
+
+/** The threads last closed across the person's projects, newest first, read from their notifications. */
+export function useClosedThreads(projects: Project[]): RecentThread[] {
+  const { data } = useQuery(notificationsQuery);
+  return useMemo(() => closedThreads(data?.notifications ?? [], projects), [data, projects]);
+}
+
+/** Recently closed threads, newest first; a row opens its thread. */
+export function ClosedThreadList({ rows, onOpen }: { rows: RecentThread[]; onOpen?: () => void }) {
+  const relativeTime = useRelativeTime();
+  return (
+    <ul className="flex flex-col">
+      {rows.map(({ project, notification }) => (
+        <li key={notification.id}>
+          <Link
+            to="/projects/$projectId/threads/$threadId"
+            params={{ projectId: project.id, threadId: notification.threadId! }}
+            onClick={onOpen}
+            className="flex items-start gap-2.5 rounded-lg px-2.5 py-1.5 outline-none hover:bg-hover focus-visible:ring-1 focus-visible:ring-accent"
+          >
+            <CircleCheck size={15} className="mt-0.5 flex-none text-ok" aria-hidden="true" />
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate text-[13px] font-medium text-fg">{notification.title}</span>
+              <span className="flex min-w-0 items-center gap-1.5 text-xs text-subtle">
+                <ProjectBadge name={project.name} icon={project.icon} color={project.color} size={14} />
+                <span className="truncate">{project.name}</span>
+                <span aria-hidden="true">·</span>
+                <time dateTime={notification.createdAt} className="flex-none">
+                  {relativeTime(notification.createdAt)}
+                </time>
+              </span>
+            </span>
+          </Link>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
+ * At the foot of the ongoing panel: an icon whose list of recently closed threads opens on hover (and on
+ * a click, for the keyboard and touch).
+ */
+export function RecentlyClosed({ projects }: { projects: Project[] }) {
+  const t = useT();
+  const rows = useClosedThreads(projects);
+  const [open, setOpen] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  if (rows.length === 0) return null;
+  const show = () => {
+    clearTimeout(timer.current);
+    setOpen(true);
+  };
+  // A short grace, so the pointer can cross the gap between the icon and the list.
+  const hide = () => {
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setOpen(false), 150);
+  };
+  return (
+    <div className="relative" onMouseEnter={show} onMouseLeave={hide} onKeyDown={(e) => e.key === "Escape" && setOpen(false)}>
+      {open && (
+        <div
+          id="home-closed"
+          role="dialog"
+          aria-label={t("home.closed.title")}
+          className="absolute bottom-full left-0 z-20 mb-2 flex max-h-[min(26rem,70vh)] w-[19rem] flex-col overflow-y-auto rounded-xl border border-edge bg-menu p-1.5 shadow-[0_12px_40px_var(--color-shadow)]"
+        >
+          <h3 className="px-2.5 pb-1 pt-1 text-xs font-medium text-subtle">{t("home.closed.title")}</h3>
+          <ClosedThreadList rows={rows} onOpen={() => setOpen(false)} />
+        </div>
+      )}
+      <button
+        type="button"
+        aria-label={t("home.closed.title")}
+        aria-expanded={open}
+        aria-controls={open ? "home-closed" : undefined}
+        onClick={() => setOpen((o) => !o)}
+        className="flex size-8 items-center justify-center rounded-lg text-subtle outline-none hover:bg-hover hover:text-fg focus-visible:ring-1 focus-visible:ring-accent aria-expanded:bg-hover aria-expanded:text-fg"
+      >
+        <History size={16} aria-hidden="true" />
+      </button>
+    </div>
   );
 }

@@ -1,12 +1,16 @@
-import { liveThreadGroups, type LiveThreadRow } from "@myrel/client";
+import { closedThreads, liveThreadGroups, type LiveThreadRow, type RecentThread } from "@myrel/client";
 import { useT } from "@myrel/i18n/react";
 import type { LiveThread, Project } from "@myrel/protocol";
+import { useQuery } from "@tanstack/react-query";
 import { type Href, useRouter } from "expo-router";
-import { ArrowUpRight, CircleAlert, CircleDashed, CirclePause, LoaderCircle } from "lucide-react-native";
+import { ArrowUpRight, ChevronLeft, CircleAlert, CircleCheck, CircleDashed, CirclePause, History } from "lucide-react-native";
+import { useMemo, useState } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useSession } from "../../lib/session";
 import { type Colors, makeStyles, radius, useColors } from "../../theme";
 import { ProjectBadge } from "../project-badge";
+import { Spinner, useRelativeTime } from "../ui";
 import { WaitingBadge } from "../thread-status";
 
 /**
@@ -17,33 +21,120 @@ import { WaitingBadge } from "../thread-status";
 export function OngoingSheet({
   projects,
   selected,
+  closedFirst = false,
   onPick,
   onClose,
 }: {
   projects: Project[];
   selected: string | null;
+  /** Opens on the recently closed threads, as the status line does when nothing is ongoing. */
+  closedFirst?: boolean;
   onPick: (row: LiveThreadRow) => void;
   onClose: () => void;
 }) {
   const t = useT();
+  const colors = useColors();
   const styles = useStyles();
   const insets = useSafeAreaInsets();
+  const closed = useClosedThreads(projects);
+  const [closedView, setClosedView] = useState(closedFirst);
   const { waiting, working } = liveThreadGroups(projects);
+  const live = waiting.length + working.length > 0;
   return (
     <Modal visible transparent animationType="slide" onRequestClose={onClose}>
       <Pressable style={styles.backdrop} accessibilityLabel={t("common.close")} onPress={onClose} />
       <View style={[styles.sheet, { paddingBottom: insets.bottom + 8 }]}>
         <View style={styles.grab} />
-        <Text style={styles.title} accessibilityRole="header">
-          {t("home.ongoing.title")}
-        </Text>
-        <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={{ paddingBottom: 4 }}>
-          {waiting.length + working.length === 0 && <Text style={styles.empty}>{t("projects.liveEmpty")}</Text>}
-          <Group title={t("status.reviewReady")} warn rows={waiting} selected={selected} onPick={onPick} onClose={onClose} />
-          <Group title={t("status.working")} rows={working} selected={selected} onPick={onPick} onClose={onClose} />
-        </ScrollView>
+        {closedView ? (
+          <>
+            <View style={styles.titleRow}>
+              {live && (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t("home.closed.back")}
+                  hitSlop={8}
+                  onPress={() => setClosedView(false)}
+                  style={({ pressed }) => [styles.back, pressed && { opacity: 0.6 }]}
+                >
+                  <ChevronLeft size={20} color={colors.muted} />
+                </Pressable>
+              )}
+              <Text style={[styles.title, live && { paddingHorizontal: 0 }]} accessibilityRole="header">
+                {t("home.closed.title")}
+              </Text>
+            </View>
+            <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={{ paddingBottom: 4 }}>
+              {closed.map((row) => (
+                <ClosedRow key={row.notification.id} row={row} onClose={onClose} />
+              ))}
+            </ScrollView>
+          </>
+        ) : (
+          <>
+            <Text style={styles.title} accessibilityRole="header">
+              {t("home.ongoing.title")}
+            </Text>
+            <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={{ paddingBottom: 4 }}>
+              {!live && <Text style={styles.empty}>{t("projects.liveEmpty")}</Text>}
+              <Group title={t("status.reviewReady")} warn rows={waiting} selected={selected} onPick={onPick} onClose={onClose} />
+              <Group title={t("status.working")} rows={working} selected={selected} onPick={onPick} onClose={onClose} />
+            </ScrollView>
+            {closed.length > 0 && (
+              <View style={styles.foot}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t("home.closed.title")}
+                  hitSlop={6}
+                  onPress={() => setClosedView(true)}
+                  style={({ pressed }) => [styles.footIcon, pressed && { backgroundColor: colors.hover }]}
+                >
+                  <History size={18} color={colors.subtle} />
+                </Pressable>
+              </View>
+            )}
+          </>
+        )}
       </View>
     </Modal>
+  );
+}
+
+/** The threads last closed across the person's projects, newest first, read from their notifications. */
+export function useClosedThreads(projects: Project[]): RecentThread[] {
+  const { api, server } = useSession();
+  const notifications = useQuery({ queryKey: ["notifications", server], queryFn: () => api.listNotifications(), staleTime: 60_000 });
+  return useMemo(() => closedThreads(notifications.data?.notifications ?? [], projects), [notifications.data, projects]);
+}
+
+/** A recently closed thread; a tap opens it. */
+function ClosedRow({ row, onClose }: { row: RecentThread; onClose: () => void }) {
+  const colors = useColors();
+  const styles = useStyles();
+  const router = useRouter();
+  const relativeTime = useRelativeTime();
+  const { project, notification } = row;
+  return (
+    <Pressable
+      accessibilityRole="link"
+      onPress={() => {
+        onClose();
+        router.push(`/projects/${project.id}/threads/${notification.threadId}` as Href);
+      }}
+      style={({ pressed }) => [styles.closedRow, pressed && { backgroundColor: colors.hover }]}
+    >
+      <CircleCheck size={16} color={colors.ok} style={{ marginTop: 2 }} />
+      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+        <Text style={styles.threadTitle} numberOfLines={1}>
+          {notification.title}
+        </Text>
+        <View style={styles.closedSub}>
+          <ProjectBadge name={project.name} icon={project.icon} color={project.color} size={14} />
+          <Text style={[styles.sub, { flexShrink: 1 }]} numberOfLines={1}>
+            {project.name} · {relativeTime(notification.createdAt)}
+          </Text>
+        </View>
+      </View>
+    </Pressable>
   );
 }
 
@@ -125,7 +216,7 @@ function Row({ row, chosen, onPick, onClose }: { row: LiveThreadRow; chosen: boo
 function StateIcon({ state, colors }: { state: LiveThread["state"]; colors: Colors }) {
   switch (state) {
     case "working":
-      return <LoaderCircle size={15} color={colors.accent} />;
+      return <Spinner size={15} color={colors.accent} />;
     case "queued":
       return <CircleDashed size={15} color={colors.subtle} />;
     case "waiting":
@@ -173,5 +264,11 @@ const useStyles = makeStyles((colors) =>
     threadTitle: { color: colors.fg, fontSize: 14, fontWeight: "500" },
     sub: { color: colors.subtle, fontSize: 12 },
     open: { width: 40, height: 40, alignItems: "center", justifyContent: "center" },
+    titleRow: { flexDirection: "row", alignItems: "center", gap: 4 },
+    back: { width: 32, height: 32, alignItems: "center", justifyContent: "center" },
+    foot: { flexDirection: "row", borderTopWidth: 1, borderTopColor: colors.line, paddingTop: 6, marginTop: 2 },
+    footIcon: { width: 40, height: 40, alignItems: "center", justifyContent: "center", borderRadius: radius.md },
+    closedRow: { flexDirection: "row", alignItems: "flex-start", gap: 10, paddingVertical: 9, paddingHorizontal: 8, borderRadius: radius.md },
+    closedSub: { flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0 },
   }),
 );
