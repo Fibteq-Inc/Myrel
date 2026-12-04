@@ -1,5 +1,6 @@
 import { wrapExternal } from "../agents/external";
 import { blockedUrl } from "./client";
+import { type AskInput, answerHeldCall, holdableCall } from "./input";
 
 /**
  * Request headers an MCP client sends that the server needs too: those of 2025-06-18 (session,
@@ -28,20 +29,30 @@ export async function proxyMcp(
    * new credentials to send the call once more with, or why the agent has to carry on without it.
    */
   onRefused?: (headers: Record<string, string>, again: boolean) => Promise<Refusal>,
+  /**
+   * Puts a connector's question (an MCP 2026-07-28 elicitation in an `input_required` result) to the
+   * person and waits for the answer; with it, the gateway holds such calls and sends them again with
+   * the answers (connectors/input.ts).
+   */
+  onInput?: AskInput,
 ): Promise<Response> {
   const blocked = blockedUrl(target.url);
   if (blocked) return gatewayError(blocked);
   // Read here to see whether it calls a tool; sent on as the same text.
-  const body = request.method === "POST" ? await request.text() : undefined;
-  const calls = body !== undefined && callsTool(body);
+  const sentBody = request.method === "POST" ? await request.text() : undefined;
+  const calls = sentBody !== undefined && callsTool(sentBody);
+  // A modern tool call goes on saying Myrel can ask the person; its questions come back to the gateway.
+  const held = calls && onInput ? holdableCall(sentBody!) : null;
+  const body = held ? held.body : sentBody;
   if (calls && onToolCall) await onToolCall().catch((err) => console.warn("marking the connector call failed", err));
-  const send = (credentials: Record<string, string>) => {
+  const send = (credentials: Record<string, string>, payload = body) => {
     const headers = new Headers(credentials);
     for (const [name, value] of request.headers) {
       if (FORWARD_REQUEST.includes(name) || name.startsWith(FORWARD_REQUEST_PREFIX)) headers.set(name, value);
     }
-    return fetcher(target.url, { method: request.method, headers, body, redirect: "manual" });
+    return fetcher(target.url, { method: request.method, headers, body: payload, redirect: "manual" });
   };
+  let credentials = target.headers;
   let upstream: Response;
   try {
     upstream = await send(target.headers);
@@ -56,6 +67,7 @@ export async function proxyMcp(
       sent = next.retry;
       upstream = await send(sent);
     }
+    credentials = sent;
   } catch (err) {
     return gatewayError(`Could not reach the connector: ${err instanceof Error ? err.message : String(err)}`);
   }
@@ -69,6 +81,18 @@ export async function proxyMcp(
   if (!calls || !upstream.body) return new Response(upstream.body, { status, headers: out });
   // A tool's answer is someone else's text: it reaches the agent as data (see agents/external.ts).
   const source = `connector:${target.title ?? new URL(target.url).hostname}`;
+  if (held && onInput && upstream.status === 200) {
+    try {
+      const answered = await answerHeldCall(upstream, held, (payload) => send(credentials, payload), onInput);
+      if (answered) {
+        const text = await answered.text();
+        return new Response(wrapJson(text, source), { status: answered.status, headers: { "content-type": "application/json" } });
+      }
+    } catch (err) {
+      return gatewayError(`Could not reach the connector: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    return gatewayError("The connector's answer could not be read.");
+  }
   const type = upstream.headers.get("content-type") ?? "";
   if (type.includes("text/event-stream")) return new Response(upstream.body.pipeThrough(wrapEvents(source)), { status, headers: out });
   if (type.includes("json")) {

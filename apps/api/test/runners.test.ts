@@ -700,6 +700,74 @@ describe("local workspace", () => {
     runnerSide.ws.close();
   });
 
+  it("puts a connector's question to the person as a card and hands their answer back", { timeout: 30_000 }, async () => {
+    const user = await signUp();
+    const { runner, token } = await pair(user);
+    const runnerSide = await connectRunner(token, ["cancel", "agent"]);
+    await until(async () => (await listRunners(user))[0]?.folders.length, "hello");
+    const project = await createProject(user);
+    await api(`/api/projects/${project.id}/workspace`, {
+      method: "PUT",
+      token: user,
+      body: JSON.stringify({ runnerId: runner.id, path: "/Users/ismail/code/myrel", cli: "claude" }),
+    });
+    const { projectAgent, threadAgent, thread } = await startThread(project.id, user);
+    type Start = Extract<ServerToRunner, { type: "task.start" }>;
+    const start = await until(() => runnerSide.frames.find((f): f is Start => f.type === "task.start"), "task.start");
+    const cards = async () => ((await projectAgent.getThreadContext(thread.id))?.messages ?? []).filter((m) => m.body.startsWith("```connector-input"));
+    const card = async (i: number) => JSON.parse((await cards())[i]!.body.replace(/^```connector-input\n|\n```$/g, "")) as { id: string; answer?: { action: string; by?: string; content?: object; expired?: boolean } };
+    const reply = (cardId: string, answer: unknown, as = user) =>
+      api(`/api/projects/${project.id}/threads/${thread.id}/connector-inputs/${cardId}`, { method: "POST", token: as, body: JSON.stringify(answer) });
+    const form = {
+      mode: "form",
+      message: "Which team should the issue go to?",
+      requestedSchema: { type: "object", properties: { team: { type: "string", oneOf: [{ const: "web", title: "Web" }, { const: "api", title: "API" }] }, urgent: { type: "boolean" } }, required: ["team"] },
+    };
+
+    // A wrong token asks nobody.
+    expect(await threadAgent.connectorInput("nope", "Linear", form)).toEqual({ action: "cancel" });
+
+    const asked = threadAgent.connectorInput(start.agent!.token, "Linear", form);
+    await until(async () => (await cards()).length === 1, "form card");
+    expect((await projectAgent.getThread(thread.id))?.status).toBe("blocked");
+    const { id } = await card(0);
+    // Values the form does not take are refused; the question keeps waiting.
+    expect((await reply(id, { action: "accept", content: { team: "mobile" } })).status).toBe(409);
+    expect((await reply(id, { action: "accept", content: {} })).status).toBe(409);
+    // A member who is neither the person the thread works for nor an owner or admin cannot answer.
+    const otherEmail = `u${crypto.randomUUID()}@example.com`;
+    const other = (await api("/api/auth/sign-up/email", { method: "POST", body: JSON.stringify({ email: otherEmail, password: "correct-horse-battery", name: "Ada" }) })).headers.get("set-auth-token")!;
+    const invited = await api(`/api/projects/${project.id}/invites`, { method: "POST", token: user, body: JSON.stringify({ email: otherEmail, role: "member" }) });
+    const { invite } = (await invited.json()) as { invite: { id: string } };
+    await api(`/api/account/invites/${invite.id}/accept`, { method: "POST", token: other });
+    expect((await reply(id, { action: "accept", content: { team: "web" } }, other)).status).toBe(409);
+    expect(await Promise.race([asked.then(() => "answered"), new Promise((r) => setTimeout(() => r("waiting"), 200))])).toBe("waiting");
+
+    expect((await reply(id, { action: "accept", content: { team: "api", urgent: true } })).status).toBe(204);
+    expect(await asked).toEqual({ action: "accept", content: { team: "api", urgent: true } });
+    expect(await card(0)).toMatchObject({ answer: { action: "accept", by: "İsmail", content: { team: "api", urgent: true } } });
+    expect((await reply(id, { action: "decline" })).status).toBe(409);
+    expect((await projectAgent.getThread(thread.id))?.status).toBe("working");
+
+    // A link: the person finishes on the connector's page; nothing they type there passes through Myrel.
+    const link = threadAgent.connectorInput(start.agent!.token, "Stripe", { mode: "url", message: "Confirm the payment.", url: "https://pay.example.com/c/1" });
+    await until(async () => (await cards()).length === 2, "link card");
+    expect((await reply((await card(1)).id, { action: "decline" })).status).toBe(204);
+    expect(await link).toEqual({ action: "decline" });
+    // Not https, or a schema it cannot show whole: declined without a card.
+    expect(await threadAgent.connectorInput(start.agent!.token, "X", { mode: "url", message: "", url: "http://x.example.com" })).toEqual({ action: "decline" });
+    expect(await threadAgent.connectorInput(start.agent!.token, "X", { message: "", requestedSchema: { type: "object", properties: { a: { type: "object" } } } })).toEqual({ action: "decline" });
+    expect(await cards()).toHaveLength(2);
+
+    // A question still open when the turn ends is cancelled, and its card says nobody answered.
+    const open = threadAgent.connectorInput(start.agent!.token, "Linear", form);
+    await until(async () => (await cards()).length === 3, "third card");
+    runnerSide.send({ type: "task.done", taskId: start.taskId, ok: true, result: "Done." });
+    expect(await open).toEqual({ action: "cancel" });
+    await until(async () => (await card(2)).answer?.expired, "expired card");
+    runnerSide.ws.close();
+  });
+
   it("asks the person to update a runner that cannot host the agent", async () => {
     const user = await signUp();
     const { runner, token } = await pair(user);

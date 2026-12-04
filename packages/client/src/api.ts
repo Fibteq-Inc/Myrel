@@ -15,6 +15,7 @@ import type {
   ResearchSummary,
   ReviewModels,
   VisualCheckAction,
+  ConnectorInputAnswer,
   Connector,
   ConnectSuggestionInput,
   ConnectSuggestionResult,
@@ -483,6 +484,14 @@ export class ApiClient {
     await this.request(`${projectPath(projectId)}/threads/${encodeURIComponent(threadId)}/visual-checks/${encodeURIComponent(checkId)}/${action}`, {
       method: "POST",
       body: {},
+    });
+  }
+
+  /** A person's answer to a connector's question on its card: the form's values, or "decline". */
+  async answerConnectorInput(projectId: string, threadId: string, cardId: string, answer: ConnectorInputAnswer) {
+    await this.request(`${projectPath(projectId)}/threads/${encodeURIComponent(threadId)}/connector-inputs/${encodeURIComponent(cardId)}`, {
+      method: "POST",
+      body: answer,
     });
   }
 

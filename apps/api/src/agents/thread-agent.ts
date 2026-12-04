@@ -39,6 +39,12 @@ import {
   type ThreadModel,
   destructiveCommand,
   type ThreadRunner,
+  checkInputContent,
+  type ConnectorInputAnswer,
+  formatConnectorInput,
+  type InputField,
+  type InputValue,
+  parseConnectorInput,
 } from "@myrel/protocol";
 import {
   emptyProgress,
@@ -57,6 +63,7 @@ import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { BUDGET_WARN, type BudgetSpend, budgetShare, threadBudget, type UsageBudget, UsageBudget as UsageBudgetSchema } from "@myrel/protocol";
 import { type Refusal, signedOutMessage } from "../connectors/gateway";
+import { type InputResult, inputCard, inputNotice } from "../connectors/input";
 import { type ConnectorRow, readSecrets, refreshStaleTools, refusedCredentials, remoteTarget, type TurnConnector, turnConnectors } from "../connectors/store";
 import { findOffers, knownConnectors, searchOffers, signInOffer } from "../connectors/suggest";
 import { type GivenSkill, type TurnSkill, turnSkills } from "../skills/store";
@@ -1601,11 +1608,15 @@ export class ThreadAgent extends Agent<Env> {
    * the answer: null when none came in time or the turn ended.
    */
   private async askAccess(folder: string, what: string, kind?: "command" | "ssh", ssh?: { request: NonNullable<AccessRequest["ssh"]>; body: string }): Promise<AccessAnswer | null> {
+    return this.whileWaiting(() => this.waitForAccess(folder, what, kind, ssh));
+  }
+
+  /** Runs `wait`, counting its time as the turn waiting on a person (cards waiting side by side count once). */
+  private async whileWaiting<T>(wait: () => Promise<T>): Promise<T> {
     const taskId = this.runningTask()?.id;
-    // Cards waiting side by side count once: the clock runs while any of them waits.
     if (this.accessWaits++ === 0) this.accessWaitFrom = Date.now();
     try {
-      return await this.waitForAccess(folder, what, kind, ssh);
+      return await wait();
     } finally {
       if (--this.accessWaits === 0 && taskId) {
         const waitMs = Date.now() - this.accessWaitFrom;
@@ -1673,11 +1684,106 @@ export class ThreadAgent extends Agent<Env> {
     if (this.runningTask()) await project.updateThread(threadId, { status: "working" });
   }
 
-  /** The cards of a turn that ended while they waited (see expireAccess). */
+  /** The cards of a turn that ended while they waited (see expireAccess), connectors' questions too. */
   private async expireOpenAccess(): Promise<void> {
     for (const r of this.accessRequests()) {
       if (!r.answer) await this.expireAccess(r.id).catch((err) => console.warn("access card not closed", err));
     }
+    for (const r of this.connectorInputs()) {
+      if (!r.answer) await this.expireConnectorInput(r.id).catch((err) => console.warn("connector question not closed", err));
+    }
+  }
+
+  // ---- Connectors' questions (MCP 2026-07-28 elicitation, connectors/input.ts) ----
+
+
+  private connectorInputs(): ConnectorInputRequest[] {
+    return JSON.parse(this.getMeta("connector_inputs") ?? "[]") as ConnectorInputRequest[];
+  }
+
+  private saveConnectorInput(id: string, patch: Partial<ConnectorInputRequest>) {
+    this.setMeta("connector_inputs", JSON.stringify(this.connectorInputs().map((r) => (r.id === id ? { ...r, ...patch } : r))));
+  }
+
+  /**
+   * A remote connector of the running turn asks the person something in the middle of a tool call
+   * (the gateway holds the call, see proxyMcp's onInput): it goes in the thread as a card (a form, or
+   * a link to open), and the call waits up to ACCESS_WAIT_MS for the answer, like a folder card. No
+   * answer in time, or the turn ending, cancels it; a question Myrel cannot show is declined.
+   * Callable over RPC.
+   */
+  async connectorInput(token: string, name: string, params: unknown): Promise<InputResult> {
+    const hash = this.getMeta("agent_token");
+    if (!hash || !this.runningTask() || !sameHash(hash, await hashAgentToken(token))) return { action: "cancel" };
+    const id = `in_${crypto.randomUUID()}`;
+    const card = inputCard(id, name, params);
+    if (!card) return { action: "decline" };
+    const taskId = this.runningTask()?.id;
+    const running = () => !!taskId && this.runningTask()?.id === taskId;
+    const { projectId, threadId } = this.ids();
+    const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+    const fields = card.mode === "form" ? (card.fields ?? []) : [];
+    this.setMeta("connector_inputs", JSON.stringify([...this.connectorInputs(), { id, fields, mode: card.mode }]));
+    return this.whileWaiting(async () => {
+      const m = await project.sendMessage({ threadId, authorKind: "agent", authorId: THREAD_AGENT_ID, body: formatConnectorInput(card) });
+      // Not news for the next turn, unless someone wrote in between.
+      if (m.seq === Number(this.getMeta("last_seen_seq") ?? 0) + 1) this.setMeta("last_seen_seq", String(m.seq));
+      this.saveConnectorInput(id, { messageId: m.id });
+      const language = (JSON.parse(this.getMeta("agent_turn") ?? "null") as AgentTurn | null)?.language ?? "en";
+      await project.updateThread(threadId, { status: "blocked" });
+      await project.notifyThread(threadId, "decision", inputNotice(name, language));
+      const until = Date.now() + ACCESS_WAIT_MS;
+      while (Date.now() < until && running()) {
+        const answer = this.connectorInputs().find((r) => r.id === id)?.answer;
+        if (answer) {
+          await project.updateThread(threadId, { status: "working" });
+          return answer;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+      await this.expireConnectorInput(id).catch((err) => console.warn("connector question not closed", err));
+      return { action: "cancel" };
+    });
+  }
+
+  /** A connector's question nobody answered in time, or whose turn ended: its card says so, and the connector gets "cancel". */
+  private async expireConnectorInput(id: string): Promise<void> {
+    const request = this.connectorInputs().find((r) => r.id === id);
+    if (!request || request.answer) return;
+    this.saveConnectorInput(id, { answer: { action: "cancel" } });
+    const { projectId, threadId } = this.ids();
+    const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+    const message = request.messageId ? await project.getMessage(request.messageId) : null;
+    const card = message ? parseConnectorInput(message.body) : null;
+    if (card && request.messageId) await project.editMessage(request.messageId, formatConnectorInput({ ...card, answer: { action: "cancel", expired: true } }));
+    if (this.runningTask()) await project.updateThread(threadId, { status: "working" });
+  }
+
+  /**
+   * A person's answer to a connector's question from its card: the person the thread works for, or a
+   * project owner or admin, since what they answer the connector acts on. A form's values are checked
+   * against its fields. Returns why it cannot be taken, or null. Callable over RPC.
+   */
+  async connectorInputAnswer(input: { cardId: string; answer: ConnectorInputAnswer; by: { id: string; name: string } }): Promise<string | null> {
+    const request = this.connectorInputs().find((r) => r.id === input.cardId);
+    if (!request || !request.messageId) return "This question is no longer waiting.";
+    if (request.answer) return "This question was answered already.";
+    if (!this.runningTask()) return "The turn that asked has ended.";
+    const requester = this.getMeta("requester") || this.getMeta("start_actor") || null;
+    if (!(await this.mayAnswerFor(input.by.id, requester))) return "Only the person the thread works for, or a project owner or admin, can answer a connector's question.";
+    let content: Record<string, InputValue> | undefined;
+    if (input.answer.action === "accept" && request.mode === "form") {
+      const checked = checkInputContent(request.fields, input.answer.content);
+      if (!checked.ok) return checked.error;
+      content = checked.content;
+    }
+    const answer: InputResult = { action: input.answer.action, ...(content && { content }) };
+    this.saveConnectorInput(request.id, { answer });
+    const project = await getAgentByName(this.env.PROJECT_AGENT, this.ids().projectId);
+    const message = await project.getMessage(request.messageId);
+    const card = message ? parseConnectorInput(message.body) : null;
+    if (card) await project.editMessage(request.messageId, formatConnectorInput({ ...card, answer: { ...answer, by: input.by.name } }));
+    return null;
   }
 
   /**
@@ -2533,6 +2639,7 @@ export class ThreadAgent extends Agent<Env> {
     this.deleteMeta("access_folders");
     this.deleteMeta("access_grants");
     this.deleteMeta("access_requests");
+    this.deleteMeta("connector_inputs");
     this.deleteMeta("access_commands");
     this.deleteMeta("ssh_grants");
   }
@@ -4133,3 +4240,12 @@ async function isMember(env: Env, projectId: string, userId: string): Promise<bo
   );
 }
 
+
+/** A connector's question waiting on (or answered from) its card in the running turn (thread meta connector_inputs). */
+type ConnectorInputRequest = {
+  id: string;
+  messageId?: string;
+  mode: "form" | "url";
+  fields: InputField[];
+  answer?: InputResult;
+};

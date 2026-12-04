@@ -32,6 +32,7 @@ import { renewExpiringConnectors } from "./connectors/oauth";
 import { personalInProjectRoutes } from "./routes/personal-in-project";
 import { connectorSuggestionRoutes } from "./routes/connector-suggestions";
 import { visualCheckRoutes } from "./routes/visual-checks";
+import { connectorInputRoutes } from "./routes/connector-inputs";
 import { researchRoutes } from "./routes/research";
 import { accountSkillRoutes, projectSkillRoutes } from "./routes/skills";
 import { sshRoutes } from "./routes/ssh";
@@ -140,6 +141,8 @@ const app = new Hono<AppEnv>()
       () => thread.markExternal(`connector:${target.title}`),
       // A refused token is renewed (or the person asked to sign in again) and the call sent once more.
       (sent, again) => thread.connectorRefused(token, name, sent, again),
+      // A connector's question (MCP 2026-07-28) goes to the person as a card; the call waits for the answer.
+      (params) => thread.connectorInput(token, name, params),
     );
   })
   // The model of a cloud turn's harness, through Myrel: the turn's token in, the project's key added
@@ -207,6 +210,7 @@ const app = new Hono<AppEnv>()
   .route("/projects/:id/personal", personalInProjectRoutes)
   .route("/projects/:id/threads/:threadId/connector-suggestions", connectorSuggestionRoutes)
   .route("/projects/:id/threads/:threadId/visual-checks", visualCheckRoutes)
+  .route("/projects/:id/threads/:threadId/connector-inputs", connectorInputRoutes)
   .route("/projects/:id/research", researchRoutes)
   .route("/projects", projectRoutes)
   // Shares the /projects base, whose auth middleware (in projectRoutes) also covers these routes.

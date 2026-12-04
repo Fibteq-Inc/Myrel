@@ -122,10 +122,10 @@ export function modernMeta(version = MODERN_VERSION, capabilities: Record<string
   };
 }
 
-type RpcAnswer = { id?: unknown; result?: unknown; error?: { code?: number; message?: string; data?: unknown } };
+export type RpcAnswer = { id?: unknown; result?: unknown; error?: { code?: number; message?: string; data?: unknown } };
 
 /** The answer to request `id`, from a JSON body or from the SSE stream the server opened for it. */
-async function readAnswer(res: Response, id: number): Promise<RpcAnswer> {
+export async function readAnswer(res: Response, id: unknown): Promise<RpcAnswer> {
   const type = res.headers.get("content-type") ?? "";
   if (!type.includes("text/event-stream")) return (await res.json()) as RpcAnswer;
   const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
