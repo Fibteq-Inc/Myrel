@@ -759,12 +759,23 @@ describe("local workspace", () => {
     expect(await threadAgent.connectorInput(start.agent!.token, "X", { message: "", requestedSchema: { type: "object", properties: { a: { type: "object" } } } })).toEqual({ action: "decline" });
     expect(await cards()).toHaveLength(2);
 
+    // The runner's connector_question tool (Codex's app server hands it 2025-06-18 elicitations) takes the same card.
+    const viaRunner = api(start.agent!.mcpPath, {
+      method: "POST",
+      headers: { authorization: `Bearer ${start.agent!.token}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "connector_question", arguments: { server: "db", request: form } } }),
+    });
+    await until(async () => (await cards()).length === 3, "card from the runner");
+    expect((await reply((await card(2)).id, { action: "accept", content: { team: "web" } })).status).toBe(204);
+    const viaAnswer = (await (await viaRunner).json()) as { result: { content: { text: string }[] } };
+    expect(JSON.parse(viaAnswer.result.content[0]!.text)).toEqual({ action: "accept", content: { team: "web" } });
+
     // A question still open when the turn ends is cancelled, and its card says nobody answered.
     const open = threadAgent.connectorInput(start.agent!.token, "Linear", form);
-    await until(async () => (await cards()).length === 3, "third card");
+    await until(async () => (await cards()).length === 4, "fourth card");
     runnerSide.send({ type: "task.done", taskId: start.taskId, ok: true, result: "Done." });
     expect(await open).toEqual({ action: "cancel" });
-    await until(async () => (await card(2)).answer?.expired, "expired card");
+    await until(async () => (await card(3)).answer?.expired, "expired card");
     runnerSide.ws.close();
   });
 

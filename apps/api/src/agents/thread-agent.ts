@@ -1715,6 +1715,26 @@ export class ThreadAgent extends Agent<Env> {
   async connectorInput(token: string, name: string, params: unknown): Promise<InputResult> {
     const hash = this.getMeta("agent_token");
     if (!hash || !this.runningTask() || !sameHash(hash, await hashAgentToken(token))) return { action: "cancel" };
+    return this.askConnectorInput(name, params);
+  }
+
+  /**
+   * The connector_question tool: myrel-runner calls it when an MCP server of the run's CLI asks the
+   * person something the 2025-06-18 way (Codex's app server hands such elicitations to the runner),
+   * so it takes the same card as a question through the gateway.
+   */
+  private connectorQuestionTool(): Tool {
+    return tool({
+      name: "connector_question",
+      description:
+        "myrel-runner calls this when an MCP server of the run asks the person something (a form, or a page to open); Myrel puts it on a card and returns the answer. Do not call it yourself.",
+      input: z.object({ server: z.string().max(200), request: z.record(z.string(), z.unknown()) }),
+      run: async ({ server, request }) => JSON.stringify(await this.askConnectorInput(server || "MCP server", request)),
+    });
+  }
+
+  private async askConnectorInput(name: string, params: unknown): Promise<InputResult> {
+    if (!this.runningTask()) return { action: "cancel" };
     const id = `in_${crypto.randomUUID()}`;
     const card = inputCard(id, name, params);
     if (!card) return { action: "decline" };
@@ -3214,7 +3234,7 @@ export class ThreadAgent extends Agent<Env> {
         },
       }),
     );
-    return [...(local ? [this.approveAccessTool()] : []), ...(ssh ? [ssh] : []), ...delivering];
+    return [...(local ? [this.approveAccessTool(), this.connectorQuestionTool()] : []), ...(ssh ? [ssh] : []), ...delivering];
   }
 
   /**
