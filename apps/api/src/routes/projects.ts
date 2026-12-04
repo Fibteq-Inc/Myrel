@@ -25,6 +25,8 @@ import {
   TaskTarget,
   UpdateProjectSettingsInput,
   CONVERSATION_PAGE_SIZE,
+  SEARCH_MAX,
+  SEARCH_MIN,
   SYNC_PAGE_SIZE,
   ThreadId,
 } from "@myrel/protocol";
@@ -499,10 +501,38 @@ export const projectRoutes = new Hono<AppEnv>()
       if (threadId !== null && !ThreadId.safeParse(threadId).success) return c.json({ error: "invalid_input" }, 400);
       const before = Number(c.req.query("before"));
       const limit = Math.min(SYNC_PAGE_SIZE, Math.max(1, Number(c.req.query("limit")) || CONVERSATION_PAGE_SIZE));
-      return c.json(await agent.getConversationPage(threadId, Number.isInteger(before) && before > 0 ? before : null, limit));
+      // `since`: down to that message, for a jump to one not loaded yet (the strip, search).
+      const since = Number(c.req.query("since"));
+      return c.json(
+        await agent.getConversationPage(
+          threadId,
+          Number.isInteger(before) && before > 0 ? before : null,
+          limit,
+          Number.isInteger(since) && since > 0 ? since : undefined,
+        ),
+      );
     }
     const after = Math.max(0, Number(c.req.query("after") ?? 0) || 0);
     return c.json(await agent.getMessagesAfter(after));
+  })
+  // The strip beside a conversation: its people's messages, loaded or not.
+  .get("/:id/messages/outline", async (c) => {
+    const id = c.req.param("id");
+    if (!(await findMembership(c.env, id, c.get("user").id))) return c.json({ error: "not_found" }, 404);
+    const threadId = conversationParam(c.req.query("conversation"));
+    if (threadId === undefined) return c.json({ error: "invalid_input" }, 400);
+    const agent = await getAgentByName(c.env.PROJECT_AGENT, id);
+    return c.json(await agent.conversationOutline(threadId));
+  })
+  // Search inside one conversation, loaded or not.
+  .get("/:id/messages/search", async (c) => {
+    const id = c.req.param("id");
+    if (!(await findMembership(c.env, id, c.get("user").id))) return c.json({ error: "not_found" }, 404);
+    const threadId = conversationParam(c.req.query("conversation"));
+    const q = (c.req.query("q") ?? "").trim();
+    if (threadId === undefined || q.length < SEARCH_MIN || q.length > SEARCH_MAX) return c.json({ error: "invalid_input" }, 400);
+    const agent = await getAgentByName(c.env.PROJECT_AGENT, id);
+    return c.json(await agent.searchConversation(threadId, q));
   })
   // A thread's replies with a stats line, for its usage breakdown (the conversation itself is paged).
   .get("/:id/threads/:threadId/usage", async (c) => {
@@ -863,6 +893,12 @@ async function projectCosts(d1: D1Database, userId: string) {
   return new Map(
     results.map((r) => [r.projectId, { monthMicros: Number(r.monthMicros), totalMicros: Number(r.totalMicros) }]),
   );
+}
+
+/** The `conversation` query value: null for "chat", a thread id, or undefined when it is neither. */
+function conversationParam(value: string | undefined): string | null | undefined {
+  if (value === "chat") return null;
+  return value !== undefined && ThreadId.safeParse(value).success ? value : undefined;
 }
 
 function canManage(role: ProjectRole) {

@@ -52,6 +52,12 @@ import {
   SYNC_PAGE_SIZE,
   CONVERSATION_PAGE_SIZE,
   type ConversationPage,
+  type ConversationOutline,
+  type ConversationSearch,
+  buildOutline,
+  RANGE_PAGE_SIZE,
+  SEARCH_MAX_HITS,
+  searchMessages,
   type Thread,
   type ThreadCli,
   type ThreadRunner,
@@ -1099,8 +1105,16 @@ export class ProjectAgent extends Agent<Env> {
    * (null: at its newest message). A thread's oldest page also carries the message it opened from.
    * Callable over RPC.
    */
-  getConversationPage(threadId: string | null, beforeSeq: number | null, limit = CONVERSATION_PAGE_SIZE): ConversationPage {
+  getConversationPage(threadId: string | null, beforeSeq: number | null, limit = CONVERSATION_PAGE_SIZE, sinceSeq?: number): ConversationPage {
     const before = beforeSeq ?? Number.MAX_SAFE_INTEGER;
+    // `since`: every message from that seq on (up to RANGE_PAGE_SIZE), for a jump to an older message.
+    if (sinceSeq !== undefined) {
+      const [row] =
+        threadId === null
+          ? this.sql<{ n: number }>`SELECT COUNT(*) AS n FROM messages WHERE thread_id IS NULL AND seq >= ${sinceSeq} AND seq < ${before}`
+          : this.sql<{ n: number }>`SELECT COUNT(*) AS n FROM messages WHERE thread_id = ${threadId} AND seq >= ${sinceSeq} AND seq < ${before}`;
+      limit = Math.min(RANGE_PAGE_SIZE, Math.max(limit, row?.n ?? 0));
+    }
     const rows =
       threadId === null
         ? this.sql<MessageRow>`SELECT * FROM messages WHERE thread_id IS NULL AND seq < ${before} ORDER BY seq DESC LIMIT ${limit + 1}`
@@ -1110,6 +1124,49 @@ export class ProjectAgent extends Agent<Env> {
     const rootId = threadId && !hasEarlier ? this.getThread(threadId)?.rootMessageId : undefined;
     const root = rootId ? this.getMessage(rootId) : null;
     return { messages, hasEarlier, reactions: this.reactionsFor(messages.map((m) => m.id)), ...(root && { root }) };
+  }
+
+  /** A conversation's messages as the strip and search read them, oldest first; bodies cut at `cut` characters. */
+  private findable(threadId: string | null, cut?: number) {
+    type Row = { id: string; seq: number; author_kind: string; author_id: string; body: string; length: number; created_at: string; pick: string | null };
+    const rows = cut
+      ? threadId === null
+        ? this.sql<Row>`SELECT id, seq, author_kind, author_id, substr(body, 1, ${cut}) AS body, length(body) AS length, created_at, pick FROM messages WHERE thread_id IS NULL ORDER BY seq`
+        : this.sql<Row>`SELECT id, seq, author_kind, author_id, substr(body, 1, ${cut}) AS body, length(body) AS length, created_at, pick FROM messages WHERE thread_id = ${threadId} ORDER BY seq`
+      : threadId === null
+        ? this.sql<Row>`SELECT id, seq, author_kind, author_id, body, length(body) AS length, created_at, pick FROM messages WHERE thread_id IS NULL ORDER BY seq`
+        : this.sql<Row>`SELECT id, seq, author_kind, author_id, body, length(body) AS length, created_at, pick FROM messages WHERE thread_id = ${threadId} ORDER BY seq`;
+    return rows.map((r) => ({
+      id: r.id,
+      seq: r.seq,
+      authorKind: r.author_kind,
+      authorId: r.author_id,
+      body: r.body,
+      length: r.length,
+      createdAt: r.created_at,
+      pick: r.pick ?? undefined,
+    }));
+  }
+
+  /** The strip beside a conversation (null: the project chat): its people's messages. Callable over RPC. */
+  conversationOutline(threadId: string | null): ConversationOutline {
+    // The start of each message is all the strip shows; a long code block first still leaves enough.
+    const messages = this.findable(threadId, 1200);
+    return {
+      entries: buildOutline(messages, new Map(messages.map((m) => [m.id, m.length]))),
+      lastSeq: messages.at(-1)?.seq ?? 0,
+    };
+  }
+
+  /** The messages of a conversation (null: the project chat) where `query` occurs. Callable over RPC. */
+  searchConversation(threadId: string | null, query: string): ConversationSearch {
+    const messages = this.findable(threadId);
+    const hits = searchMessages(messages, query);
+    return {
+      hits: hits.slice(-SEARCH_MAX_HITS),
+      truncated: hits.length > SEARCH_MAX_HITS,
+      lastSeq: messages.at(-1)?.seq ?? 0,
+    };
   }
 
   /** A thread's messages that carry a stats line, for its usage breakdown. Callable over RPC. */
