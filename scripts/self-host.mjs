@@ -254,8 +254,9 @@ async function main() {
     if (!who.ok) throw new Error(`Could not use the Cloudflare login:\n${who.out}`);
     const me = JSON.parse(who.stdout);
     const accounts = me.accounts ?? [];
+    let account = null;
     if (!process.env.CLOUDFLARE_ACCOUNT_ID) {
-      let account = accounts.find((a) => a.id === state.accountId) ?? (accounts.length === 1 ? accounts[0] : null);
+      account = accounts.find((a) => a.id === state.accountId) ?? (accounts.length === 1 ? accounts[0] : null);
       if (!account && accounts.length > 1) {
         accounts.forEach((a, i) => info(`${i + 1}. ${a.name} ${dim(a.id)}`));
         const pick = Number(await question("Which account should Myrel run on? Number", "1"));
@@ -267,8 +268,8 @@ async function main() {
         state.accountId = account.id;
       }
     }
-    const name = accounts.find((a) => a.id === process.env.CLOUDFLARE_ACCOUNT_ID)?.name;
-    info(`Using ${name ? `${name} ` : ""}${dim(process.env.CLOUDFLARE_ACCOUNT_ID ?? "")}${me.email ? ` as ${me.email}` : ""}`);
+    // Named from wrangler's own answer; nothing read from the environment is printed.
+    info(`Using the Cloudflare account ${account ? `${account.name} ${dim(account.id)}` : "set in CLOUDFLARE_ACCOUNT_ID"}${me.email ? ` as ${me.email}` : ""}`);
   }
 
   // 2. Choices, asked once and kept.
