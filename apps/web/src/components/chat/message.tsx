@@ -1,6 +1,6 @@
 import { useT } from "@myrel/i18n/react";
 import { DECISION_LANG, hiddenByBlock, type Message, parseConnectorSuggestion, parseResearch, parseVisualCheck, type Reaction } from "@myrel/protocol";
-import { AlarmClock, Ban, CircleAlert, LoaderCircle, Pencil } from "lucide-react";
+import { AlarmClock, Ban, CircleAlert, House, LoaderCircle, Pencil } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { useProjectContext } from "../../lib/project-context";
 import { CliMark, useRelativeTime } from "../../lib/ui";
@@ -210,8 +210,15 @@ function PersonMessage({
       <div className="flex max-w-[85%] justify-end">
         <AttachmentList attachments={message.attachments} />
       </div>
-      {draft === null && (message.editedAt || mine) && (
+      {draft === null && (message.editedAt || mine || message.via) && (
         <div className="flex items-center gap-1 text-xs text-subtle">
+          {/* Sent from the home coordinator's forward card, not typed here. */}
+          {message.via === "home" && (
+            <span className="flex items-center gap-1" title={t("message.viaHomeHint")}>
+              <House size={12} aria-hidden="true" />
+              {t("message.viaHome")}
+            </span>
+          )}
           {mine && (
             <button
               type="button"

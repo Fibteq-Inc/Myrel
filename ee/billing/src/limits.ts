@@ -144,6 +144,24 @@ export const billingExtensions: Extensions = {
     return OK;
   },
 
+  // The home coordinator on the server's model works for one person and counts against their own plan.
+  async canUseHome(env, userId) {
+    const standing = await standingOf(env, userId);
+    if (standing.plan === "admin") return OK;
+    if (!(await userVerified(env, userId))) {
+      return refuse("Verify your email address first to use the home coordinator: open the link Myrel sent you, or send a new one from the banner.");
+    }
+    const usage = await usageOf(env, standing, userId);
+    const max = standing.limits.modelMicros;
+    if (max !== null && usage.modelMicros >= max) {
+      return refuse(`Your plan has used its included model usage this month. ${UPGRADE}, or let the home coordinator work with a CLI on your computer.`);
+    }
+    if (unpaid(standing) && (await freeSpendMicros(env)) >= freeBudgetMicros(env)) {
+      return refuse(`Free model usage is used up for this month. ${UPGRADE}, or let the home coordinator work with a CLI on your computer.`);
+    }
+    return OK;
+  },
+
   // A deleted account is never charged again: its web subscription is cancelled first.
   beforeDeleteAccount: endBilling,
 };

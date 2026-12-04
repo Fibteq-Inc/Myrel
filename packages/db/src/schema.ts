@@ -33,6 +33,10 @@ export const user = sqliteTable("user", {
   checkModels: text("check_models"),
   /** The models that judge CLIs' commands at auto access in this person's projects that pick none, JSON ReviewModels in @myrel/protocol; null: none. */
   reviewModels: text("review_models"),
+  /** Which model the person's home coordinator works with, JSON in apps/api src/home/settings.ts; null: the server's model. */
+  homeAgent: text("home_agent"),
+  /** The home coordinator's morning summary, JSON HomeSummarySettings in @myrel/protocol; null: off. */
+  homeSummary: text("home_summary"),
   ...timestamps,
 });
 
@@ -201,7 +205,7 @@ export const usageEvents = sqliteTable(
     threadId: text("thread_id"),
     /** The person whose message started the turn, when there was one. */
     userId: text("user_id"),
-    agent: text("agent", { enum: ["coordinator", "thread"] }).notNull(),
+    agent: text("agent", { enum: ["coordinator", "thread", "home"] }).notNull(),
     /** Groups the model calls of one agent turn. */
     turnId: text("turn_id").notNull(),
     provider: text("provider").notNull(),

@@ -189,6 +189,11 @@ export const Message = z.object({
    * typed replies and on picks from clients older than this (decisionState matches those by text).
    */
   pick: DecisionPick.optional(),
+  /**
+   * home: a person's project-chat message they sent from the home page, from a forward card of their
+   * home coordinator (HomeForward). Absent: written in the project itself.
+   */
+  via: z.enum(["home"]).optional(),
   /** Per-project monotonically increasing sequence number, used for sync. */
   seq: z.number().int().positive(),
   createdAt: Timestamp,

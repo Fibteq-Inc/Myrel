@@ -31,13 +31,14 @@ interface __BaseEnv_Env {
 	REPORTS_EMAIL: string;
 	PROJECT_AGENT: DurableObjectNamespace<import("./src/index").ProjectAgent>;
 	THREAD_AGENT: DurableObjectNamespace<import("./src/index").ThreadAgent>;
+	HOME_AGENT: DurableObjectNamespace<import("./src/index").HomeAgent>;
 	RUNNER_AGENT: DurableObjectNamespace<import("./src/index").RunnerAgent>;
 	SANDBOX: DurableObjectNamespace<import("./src/index").Sandbox>;
 }
 declare namespace Cloudflare {
 	interface GlobalProps {
 		mainModule: typeof import("./src/index");
-		durableNamespaces: "ProjectAgent" | "ThreadAgent" | "RunnerAgent" | "Sandbox";
+		durableNamespaces: "ProjectAgent" | "ThreadAgent" | "RunnerAgent" | "Sandbox" | "HomeAgent";
 	}
 	interface Env extends __BaseEnv_Env {}
 }

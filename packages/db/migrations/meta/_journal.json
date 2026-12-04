@@ -379,6 +379,13 @@
       "when": 1796380787717,
       "tag": "0053_project_budgets",
       "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "6",
+      "when": 1796383247840,
+      "tag": "0054_home_coordinator",
+      "breakpoints": true
     }
   ]
 }

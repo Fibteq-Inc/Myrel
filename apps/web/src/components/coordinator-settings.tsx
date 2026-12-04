@@ -205,7 +205,7 @@ export function CoordinatorSection({
 }
 
 /** One of the two places the coordinator can work, with what it runs there underneath. */
-function ModeChoice({
+export function ModeChoice({
   checked,
   disabled,
   onChange,

@@ -66,26 +66,35 @@ const projectColumns = {
   liveThreads: projects.liveThreads,
 };
 
+/** The projects a person is a member of, in the project list's order, with what is going on in each. */
+function memberProjectRows(env: Env, userId: string) {
+  return (
+    createDb(env.DB)
+      .select(projectColumns)
+      .from(projectMembers)
+      .innerJoin(projects, eq(projects.id, projectMembers.projectId))
+      .where(eq(projectMembers.userId, userId))
+      // Pinned first (in the order they were pinned), then the rest: working ones, then latest activity.
+      // Mirrored by compareUnpinnedProjects in @myrel/client.
+      .orderBy(
+        sql`${projectMembers.pinnedAt} IS NULL`,
+        projectMembers.pinnedAt,
+        sql`${projects.activeCount} > 0 DESC`,
+        sql`COALESCE(${projects.lastActivityAt}, ${projects.createdAt}) DESC`,
+      )
+  );
+}
+
+/** The projects a person is a member of, as the project list has them (without costs). */
+export async function memberProjects(env: Env, userId: string): Promise<Project[]> {
+  return (await memberProjectRows(env, userId)).map(toProject);
+}
+
 export const projectRoutes = new Hono<AppEnv>()
   .use(requireUser)
   .get("/", async (c) => {
     const userId = c.get("user").id;
-    const [rows, costs] = await Promise.all([
-      createDb(c.env.DB)
-        .select(projectColumns)
-        .from(projectMembers)
-        .innerJoin(projects, eq(projects.id, projectMembers.projectId))
-        .where(eq(projectMembers.userId, userId))
-        // Pinned first (in the order they were pinned), then the rest: working ones, then latest activity.
-        // Mirrored by compareUnpinnedProjects in @myrel/client.
-        .orderBy(
-          sql`${projectMembers.pinnedAt} IS NULL`,
-          projectMembers.pinnedAt,
-          sql`${projects.activeCount} > 0 DESC`,
-          sql`COALESCE(${projects.lastActivityAt}, ${projects.createdAt}) DESC`,
-        ),
-      projectCosts(c.env.DB, userId),
-    ]);
+    const [rows, costs] = await Promise.all([memberProjectRows(c.env, userId), projectCosts(c.env.DB, userId)]);
     return c.json({ projects: rows.map((row) => ({ ...toProject(row), cost: costs.get(row.id) ?? emptyCost })) });
   })
   .post("/", async (c) => {

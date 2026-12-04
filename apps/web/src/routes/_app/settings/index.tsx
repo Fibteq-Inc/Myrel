@@ -8,6 +8,7 @@ import { type FormEvent, useState } from "react";
 import { AppUpdateSection } from "../../../components/app-update";
 import { cliName } from "../../../components/chat/cli-picker";
 import { EvaluatorPicker, mergeClis } from "../../../components/evaluator-picker";
+import { HomeSettingsSections } from "../../../components/home-settings";
 import { Field, Notice, Section, Select } from "../../../components/settings";
 import { ConfirmDialog } from "../../../components/ui/confirm-dialog";
 import { api, billingQuery, meQuery, platform, runnersQuery, serverInfoQuery, sessionQuery } from "../../../lib/api";
@@ -135,6 +136,8 @@ function AccountSettings() {
       <EvaluatorSection value={me.checkModels ?? {}} />
 
       <ReviewModelSection value={me.reviewModels ?? {}} />
+
+      <HomeSettingsSections />
 
       {platform.updater && <AppUpdateSection updater={platform.updater} />}
 

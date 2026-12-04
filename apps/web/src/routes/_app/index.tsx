@@ -5,6 +5,7 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import type { Project } from "@myrel/protocol";
 import { ArrowRight, FolderPlus, Plus } from "lucide-react";
 import { type FormEvent, useState } from "react";
+import { HomeCards, HomeCoordinator } from "../../components/home-coordinator";
 import { LiveThreads, RecentThreads } from "../../components/live-threads";
 import { PinButton } from "../../components/project-pin";
 import { ProjectBadge } from "../../components/project-badge";
@@ -33,8 +34,9 @@ function ProjectsPage() {
   const returning = projects.length > 0;
   const { data: notifications } = useQuery(notificationsQuery);
   const recent = recentThreads(notifications?.notifications ?? [], projects);
-  // With nothing to show beside the projects, half the page would stand empty: it stays one column.
-  const hasWork = recent.length > 0 || projects.some((p) => p.live?.length);
+  const liveWork = recent.length > 0 || projects.some((p) => p.live?.length);
+  // The home coordinator stands beside the projects as soon as there are any, so the page has two columns.
+  const hasWork = returning;
   const create = useMutation({
     mutationFn: (name: string) => api.createProject({ name }),
     onSuccess: async (project) => {
@@ -87,9 +89,11 @@ function ProjectsPage() {
           >
             <h1 className="sr-only">{t("projects.title")}</h1>
             {hasWork && (
-              // The short column stays in view beside a long project list; one page, one scrollbar.
-              <div className="flex min-w-0 flex-col gap-8 lg:sticky lg:top-8 lg:flex-1">
-                <LiveThreads projects={projects} />
+              // Not sticky: with the home chat and its cards this column can be the longer one.
+              <div className="flex min-w-0 flex-col gap-8 lg:flex-1">
+                <HomeCoordinator projects={projects} />
+                <HomeCards projects={projects} />
+                {liveWork && <LiveThreads projects={projects} />}
                 <RecentThreads rows={recent} className="hidden lg:flex" />
               </div>
             )}

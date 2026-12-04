@@ -1,0 +1,515 @@
+import { useT } from "@myrel/i18n/react";
+import { type HomeCard, type HomeChat, type HomeForward, type HomeMessage, type HomeSummary, type HomeSummaryThread, MAX_FORWARD_TEXT, MAX_HOME_MESSAGE, type Project } from "@myrel/protocol";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link, useRouter } from "@tanstack/react-router";
+import { ArrowUp, CircleAlert, CloudCog, LoaderCircle, MonitorOff, RotateCw, Send, Sunrise } from "lucide-react";
+import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
+import Markdown, { type Components } from "react-markdown";
+import remarkGfm from "remark-gfm";
+import { api, homeCardsQuery, homeChatQuery, projectsQuery } from "../lib/api";
+import { Button, cn, errorMessage, GhostButton, MyrelMark, useRelativeTime } from "../lib/ui";
+import { DecisionCard } from "./chat/decision-card";
+import { MessageStatsLine } from "./chat/message-stats";
+import { ProjectBadge } from "./project-badge";
+
+/** While a turn runs the chat is asked again this often; while it waits for a computer, less often. */
+const WORKING_POLL = 2_000;
+const WAITING_POLL = 15_000;
+
+/**
+ * The home coordinator's chat at the top of the home page: the person asks about any of their projects
+ * and it answers from what it reads there. Work it suggests for a project comes as a forward card the
+ * person sends or lets go; it never sends anything by itself.
+ */
+export function HomeCoordinator({ projects }: { projects: Project[] }) {
+  const t = useT();
+  const queryClient = useQueryClient();
+  const { data: chat } = useQuery({
+    ...homeChatQuery,
+    refetchInterval: (q) => {
+      const state = q.state.data?.turn.state;
+      return state === "working" ? WORKING_POLL : state === "waiting" ? WAITING_POLL : false;
+    },
+  });
+  const [earlier, setEarlier] = useState<HomeMessage[]>([]);
+  const [before, setBefore] = useState<number | null>(null);
+  const [hasEarlier, setHasEarlier] = useState<boolean | null>(null);
+  const setChat = (next: HomeChat) => queryClient.setQueryData(homeChatQuery.queryKey, (old) => ({ ...old, ...next, before: old?.before ?? null }));
+  const loadEarlier = useMutation({
+    mutationFn: () => api.homeChat(before ?? chat?.before ?? undefined),
+    onSuccess: (page) => {
+      setEarlier((e) => [...page.messages, ...e]);
+      setBefore(page.before);
+      setHasEarlier(page.hasEarlier);
+    },
+  });
+  const turn = chat?.turn ?? { state: "idle" as const };
+  const messages = [...earlier, ...(chat?.messages ?? [])];
+  const busy = turn.state === "working";
+
+  // The newest message stays in view as answers come in, unless the person scrolled up to read.
+  const list = useRef<HTMLDivElement>(null);
+  const pinned = useRef(true);
+  const last = chat?.messages.at(-1)?.id;
+  useEffect(() => {
+    const el = list.current;
+    if (el && pinned.current) el.scrollTop = el.scrollHeight;
+  }, [last, turn.state]);
+
+  // A forward that was sent changes the project's activity; the cards list may change too.
+  const refreshProjects = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: projectsQuery.queryKey }),
+      queryClient.invalidateQueries({ queryKey: homeCardsQuery.queryKey }),
+    ]);
+  const action = useMutation({
+    mutationFn: (run: () => Promise<HomeChat>) => run(),
+    onSuccess: setChat,
+  });
+
+  return (
+    <section aria-labelledby="home-coordinator" className="flex flex-col gap-3">
+      <h2 id="home-coordinator" className="flex h-8 items-center text-[15px] font-semibold">
+        {t("home.title")}
+      </h2>
+      <div className="flex flex-col overflow-hidden rounded-xl border border-line bg-raised">
+        <div
+          ref={list}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+          }}
+          className="flex max-h-[420px] min-h-0 flex-col gap-4 overflow-y-auto px-3.5 py-3"
+          aria-live="polite"
+        >
+          {(hasEarlier ?? chat?.hasEarlier) && (
+            <GhostButton type="button" className="self-center text-xs" disabled={loadEarlier.isPending} onClick={() => loadEarlier.mutate()}>
+              {t("home.earlier")}
+            </GhostButton>
+          )}
+          {messages.length === 0 && <p className="text-[13px] text-subtle">{t("home.intro")}</p>}
+          {messages.map((m) => (
+            <HomeMessageView
+              key={m.id}
+              message={m}
+              projects={projects}
+              onSend={async (input) => {
+                setChat(await api.sendHomeForward(m.id, input));
+                await refreshProjects();
+              }}
+              onDismiss={() => action.mutate(() => api.dismissHomeForward(m.id))}
+            />
+          ))}
+          <TurnLine
+            chat={chat}
+            onRetry={() => action.mutate(() => api.retryHome())}
+            onAskServer={() => action.mutate(() => api.askHomeServer())}
+            pending={action.isPending}
+          />
+          {action.error && <p className="text-xs text-bad">{errorMessage(action.error, t)}</p>}
+        </div>
+        <HomeComposer
+          busy={busy}
+          onSend={async (body) => {
+            pinned.current = true;
+            setChat(await api.postHome(body));
+          }}
+        />
+      </div>
+    </section>
+  );
+}
+
+/** Where the turn is, under the messages: working, waiting for the computer, or failed. */
+function TurnLine({ chat, onRetry, onAskServer, pending }: { chat: HomeChat | undefined; onRetry: () => void; onAskServer: () => void; pending: boolean }) {
+  const t = useT();
+  const relativeTime = useRelativeTime();
+  const turn = chat?.turn;
+  if (!turn || turn.state === "idle") return null;
+  if (turn.state === "working") {
+    return (
+      <div className="flex items-center gap-2 text-[13px] text-subtle">
+        <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />
+        {t("home.working")}
+      </div>
+    );
+  }
+  if (turn.state === "waiting") {
+    return (
+      <div className="flex flex-col gap-2 rounded-lg border border-line bg-ground px-3 py-2.5 text-[13px]">
+        <span className="flex items-center gap-2 text-fg">
+          <MonitorOff size={14} className="flex-none text-warn" aria-hidden="true" />
+          {t("home.waiting", { computer: turn.computer })}
+          <time dateTime={turn.since} className="ml-auto flex-none text-xs text-subtle">
+            {relativeTime(turn.since)}
+          </time>
+        </span>
+        <span className="text-xs text-subtle">{t("home.waitingHint")}</span>
+        <span className="flex flex-wrap gap-2">
+          <GhostButton type="button" disabled={pending} onClick={onRetry}>
+            <RotateCw size={13} aria-hidden="true" />
+            {t("home.retry")}
+          </GhostButton>
+          <GhostButton type="button" disabled={pending} onClick={onAskServer}>
+            <CloudCog size={13} aria-hidden="true" />
+            {t("home.askServer")}
+          </GhostButton>
+        </span>
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-2 rounded-lg border border-bad-line bg-bad-soft px-3 py-2.5 text-[13px]">
+      <span className="flex items-start gap-2 text-fg">
+        <CircleAlert size={14} className="mt-0.5 flex-none text-bad" aria-hidden="true" />
+        {t("home.failed", { reason: turn.reason })}
+      </span>
+      <GhostButton type="button" className="self-start" disabled={pending} onClick={onRetry}>
+        <RotateCw size={13} aria-hidden="true" />
+        {t("home.retry")}
+      </GhostButton>
+    </div>
+  );
+}
+
+function HomeComposer({ busy, onSend }: { busy: boolean; onSend: (body: string) => Promise<void> }) {
+  const t = useT();
+  const [draft, setDraft] = useState("");
+  const send = useMutation({
+    mutationFn: (body: string) => onSend(body),
+    onSuccess: () => setDraft(""),
+  });
+  const submit = (e?: FormEvent) => {
+    e?.preventDefault();
+    const body = draft.trim();
+    if (body && !send.isPending) send.mutate(body);
+  };
+  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      submit();
+    }
+  };
+  return (
+    <form onSubmit={submit} className="flex flex-col gap-1 border-t border-line px-2.5 py-2">
+      <div className="flex items-end gap-2">
+        <label htmlFor="home-composer" className="sr-only">
+          {t("home.placeholder")}
+        </label>
+        <textarea
+          id="home-composer"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={onKeyDown}
+          placeholder={t("home.placeholder")}
+          maxLength={MAX_HOME_MESSAGE}
+          rows={Math.min(6, Math.max(1, draft.split("\n").length))}
+          className="min-h-9 flex-1 resize-none bg-transparent px-1 py-1.5 text-[13.5px] text-fg outline-none placeholder:text-subtle"
+        />
+        <Button type="submit" aria-label={t("home.send")} title={t("home.send")} disabled={!draft.trim() || send.isPending} className="size-8 flex-none p-0">
+          {send.isPending || busy ? <LoaderCircle size={15} className="animate-spin" aria-hidden="true" /> : <ArrowUp size={16} aria-hidden="true" />}
+        </Button>
+      </div>
+      {send.error && <p className="px-1 text-xs text-bad">{errorMessage(send.error, t)}</p>}
+    </form>
+  );
+}
+
+function HomeMessageView({
+  message,
+  projects,
+  onSend,
+  onDismiss,
+}: {
+  message: HomeMessage;
+  projects: Project[];
+  onSend: (input: { projectId?: string; text?: string }) => Promise<void>;
+  onDismiss: () => void;
+}) {
+  const relativeTime = useRelativeTime();
+  if (message.summary) return <SummaryView summary={message.summary} createdAt={message.createdAt} />;
+  if (message.authorKind === "user") {
+    return (
+      <div className="flex flex-col items-end">
+        <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md border border-edge bg-bubble px-3.5 py-2 text-[13.5px] text-fg">
+          {message.body}
+        </div>
+      </div>
+    );
+  }
+  if (message.authorKind === "system") {
+    return <p className="text-center text-xs text-subtle">{message.body}</p>;
+  }
+  return (
+    <div className="flex gap-2.5">
+      <span className="mt-0.5 flex-none">
+        <MyrelMark size={20} />
+      </span>
+      <div className="flex min-w-0 flex-1 flex-col gap-2 text-[13.5px]">
+        {message.body && <HomeMarkdown body={message.body} />}
+        {message.forward && <ForwardCard forward={message.forward} projects={projects} onSend={onSend} onDismiss={onDismiss} />}
+        <span className="flex items-center gap-2">
+          {message.stats && <MessageStatsLine stats={message.stats} />}
+          <time dateTime={message.createdAt} className="text-xs text-subtle">
+            {relativeTime(message.createdAt)}
+          </time>
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The home coordinator's Markdown. Its links lead into the person's projects (/projects/…), opened here
+ * without reloading the page; anything else opens in a new tab.
+ */
+function HomeMarkdown({ body }: { body: string }) {
+  const router = useRouter();
+  const components: Components = {
+    a: ({ href, children }) => {
+      if (href?.startsWith("/projects/")) {
+        return (
+          <a
+            href={href}
+            onClick={(e) => {
+              if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+              e.preventDefault();
+              router.history.push(href);
+            }}
+          >
+            {children}
+          </a>
+        );
+      }
+      return (
+        <a href={href} target="_blank" rel="noreferrer">
+          {children}
+        </a>
+      );
+    },
+  };
+  return (
+    <div className="prose-myrel">
+      <Markdown remarkPlugins={[remarkGfm]} components={components}>
+        {body}
+      </Markdown>
+    </div>
+  );
+}
+
+/**
+ * Work the home coordinator suggests for a project. Nothing goes until the person taps Send; they may
+ * pick another of their projects and change the text first. Once sent or let go, one line says so.
+ */
+function ForwardCard({
+  forward,
+  projects,
+  onSend,
+  onDismiss,
+}: {
+  forward: HomeForward;
+  projects: Project[];
+  onSend: (input: { projectId?: string; text?: string }) => Promise<void>;
+  onDismiss: () => void;
+}) {
+  const t = useT();
+  const [editing, setEditing] = useState(false);
+  const [projectId, setProjectId] = useState(forward.projectId);
+  const [text, setText] = useState(forward.text);
+  const send = useMutation({
+    mutationFn: () =>
+      onSend({
+        ...(projectId !== forward.projectId && { projectId }),
+        ...(text.trim() !== forward.text && { text: text.trim() }),
+      }),
+  });
+  const project = projects.find((p) => p.id === (forward.status === "proposed" ? projectId : forward.projectId));
+  const name = project?.name ?? forward.projectName;
+
+  if (forward.status !== "proposed") {
+    return (
+      <div className="flex items-center gap-2 rounded-lg border border-line px-3 py-2 text-xs text-subtle">
+        <Send size={13} aria-hidden="true" className={forward.status === "sent" ? "text-ok" : ""} />
+        <span className="min-w-0 flex-1 truncate">
+          {forward.status === "sent" ? t("home.forward.sent", { project: name }) : t("home.forward.dismissed", { project: name })}
+        </span>
+        {forward.status === "sent" && (
+          <Link to="/projects/$projectId" params={{ projectId: forward.projectId }} className="flex-none text-accent hover:underline">
+            {t("home.forward.open")}
+          </Link>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-2.5 rounded-xl border border-accent-line bg-accent-soft p-3">
+      <div className="flex items-center gap-2 text-xs text-accent">
+        <Send size={13} aria-hidden="true" />
+        {project && <ProjectBadge name={project.name} icon={project.icon} color={project.color} size={18} />}
+        <span className="truncate font-medium">{t("home.forward.to", { project: name })}</span>
+      </div>
+      {editing ? (
+        <>
+          <label className="flex flex-col gap-1 text-xs text-subtle">
+            {t("home.forward.project")}
+            <select
+              value={projectId}
+              onChange={(e) => setProjectId(e.target.value)}
+              className="h-8 rounded-md border border-edge bg-ground px-2 text-[13px] text-fg"
+            >
+              {!projects.some((p) => p.id === forward.projectId) && <option value={forward.projectId}>{forward.projectName}</option>}
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="flex flex-col gap-1 text-xs text-subtle">
+            {t("home.forward.text")}
+            <textarea
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              maxLength={MAX_FORWARD_TEXT}
+              rows={Math.min(10, Math.max(3, text.split("\n").length))}
+              className="resize-y rounded-md border border-edge bg-ground px-2 py-1.5 text-[13px] text-fg outline-none focus:border-accent"
+            />
+          </label>
+        </>
+      ) : (
+        <p className="whitespace-pre-wrap break-words text-[13px] text-fg">{text}</p>
+      )}
+      <p className="text-xs text-subtle">{t("home.forward.hint")}</p>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="button" disabled={send.isPending || !text.trim()} onClick={() => send.mutate()}>
+          <Send size={14} aria-hidden="true" />
+          {t("home.forward.send")}
+        </Button>
+        {!editing && (
+          <GhostButton type="button" disabled={send.isPending} onClick={() => setEditing(true)}>
+            {t("home.forward.edit")}
+          </GhostButton>
+        )}
+        <GhostButton type="button" disabled={send.isPending} onClick={onDismiss}>
+          {t("home.forward.dismiss")}
+        </GhostButton>
+      </div>
+      {send.error && <p className="text-xs text-bad">{errorMessage(send.error, t)}</p>}
+    </div>
+  );
+}
+
+/** A morning summary, worded here from its lists so it reads in the person's language. */
+function SummaryView({ summary, createdAt }: { summary: HomeSummary; createdAt: string }) {
+  const t = useT();
+  const relativeTime = useRelativeTime();
+  const quiet = !summary.waiting.length && !summary.finished.length && !summary.failed.length;
+  return (
+    <div className="flex flex-col gap-2.5 rounded-xl border border-line bg-ground px-3.5 py-3 text-[13px]">
+      <span className="flex items-center gap-2 font-medium text-fg">
+        <Sunrise size={15} className="text-warn" aria-hidden="true" />
+        {t("home.summary.title")}
+        <time dateTime={createdAt} className="ml-auto text-xs font-normal text-subtle">
+          {relativeTime(createdAt)}
+        </time>
+      </span>
+      {quiet && <p className="text-subtle">{t("home.summary.quiet")}</p>}
+      <SummaryList title={t("home.summary.waiting")} rows={summary.waiting} tone="text-warn" />
+      <SummaryList title={t("home.summary.finished")} rows={summary.finished} tone="text-ok" />
+      <SummaryList title={t("home.summary.failed")} rows={summary.failed} tone="text-bad" />
+      {summary.working > 0 && <p className="text-subtle">{t("home.summary.working", { count: summary.working })}</p>}
+    </div>
+  );
+}
+
+function SummaryList({ title, rows, tone }: { title: string; rows: HomeSummaryThread[]; tone: string }) {
+  const t = useT();
+  if (rows.length === 0) return null;
+  return (
+    <div className="flex flex-col gap-1">
+      <span className={cn("text-xs font-medium", tone)}>{title}</span>
+      <ul className="flex flex-col gap-0.5">
+        {rows.map((r, i) => (
+          <li key={`${r.projectId}-${r.threadId ?? i}`} className="flex min-w-0 gap-2">
+            {r.threadId ? (
+              <Link
+                to="/projects/$projectId/threads/$threadId"
+                params={{ projectId: r.projectId, threadId: r.threadId }}
+                className="min-w-0 truncate text-fg hover:underline"
+              >
+                {r.title}
+              </Link>
+            ) : (
+              <Link to="/projects/$projectId" params={{ projectId: r.projectId }} className="min-w-0 truncate text-fg hover:underline">
+                {r.title || t("home.summary.inChat")}
+              </Link>
+            )}
+            <span className="max-w-[40%] flex-none truncate text-subtle">{r.projectName}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/**
+ * Cards waiting for the person's answer across their projects, each answered right here: a tap sends
+ * the option as their pick in its project, as if they had tapped it there.
+ */
+export function HomeCards({ projects }: { projects: Project[] }) {
+  const t = useT();
+  const queryClient = useQueryClient();
+  const waiting = projects.some((p) => (p.activity?.waiting ?? 0) > 0);
+  // Asked again as the projects' waiting counts change, so a card answered elsewhere goes away.
+  const signature = projects.map((p) => `${p.id}:${p.activity?.waiting ?? 0}`).join(",");
+  const { data: cards = [] } = useQuery({ ...homeCardsQuery, queryKey: [...homeCardsQuery.queryKey, signature], enabled: waiting });
+  const pick = useMutation({
+    mutationFn: ({ card, label }: { card: HomeCard; label: string }) =>
+      api.pickHomeCard({ projectId: card.projectId, messageId: card.messageId, card: card.card, label }),
+    onSettled: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: homeCardsQuery.queryKey }),
+        queryClient.invalidateQueries({ queryKey: projectsQuery.queryKey }),
+      ]),
+  });
+  if (!waiting || cards.length === 0) return null;
+  return (
+    <section aria-labelledby="home-cards" className="flex flex-col gap-3">
+      <h2 id="home-cards" className="flex h-8 items-center justify-between text-[15px] font-semibold">
+        {t("home.cards.title")}
+        <span className="font-mono text-xs font-normal text-subtle">{cards.length}</span>
+      </h2>
+      <ul className="flex flex-col gap-3">
+        {cards.map((card) => {
+          const project = projects.find((p) => p.id === card.projectId);
+          return (
+            <li key={`${card.messageId}-${card.card}`} className="flex flex-col gap-1.5">
+              <span className="flex min-w-0 items-center gap-2 text-xs text-subtle">
+                {project && <ProjectBadge name={project.name} icon={project.icon} color={project.color} size={18} />}
+                <span className="max-w-[45%] flex-none truncate">{card.projectName}</span>
+                <span aria-hidden="true">·</span>
+                {card.threadId ? (
+                  <Link
+                    to="/projects/$projectId/threads/$threadId"
+                    params={{ projectId: card.projectId, threadId: card.threadId }}
+                    className="min-w-0 truncate hover:text-fg hover:underline"
+                  >
+                    {card.threadTitle}
+                  </Link>
+                ) : (
+                  <Link to="/projects/$projectId" params={{ projectId: card.projectId }} className="min-w-0 truncate hover:text-fg hover:underline">
+                    {t("home.cards.inChat")}
+                  </Link>
+                )}
+              </span>
+              {/* Only the card's options answer from here; the agent's own words, if it takes them, go in the thread. */}
+              <DecisionCard decision={{ ...card.decision, fromAgent: false }} onChoose={(label) => pick.mutate({ card, label })} />
+            </li>
+          );
+        })}
+      </ul>
+      {pick.error && <p className="text-xs text-bad">{errorMessage(pick.error, t)}</p>}
+    </section>
+  );
+}
