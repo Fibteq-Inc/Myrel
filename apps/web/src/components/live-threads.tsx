@@ -3,13 +3,9 @@ import type { LiveThread, Project } from "@myrel/protocol";
 import { useT } from "@myrel/i18n/react";
 import { Link } from "@tanstack/react-router";
 import { ArrowUpRight, CircleAlert, CircleDashed, CirclePause, LoaderCircle } from "lucide-react";
-import { useState } from "react";
 import { cn } from "../lib/ui";
 import { WaitingBadge } from "./chat/thread-status";
 import { ProjectBadge } from "./project-badge";
-
-/** Rows a group shows before "N more". */
-const GROUP_ROWS = 4;
 
 type PickProps = {
   /** The thread the home composer is tagged with, if any: its row shows as chosen. */
@@ -42,28 +38,19 @@ export function liveThreadCount(projects: Project[]): number {
 }
 
 function Group({ title, tone, rows, ...pick }: { title: string; tone: string; rows: LiveThreadRow[] } & PickProps) {
-  const t = useT();
-  const [open, setOpen] = useState(false);
   if (rows.length === 0) return null;
-  const shown = open ? rows : rows.slice(0, GROUP_ROWS);
-  const hidden = rows.length - shown.length;
   return (
     <div>
       <h3 className={`px-2.5 pb-1 pt-2 text-[11.5px] font-medium uppercase tracking-[0.06em] ${tone}`}>
         {title} · {rows.length}
       </h3>
       <ul className="flex flex-col">
-        {shown.map((row) => (
+        {rows.map((row) => (
           <li key={row.thread.id}>
             <Row row={row} {...pick} />
           </li>
         ))}
       </ul>
-      {hidden > 0 && (
-        <button type="button" onClick={() => setOpen(true)} className="rounded-md px-2.5 py-1.5 text-xs text-link hover:underline">
-          {t("projects.liveMore", { count: hidden })}
-        </button>
-      )}
     </div>
   );
 }
