@@ -3,6 +3,7 @@ import {
   caretAfterEdit,
   homeActivity,
   homePlace,
+  type LiveThreadRow,
   matchProjects,
   recentThreads,
   typedTag,
@@ -22,8 +23,8 @@ import {
 } from "@myrel/protocol";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type Href, useRouter } from "expo-router";
-import { ArrowUp, Check, CircleAlert, CloudCog, MonitorOff, RotateCw, Send, Sunrise, X } from "lucide-react-native";
-import { type ComponentRef, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { ArrowUp, Check, ChevronUp, CircleAlert, CloudCog, MonitorOff, RotateCw, Send, Sunrise, X } from "lucide-react-native";
+import { type ComponentRef, type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import {
   FlatList,
   Keyboard,
@@ -45,6 +46,7 @@ import { DecisionCard } from "../decision-card";
 import { MessageMarkdown } from "../markdown";
 import { MessageStatsLine } from "../message-stats";
 import { ProjectBadge } from "../project-badge";
+import { OngoingSheet } from "./ongoing-sheet";
 import { errorMessage, MyrelMark, Spinner, useRelativeTime } from "../ui";
 
 /** While a turn runs the chat is asked again this often; while it waits for a computer, less often. */
@@ -73,7 +75,8 @@ function useOpenPlace() {
  * The home screen's chat over all of the person's projects, as on the web: the home coordinator answers
  * from what it reads there; work it suggests comes as a forward card they send or let go; a message
  * tagged with @project (or a thread) goes straight there and its answer comes back here. Cards waiting
- * for them sit at the bottom, under one line saying what is at work.
+ * for them sit at the bottom, under one line saying what is at work; that line opens the threads at work
+ * or waiting, and tapping one tags the composer with it.
  */
 export function HomeChat({ projects }: { projects: Project[] }) {
   const t = useT();
@@ -117,6 +120,14 @@ export function HomeChat({ projects }: { projects: Project[] }) {
   const list = useRef<FlatList<HomeMessage>>(null);
   const turn = chat.data?.turn;
   const cards = useHomeCards(projects);
+  const [mention, setMention] = useState<Mention | null>(null);
+  const [ongoingOpen, setOngoingOpen] = useState(false);
+  const composerInput = useRef<ComponentRef<typeof TextInput>>(null);
+  const pickThread = (row: LiveThreadRow) => {
+    setMention({ project: row.project, thread: { id: row.thread.id, title: row.thread.title } });
+    // After the sheet's slide-out, or the keyboard would open under it.
+    setTimeout(() => composerInput.current?.focus(), 350);
+  };
 
   // KeyboardAvoidingView measures itself from its parent, so the header above it is made up for (see Conversation).
   const frame = useRef<ComponentRef<typeof View>>(null);
@@ -174,9 +185,12 @@ export function HomeChat({ projects }: { projects: Project[] }) {
             )}
           />
           <View style={[styles.bottom, { paddingBottom: keyboardOpen ? 8 : Math.max(insets.bottom, 8) }]}>
-            <StatusLine projects={projects} onPress={() => list.current?.scrollToOffset({ offset: 0, animated: true })} />
+            <StatusLine projects={projects} onPress={() => setOngoingOpen(true)} />
             <HomeComposer
               projects={projects}
+              mention={mention}
+              onMention={setMention}
+              inputRef={composerInput}
               busy={turn?.state === "working"}
               onSend={async (body, mention) => {
                 setChat(await api.postHome(body, mention));
@@ -187,6 +201,9 @@ export function HomeChat({ projects }: { projects: Project[] }) {
           </View>
         </KeyboardAvoidingView>
       </View>
+      {ongoingOpen && (
+        <OngoingSheet projects={projects} selected={mention?.thread?.id ?? null} onPick={pickThread} onClose={() => setOngoingOpen(false)} />
+      )}
     </NoFileRefs>
   );
 }
@@ -213,7 +230,7 @@ function StatusLine({ projects, onPress }: { projects: Project[]; onPress: () =>
   const { working, waiting } = homeActivity(projects);
   if (!working && !waiting) return null;
   return (
-    <Pressable accessibilityRole="button" onPress={onPress} style={styles.status}>
+    <Pressable accessibilityRole="button" accessibilityLabel={t("home.ongoing.show")} onPress={onPress} style={styles.status}>
       {working > 0 && (
         <View style={styles.statusItem}>
           <View style={[styles.dot, { backgroundColor: colors.accent }]} />
@@ -226,6 +243,7 @@ function StatusLine({ projects, onPress }: { projects: Project[]; onPress: () =>
           <Text style={styles.statusText}>{t("projects.waiting", { count: waiting })}</Text>
         </View>
       )}
+      <ChevronUp size={13} color={colors.subtle} />
     </Pressable>
   );
 }
@@ -309,10 +327,16 @@ type Pick = { key: string; label: string; project: Project; thread: { id: string
 function HomeComposer({
   projects,
   busy,
+  mention,
+  onMention: setMention,
+  inputRef: input,
   onSend,
 }: {
   projects: Project[];
   busy: boolean;
+  mention: Mention | null;
+  onMention: (mention: Mention | null) => void;
+  inputRef: RefObject<ComponentRef<typeof TextInput> | null>;
   onSend: (body: string, mention?: { projectId: string; threadId?: string }) => Promise<void>;
 }) {
   const t = useT();
@@ -321,10 +345,8 @@ function HomeComposer({
   const { api, server } = useSession();
   const notifications = useQuery({ queryKey: ["notifications", server], queryFn: () => api.listNotifications(), staleTime: 60_000 });
   const [draft, setDraft] = useState("");
-  const [mention, setMention] = useState<Mention | null>(null);
   const [tag, setTag] = useState<{ start: number; query: string } | null>(null);
   const [threadsOpen, setThreadsOpen] = useState(false);
-  const input = useRef<ComponentRef<typeof TextInput>>(null);
   const dotColor = { working: colors.accent, queued: colors.subtle, waiting: colors.warn, failed: colors.bad } as const;
 
   const picks: Pick[] = (() => {
