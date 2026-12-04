@@ -475,21 +475,33 @@ function NavRail({
   const t = useT();
   const format = useFormat();
   const rail = useRef<HTMLDivElement>(null);
-  const [size, setSize] = useState({ height: 0, width: 0 });
+  const [size, setSize] = useState({ height: 0, width: 0, gutter: Infinity });
   const [current, setCurrent] = useState<string | null>(null);
   const [hover, setHover] = useState<number | null>(null);
   const [drag, setDrag] = useState(false);
   const [scrolling, setScrolling] = useState(false);
   const moved = useRef(false);
 
-  // The scroll area's size sets the strip's height; a narrow one shows the strip only while in use.
+  // The scroll area's size sets the strip's height. Where the messages leave no room beside them for
+  // it (a narrow window, or a column beside a panel), it is thin; where even that would cover them,
+  // it shows only while in use.
   useEffect(() => {
     const el = scroller.current;
     if (!el) return;
-    const measure = () => setSize({ height: el.clientHeight, width: el.clientWidth });
+    const content = el.firstElementChild;
+    const measure = () => {
+      let gutter = Infinity;
+      if (content) {
+        const box = el.getBoundingClientRect();
+        const edge = content.getBoundingClientRect().right - parseFloat(getComputedStyle(content).paddingRight);
+        gutter = box.left + el.clientLeft + el.clientWidth - edge;
+      }
+      setSize({ height: el.clientHeight, width: el.clientWidth, gutter });
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(el);
+    if (content) observer.observe(content);
     return () => observer.disconnect();
   }, [scroller]);
 
@@ -530,7 +542,8 @@ function NavRail({
     };
   }, [scroller, entries, seqOf]);
 
-  const narrow = size.width > 0 && size.width < 640;
+  // The full strip takes 44px from the right edge (right-3, w-8).
+  const narrow = size.width > 0 && (size.width < 640 || size.gutter < 44);
   const n = entries.length;
   const railHeight = Math.max(0, Math.min(size.height - 112, (n - 1) * TICK_GAP));
   const lines = Math.max(1, Math.min(n, Math.floor(railHeight / MIN_GAP) + 1));
@@ -577,7 +590,9 @@ function NavRail({
     };
   });
   const shown = hover !== null ? entries[hover] : null;
-  const visible = !narrow || scrolling || drag;
+  // The thin strip takes 18px (right-0.5, w-4).
+  const covers = size.width < 640 || size.gutter < 18;
+  const visible = !narrow || !covers || scrolling || drag;
 
   return (
     <>
