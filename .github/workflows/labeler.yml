@@ -2,12 +2,14 @@ name: Labeler
 
 # Puts `app:desktop` / `app:mobile` on pull requests by the paths they change (.github/labeler.yml), so each
 # app's release notes only list its own changes.
-# pull_request_target runs this file from main with a token that can write labels, also for pull requests
-# from forks. It must never check out or run the pull request's code: the labeler only reads the list of
-# changed files through the API.
+# Runs on pull_request, not pull_request_target: GitHub blocks pull_request_target on public repositories by
+# default (since 2026-12), and our pull requests come from branches of this repository, where pull_request's
+# token can write labels. Pull requests from forks get a read-only token, so the job skips them and they are
+# labelled by hand. The labeler never runs the pull request's code: it only reads the changed files through
+# the API.
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened]
 
 permissions:
@@ -16,6 +18,7 @@ permissions:
 
 jobs:
   label:
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
