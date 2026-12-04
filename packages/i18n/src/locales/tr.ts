@@ -298,6 +298,9 @@ export const tr: Catalog = {
   "find.later": "Sonraki mesajları göster",
   "find.toNewest": "En yeniye dön",
   "find.loadOnRelease": "Bırakınca yüklenir",
+  "find.olderMatch": "Daha eski eşleşme",
+  "find.newerMatch": "Daha yeni eşleşme",
+  "find.closeSearch": "Aramayı kapat",
   "find.matches": { other: "{count} eşleşme" },
 
   // Başlarken: boş proje sohbetindeki örnekler ve sahibin başlangıç listesi

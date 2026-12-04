@@ -301,6 +301,9 @@ export const en = {
   "find.later": "Show later messages",
   "find.toNewest": "Back to newest",
   "find.loadOnRelease": "Loads when you let go",
+  "find.olderMatch": "Older match",
+  "find.newerMatch": "Newer match",
+  "find.closeSearch": "Close search",
   "find.matches": { one: "1 match", other: "{count} matches" },
 
   // Get started: examples in an empty project chat and the owner's starter list

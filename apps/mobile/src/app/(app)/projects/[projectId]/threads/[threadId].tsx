@@ -213,6 +213,12 @@ export default function ThreadScreen() {
           loading={!ready || !held.loaded}
           hasEarlier={held.hasEarlier}
           onLoadEarlier={() => loadConversation(threadId, replies[0]?.seq)}
+          find={{
+            key: `${projectId}:${threadId}`,
+            loadPage: (before, since) => loadConversation(threadId, before, since),
+            outline: () => api.conversationOutline(projectId, threadId),
+            search: (query) => api.searchConversation(projectId, threadId, query),
+          }}
           me={user?.id ?? ""}
           names={names}
           reactions={state.reactions}
