@@ -8,7 +8,8 @@ import { CoordinatorCli } from "./settings";
  * The home coordinator: one per person, on the home page, over every project they are a member of.
  * It reads how the projects are doing and answers; work it hands to a project goes there only as the
  * person's own message, after they tap Send on its forward card. It never opens threads or answers
- * cards itself.
+ * cards itself. A message the person tags with @project (or @project › thread) skips it: it goes straight
+ * to that project's chat or thread as theirs, and the first answer there comes back to the home chat.
  */
 
 /** At most this long, a person's message to the home coordinator. */
@@ -29,6 +30,39 @@ export const HomeForward = z.object({
   messageId: MessageId.optional(),
 });
 export type HomeForward = z.infer<typeof HomeForward>;
+
+/**
+ * Where a person's tagged message went: a project's chat, or one of its threads. messageId: their
+ * message there, once it is written.
+ */
+export const HomeMention = z.object({
+  projectId: ProjectId,
+  projectName: z.string(),
+  threadId: ThreadId.nullable(),
+  threadTitle: z.string().nullable(),
+  messageId: MessageId.optional(),
+});
+export type HomeMention = z.infer<typeof HomeMention>;
+
+/**
+ * An answer in a project to a message sent from home (a tagged message or a forward card), copied into
+ * the home chat: the coordinator's in the project chat, or the thread agent's in a thread.
+ */
+export const HomeRelay = z.object({
+  projectId: ProjectId,
+  projectName: z.string(),
+  threadId: ThreadId.nullable(),
+  threadTitle: z.string().nullable(),
+  messageId: MessageId,
+});
+export type HomeRelay = z.infer<typeof HomeRelay>;
+
+/** A person's message to the home chat; with `mention`, to that project's chat or thread instead of the home coordinator. */
+export const HomePost = z.object({
+  body: z.string().trim().min(1).max(MAX_HOME_MESSAGE),
+  mention: z.object({ projectId: ProjectId, threadId: ThreadId.optional() }).optional(),
+});
+export type HomePost = z.infer<typeof HomePost>;
 
 /** A thread named in a morning summary. */
 export const HomeSummaryThread = z.object({
@@ -63,6 +97,10 @@ export const HomeMessage = z.object({
   stats: MessageStats.optional(),
   /** A morning summary instead of text (the body is then empty). */
   summary: HomeSummary.optional(),
+  /** The person's messages only: tagged, so it went to this project's chat or thread rather than to the home coordinator. */
+  mention: HomeMention.optional(),
+  /** Agent messages only: an answer in a project, copied here (the body is its text). */
+  relay: HomeRelay.optional(),
 });
 export type HomeMessage = z.infer<typeof HomeMessage>;
 

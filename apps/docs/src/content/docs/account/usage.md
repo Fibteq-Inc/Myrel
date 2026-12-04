@@ -5,7 +5,7 @@ description: What your projects used and what it costs.
 
 ## Usage
 
-**Usage** in the left rail shows all your projects; each project also has a **Usage** tab. Work on your own computer counts too, not only the cloud's.
+**Usage** in the sidebar shows all your projects; each project also has a **Usage** tab. Work on your own computer counts too, not only the cloud's.
 
 The row at the top decides what the page covers: **Today**, 7, 30 or 90 days, **This month** or **Custom** dates, a project, a CLI, **Local** or **Cloud**, and **Everyone's turns** or **My turns**.
 

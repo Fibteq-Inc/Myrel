@@ -3,7 +3,7 @@ title: Settings
 description: Your profile, password, language, theme and model keys.
 ---
 
-Open **Settings** with the gear icon at the bottom of the left rail.
+Open **Settings** with the gear icon at the bottom of the sidebar.
 
 ![Account settings](../../../assets/screenshots/settings-account.png)
 

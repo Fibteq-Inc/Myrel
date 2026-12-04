@@ -21,7 +21,8 @@ const ICONS: Record<NotificationKind, ReactNode> = {
 
 /** The bell with the unread count, opening the notification list and delivery settings. */
 /** side "right" opens beside an icon rail; "below" drops under a header button. */
-export function NotificationBell({ side = "right" }: { side?: "right" | "below" }) {
+/** The bell and its list. row: a full-width row with its label, as in the app sidebar. */
+export function NotificationBell({ side = "right", variant = "icon" }: { side?: "right" | "below"; variant?: "icon" | "row" }) {
   const t = useT();
   const format = useFormat();
   const [open, setOpen] = useState(false);
@@ -58,10 +59,20 @@ export function NotificationBell({ side = "right" }: { side?: "right" | "below" 
         onClick={() => setOpen((o) => !o)}
         aria-label={unread ? t("notifications.unreadLabel", { count: unread }) : t("notifications.title")}
         aria-expanded={open}
-        className="relative flex size-11 items-center justify-center rounded-[10px] text-subtle transition-colors hover:bg-hover hover:text-fg"
+        className={
+          variant === "row"
+            ? "flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-[13.5px] text-muted transition-colors hover:bg-hover hover:text-fg"
+            : "relative flex size-11 items-center justify-center rounded-[10px] text-subtle transition-colors hover:bg-hover hover:text-fg"
+        }
       >
-        <Bell size={20} strokeWidth={1.8} />
-        {unread > 0 && (
+        <Bell size={variant === "row" ? 17 : 20} strokeWidth={1.8} />
+        {variant === "row" && <span className="min-w-0 flex-1 truncate text-left">{t("notifications.title")}</span>}
+        {variant === "row" && unread > 0 && (
+          <span className="flex h-[18px] min-w-[18px] flex-none items-center justify-center rounded-full bg-accent px-1.5 text-[11px] font-semibold text-ground">
+            {unread > 99 ? "99+" : unread}
+          </span>
+        )}
+        {variant === "icon" && unread > 0 && (
           <span className="absolute right-1.5 top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[10px] font-semibold text-ground">
             {unread > 99 ? "99+" : unread}
           </span>

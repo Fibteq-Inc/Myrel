@@ -9,9 +9,11 @@ A project is one shared chat for one piece of work. Create one per product, clie
 
 ## Create it
 
-1. Go to the Projects page (the chat icon at the top of the left rail).
-2. Under **Start a project**, type a name.
-3. Choose **Create**.
+1. Choose **+** next to **Projects** in the sidebar. (Before your first project, the home page asks for one under **Start a project**.)
+2. Type a name.
+3. Press Enter. The new project opens.
+
+The sidebar lists your projects. A dot means work is running; a number counts what waits for you. Unfold a project with its arrow to see its open threads.
 
 ## Find your way around
 

@@ -6,7 +6,10 @@ import {
   type HomeChat,
   type HomeForward,
   type HomeForwardSend,
+  type HomeMention,
   type HomeMessage,
+  type HomePost,
+  type HomeRelay,
   type HomeSummary,
   type HomeTurnState,
   MAX_TASK_TEXT,
@@ -46,6 +49,10 @@ type MessageRow = {
   stats: string | null;
   /** JSON HomeSummary, or null. */
   summary: string | null;
+  /** JSON HomeMention, or null: the person's message went to a project rather than to the home coordinator. */
+  mention: string | null;
+  /** JSON HomeRelay, or null: an answer in a project, copied here. */
+  relay: string | null;
   created_at: string;
 };
 
@@ -85,6 +92,10 @@ export class HomeAgent extends Agent<Env> {
       summary TEXT,
       created_at TEXT NOT NULL
     )`;
+    // Columns added after the first version; a table made by it gets them here.
+    const columns = new Set(this.sql<{ name: string }>`PRAGMA table_info(messages)`.map((c) => c.name));
+    if (!columns.has("mention")) this.sql`ALTER TABLE messages ADD COLUMN mention TEXT`;
+    if (!columns.has("relay")) this.sql`ALTER TABLE messages ADD COLUMN relay TEXT`;
   }
 
   /** Nobody connects over WebSocket: the apps use the HTTP routes (routes/home.ts). */
@@ -109,14 +120,42 @@ export class HomeAgent extends Agent<Env> {
     return { messages: page.map(toMessage), hasEarlier, turn: this.turnState(), firstSeq: page[0]?.seq ?? null };
   }
 
-  /** A person's message to their home coordinator; a turn answers it. Callable over RPC. */
-  async post(body: string): Promise<HomeChat> {
+  /**
+   * A person's message to their home coordinator; a turn answers it. Tagged with a project (and maybe a
+   * thread), it goes there instead, as theirs, after a membership check; no turn. Callable over RPC.
+   */
+  async post(input: HomePost): Promise<{ ok: true; chat: HomeChat } | { ok: false; error: string }> {
+    const { body, mention } = input;
+    if (mention) {
+      const project = await findMembership(this.env, mention.projectId, this.userId);
+      if (!project) return { ok: false, error: "You are not a member of that project." };
+      const agent = await getAgentByName(this.env.PROJECT_AGENT, mention.projectId);
+      const sent = await agent.postFromHome(this.userId, body, mention.threadId ?? null);
+      if (!sent) return { ok: false, error: "That thread is gone." };
+      this.insert({
+        authorKind: "user",
+        body,
+        mention: { projectId: project.id, projectName: project.name, threadId: mention.threadId ?? null, threadTitle: sent.threadTitle, messageId: sent.message.id },
+      });
+      return { ok: true, chat: this.chat() };
+    }
     const state = this.turnState();
     this.insert({ authorKind: "user", body });
     // A failed turn is not repeated by itself; a new message is a new try. A waiting one keeps waiting.
     if (state.state === "failed" || state.state === "idle") this.setTurn({ state: "working" });
     await this.queue("homeTurn", null);
-    return this.chat();
+    return { ok: true, chat: this.chat() };
+  }
+
+  /**
+   * An answer in one of the person's projects to a message they sent from home: copied into the home
+   * chat, while they are still a member. No turn answers it. Callable over RPC (ProjectAgent.answerHome).
+   */
+  async relayFromProject(input: Omit<HomeRelay, "projectName"> & { text: string }): Promise<void> {
+    const project = await findMembership(this.env, input.projectId, this.userId);
+    if (!project) return;
+    const { text, ...relay } = input;
+    this.insert({ authorKind: "agent", body: text, relay: { ...relay, projectName: project.name } });
   }
 
   /** Tries the failed or waiting turn again. Callable over RPC. */
@@ -176,13 +215,21 @@ export class HomeAgent extends Agent<Env> {
     this.sql`UPDATE messages SET forward = ${JSON.stringify(forward)} WHERE id = ${messageId}`;
   }
 
-  private insert(input: { authorKind: HomeMessage["authorKind"]; body: string; forward?: HomeForward; stats?: MessageStats; summary?: HomeSummary }): HomeMessage {
+  private insert(input: {
+    authorKind: HomeMessage["authorKind"];
+    body: string;
+    forward?: HomeForward;
+    stats?: MessageStats;
+    summary?: HomeSummary;
+    mention?: HomeMention;
+    relay?: HomeRelay;
+  }): void {
     const id = createId("message");
     const createdAt = new Date().toISOString();
-    this.sql`INSERT INTO messages (id, author_kind, body, forward, stats, summary, created_at)
-      VALUES (${id}, ${input.authorKind}, ${input.body}, ${input.forward ? JSON.stringify(input.forward) : null},
-        ${input.stats ? JSON.stringify(input.stats) : null}, ${input.summary ? JSON.stringify(input.summary) : null}, ${createdAt})`;
-    return { id, authorKind: input.authorKind, body: input.body, createdAt, ...(input.forward && { forward: input.forward }), ...(input.stats && { stats: input.stats }) };
+    const json = (value: object | undefined) => (value ? JSON.stringify(value) : null);
+    this.sql`INSERT INTO messages (id, author_kind, body, forward, stats, summary, mention, relay, created_at)
+      VALUES (${id}, ${input.authorKind}, ${input.body}, ${json(input.forward)}, ${json(input.stats)}, ${json(input.summary)},
+        ${json(input.mention)}, ${json(input.relay)}, ${createdAt})`;
   }
 
   private turnState(): HomeTurnState {
@@ -193,10 +240,10 @@ export class HomeAgent extends Agent<Env> {
     this.ctx.storage.kv.put(TURN_KEY, state);
   }
 
-  /** The person's messages no turn has answered yet. */
+  /** The person's messages to the home coordinator no turn has answered yet (not those sent to a project). */
   private pending(): MessageRow[] {
     const answered = (this.ctx.storage.kv.get<number>(ANSWERED_KEY) as number | undefined) ?? 0;
-    return this.sql<MessageRow>`SELECT * FROM messages WHERE author_kind = 'user' AND seq > ${answered} ORDER BY seq`;
+    return this.sql<MessageRow>`SELECT * FROM messages WHERE author_kind = 'user' AND mention IS NULL AND seq > ${answered} ORDER BY seq`;
   }
 
   // ---- Turns -----------------------------------------------------------------
@@ -451,6 +498,8 @@ function toMessage(r: MessageRow): HomeMessage {
     ...(r.forward && { forward: JSON.parse(r.forward) as HomeForward }),
     ...(r.stats && { stats: JSON.parse(r.stats) as MessageStats }),
     ...(r.summary && { summary: JSON.parse(r.summary) as HomeSummary }),
+    ...(r.mention && { mention: JSON.parse(r.mention) as HomeMention }),
+    ...(r.relay && { relay: JSON.parse(r.relay) as HomeRelay }),
   };
 }
 

@@ -252,6 +252,15 @@ const OBSERVE_DELAY_SEC = 60;
 const IDLE_LAG_SEC = 15;
 /** Where the coordinator's wakes for idle threads without a goal are counted (see wakeForStall). */
 const STALL_KEY = "coordinator_stall";
+
+/** Messages sent from people's home pages whose first answer goes back to their home chat (answerHome). */
+const HOME_WAITS_KEY = "home_waits";
+type HomeWait = { userId: string; threadId: string | null; afterSeq: number; at: string };
+/** A message sent from home stops waiting for its answer after a day. */
+const HOME_WAIT_MS = 24 * 60 * 60 * 1000;
+const HOME_WAITS_MAX = 50;
+/** At most this much of an answer goes to the home chat; the rest is a tap away in the project. */
+const MAX_HOME_RELAY = 4000;
 /** Wakes for idle threads without a goal until a person writes again. */
 const STALL_MAX_WAKES = 3;
 type StallState = { wakes: number; seen: string[] };
@@ -749,6 +758,7 @@ export class ProjectAgent extends Agent<Env> {
     if (this.observable(message)) this.ctx.waitUntil(this.observeThread(message));
     // A person writing anywhere lets the coordinator look at idle threads again (see wakeForStall).
     if (message.authorKind === "user") this.ctx.storage.kv.delete(STALL_KEY);
+    if (message.authorKind === "agent") this.answerHome(message);
     return message;
   }
 
@@ -875,9 +885,58 @@ export class ProjectAgent extends Agent<Env> {
    * project chat, marked as sent from home, which the coordinator takes like any other. Callable over RPC.
    */
   async forwardFromHome(userId: string, body: string): Promise<Message> {
-    const message = this.sendMessage({ threadId: null, authorKind: "user", authorId: userId, body, via: "home" });
-    await this.notifyCoordinator({ kind: "message", messageId: message.id });
-    return message;
+    const sent = await this.postFromHome(userId, body, null);
+    return sent!.message;
+  }
+
+  /**
+   * A member's message from their home page, tagged with this project (threadId null: the project chat)
+   * or one of its threads: theirs, marked as sent from home, taken like any other there. A finished
+   * thread picks up again. The first answer to it goes back to their home chat (answerHome). Null when
+   * the thread is gone. Callable over RPC.
+   */
+  async postFromHome(userId: string, body: string, threadId: string | null): Promise<{ message: Message; threadTitle: string | null } | null> {
+    const thread = threadId ? this.getThread(threadId) : null;
+    if (threadId && !thread) return null;
+    const message = this.sendMessage({ threadId, authorKind: "user", authorId: userId, body, via: "home" });
+    // Kept before the agent wakes, so its answer cannot come first.
+    const waits = this.homeWaits().filter((w) => !(w.userId === userId && w.threadId === threadId));
+    waits.push({ userId, threadId, afterSeq: message.seq, at: message.createdAt });
+    this.ctx.storage.kv.put(HOME_WAITS_KEY, waits.slice(-HOME_WAITS_MAX));
+    if (threadId) await this.threadMessageArrived(message, userId);
+    else await this.notifyCoordinator({ kind: "message", messageId: message.id });
+    return { message, threadTitle: thread?.title ?? null };
+  }
+
+  private homeWaits(): HomeWait[] {
+    const cutoff = Date.now() - HOME_WAIT_MS;
+    return (this.ctx.storage.kv.get<HomeWait[]>(HOME_WAITS_KEY) ?? []).filter((w) => Date.parse(w.at) > cutoff);
+  }
+
+  /**
+   * An agent wrote: when it is the coordinator in the project chat, or the thread's agent in a thread,
+   * after a message someone sent from home there, its text goes to their home chat. Once per message
+   * sent; plan updates and lines copied between chat and threads do not count.
+   */
+  private answerHome(message: Message) {
+    const stored = this.ctx.storage.kv.get<HomeWait[]>(HOME_WAITS_KEY);
+    if (!stored?.length) return;
+    const answerer = message.threadId ? THREAD_AGENT_ID : COORDINATOR_ID;
+    if (message.authorId !== answerer || message.relay || isPlanMessage(message.body)) return;
+    const text = clip(withoutDecisions(message.body), MAX_HOME_RELAY) || decisionsIn(message.body).map((d) => d.question).join("\n");
+    if (!text.trim()) return;
+    const waits = this.homeWaits();
+    const due = waits.filter((w) => w.threadId === message.threadId && message.seq > w.afterSeq);
+    if (due.length === 0) return;
+    this.ctx.storage.kv.put(HOME_WAITS_KEY, waits.filter((w) => !due.includes(w)));
+    const threadTitle = message.threadId ? (this.getThread(message.threadId)?.title ?? null) : null;
+    for (const w of due) {
+      this.ctx.waitUntil(
+        getAgentByName(this.env.HOME_AGENT, w.userId)
+          .then((home) => home.relayFromProject({ projectId: this.name, threadId: message.threadId, threadTitle, messageId: message.id, text }))
+          .catch((err) => reportError(this.env, "agent", "home relay", err)),
+      );
+    }
   }
 
   private homeLine(m: Message, names: Record<string, string>, max: number): HomeChatLine {

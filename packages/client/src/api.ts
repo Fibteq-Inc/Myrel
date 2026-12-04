@@ -94,6 +94,7 @@ import type {
   HomeCardPick,
   HomeChat,
   HomeForwardSend,
+  HomePost,
   HomeSettings,
   HomeSummarySettings,
 } from "@myrel/protocol";
@@ -1079,8 +1080,9 @@ export class ApiClient {
     return this.request<HomeChat & { before: number | null }>(`/api/home${before ? `?before=${before}` : ""}`);
   }
 
-  postHome(body: string) {
-    return this.request<HomeChat>("/api/home/messages", { method: "POST", body: { body } });
+  /** With `mention`, the message goes straight to that project's chat (or thread) instead of the home coordinator. */
+  postHome(body: string, mention?: HomePost["mention"]) {
+    return this.request<HomeChat>("/api/home/messages", { method: "POST", body: { body, ...(mention && { mention }) } });
   }
 
   retryHome() {

@@ -1,12 +1,9 @@
-import { HomeAgentInput, type HomeCard, HomeCardPick, HomeForwardSend, HomeSummarySettings, MAX_HOME_MESSAGE, MessageId } from "@myrel/protocol";
+import { HomeAgentInput, type HomeCard, HomeCardPick, HomeForwardSend, HomePost, HomeSummarySettings, MessageId } from "@myrel/protocol";
 import { getAgentByName } from "agents";
 import { Hono } from "hono";
-import { z } from "zod";
 import { homeSettings, saveHomeAgent, saveHomeSummary } from "../home/settings";
 import { type AppEnv, requireUser } from "../middleware";
 import { findMembership, memberProjects } from "./projects";
-
-const PostInput = z.object({ body: z.string().trim().min(1).max(MAX_HOME_MESSAGE) });
 
 /** An IANA time zone this runtime knows, so the hourly check can tell the person's local hour. */
 function knownZone(timeZone: string): boolean {
@@ -34,10 +31,12 @@ export const homeRoutes = new Hono<AppEnv>()
     return c.json({ ...chat, before: firstSeq });
   })
   .post("/messages", async (c) => {
-    const input = PostInput.safeParse(await c.req.json().catch(() => null));
+    const input = HomePost.safeParse(await c.req.json().catch(() => null));
     if (!input.success) return c.json({ error: "invalid_input", issues: input.error.issues }, 400);
     const home = await getAgentByName(c.env.HOME_AGENT, c.get("user").id);
-    return c.json(await home.post(input.data.body));
+    const posted = await home.post(input.data);
+    if (!posted.ok) return c.json({ error: "cannot_send", message: posted.error }, 409);
+    return c.json(posted.chat);
   })
   .post("/retry", async (c) => {
     const home = await getAgentByName(c.env.HOME_AGENT, c.get("user").id);
