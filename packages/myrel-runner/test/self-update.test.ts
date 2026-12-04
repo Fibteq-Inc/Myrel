@@ -4,9 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import type { RunnerUpdateState } from "@myrel/protocol";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RunnerConfig } from "../src/config";
-import { applySettings, installBin, previousBin, readMarker, settingsOf, untarFile, updateMode, writeMarker } from "../src/self-update";
+import { applySettings, downloadRunner, installBin, previousBin, readMarker, settingsOf, untarFile, updateMode, writeMarker } from "../src/self-update";
 import { serviceBin } from "../src/service";
 import { Updater, type UpdaterOptions } from "../src/updater";
 
@@ -59,6 +60,42 @@ describe("untarFile", () => {
     const tar = gunzipSync(tgz);
     expect(untarFile(tar, "package/dist/cli.js")?.toString()).toBe("console.log('hi')");
     expect(untarFile(tar, "package/dist/missing.js")).toBeNull();
+  });
+});
+
+describe("downloadRunner", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  async function serve(tarballUrl: (origin: string) => string) {
+    const dir = await mkdtemp(join(tmpdir(), "myrel-tar-"));
+    await mkdir(join(dir, "package", "dist"), { recursive: true });
+    await writeFile(join(dir, "package", "dist", "cli.js"), "console.log('new')");
+    const tgz = execFileSync("tar", ["-czf", "-", "-C", dir, "package"]);
+    const integrity = `sha512-${createHash("sha512").update(tgz).digest("base64")}`;
+    const asked: string[] = [];
+    vi.stubGlobal("fetch", async (input: URL | string) => {
+      const url = new URL(String(input));
+      asked.push(url.href);
+      if (url.pathname.endsWith(".tgz")) return new Response(tgz);
+      return Response.json({ dist: { tarball: tarballUrl(url.origin), integrity } });
+    });
+    return asked;
+  }
+
+  it("downloads a version from the registry and checks it", async () => {
+    const asked = await serve((origin) => `${origin}/@fibteq/myrel-runner/-/myrel-runner-1.2.3.tgz`);
+    expect((await downloadRunner("1.2.3")).toString()).toBe("console.log('new')");
+    expect(asked).toEqual([
+      "https://registry.npmjs.org/@fibteq%2Fmyrel-runner/1.2.3",
+      "https://registry.npmjs.org/@fibteq/myrel-runner/-/myrel-runner-1.2.3.tgz",
+    ]);
+  });
+
+  it("refuses what is not a version, and a download from another host", async () => {
+    const asked = await serve(() => "https://evil.example/myrel-runner.tgz");
+    await expect(downloadRunner("1.2.3/../../x")).rejects.toThrow("is not a myrel-runner version");
+    await expect(downloadRunner("1.2.3")).rejects.toThrow("pointed the download somewhere else");
+    expect(asked).toEqual(["https://registry.npmjs.org/@fibteq%2Fmyrel-runner/1.2.3"]);
   });
 });
 

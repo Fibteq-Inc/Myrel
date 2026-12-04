@@ -130,10 +130,11 @@ export function connectorSlug(name: string): string {
     .replace(/[̀-ͯ]/g, "")
     .replace(/ı/g, "i")
     .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
+    // One dash at most at either end: runs were collapsed above (and a quantifier here is a ReDoS).
+    .replace(/^-|-$/g, "")
     .slice(0, 32)
-    .replace(/-+$/, "");
-  const safe = /^[a-z]/.test(slug) ? slug : `mcp-${slug}`.replace(/-+$/, "");
+    .replace(/-$/, "");
+  const safe = /^[a-z]/.test(slug) ? slug : `mcp-${slug}`.replace(/-$/, "");
   return safe === "myrel" ? "myrel-mcp" : safe;
 }
 

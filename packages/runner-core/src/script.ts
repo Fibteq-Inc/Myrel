@@ -319,9 +319,10 @@ export function taskBranch(spec: Pick<TaskSpec, "taskId" | "title">): string {
     .toLowerCase()
     .replace(/ı/g, "i")
     .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
+    // One dash at most at either end: runs were collapsed above (and a quantifier here is a ReDoS).
+    .replace(/^-|-$/g, "")
     .slice(0, 40)
-    .replace(/-+$/, "");
+    .replace(/-$/, "");
   const suffix = spec.taskId.slice(-6).toLowerCase();
   return `myrel/${slug ? `${slug}-` : ""}${suffix}`;
 }
