@@ -5,6 +5,7 @@ the web app, the HTTP API and three Durable Object classes, and keeps accounts a
 projects in a D1 database. This guide sets up your own copy and keeps it
 deploying from Git with [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/).
 
+- [Quick setup: one command](#quick-setup-one-command)
 - [What you need](#what-you-need)
 - [1. Get the code](#1-get-the-code)
 - [2. Create the D1 database](#2-create-the-d1-database)
@@ -17,6 +18,37 @@ deploying from Git with [Workers Builds](https://developers.cloudflare.com/worke
 - [Updating](#updating)
 - [Deploy to Cloudflare button](#deploy-to-cloudflare-button)
 - [Troubleshooting](#troubleshooting)
+
+## Quick setup: one command
+
+On macOS, Linux or WSL:
+
+```sh
+curl -fsSL https://myrel.fibteq.io/self-host.sh | sh
+```
+
+It checks for git and Node.js 24 (downloading Node into `~/.myrel-self-host/node` when it is
+missing, no sudo), clones this repository into `./myrel` and runs `pnpm self-host`
+([`scripts/self-host.mjs`](../scripts/self-host.mjs)), which:
+
+1. logs in to Cloudflare with `wrangler login` (or uses `CLOUDFLARE_API_TOKEN`) and picks the account;
+2. asks for the Worker name (default `myrel`), your email for `ADMIN_EMAILS`, the model provider and
+   its key, and whether to turn on the [code sandbox](#code-sandbox) (Workers Paid and Docker);
+3. creates the D1 database and the two R2 buckets, or reuses them;
+4. writes `apps/api/wrangler.self-host.jsonc` and `apps/artifacts/wrangler.self-host.jsonc` from the
+   repository's configs, with your database and your own VAPID keys, and without Fibteq's sandbox
+   image, email sender, GitHub App and thread workspaces;
+5. generates `BETTER_AUTH_SECRET`, `KEY_ENCRYPTION_SECRET`, `ARTIFACT_SIGNING_SECRET` and
+   `VAPID_PRIVATE_KEY` once, builds the web app, applies migrations and deploys the API and the
+   artifact Worker, then prints your server's address.
+
+Open the address and sign up with the email you gave. Running the same command again updates the
+code and deploys again; it keeps your secrets and choices (saved in `.self-host.json`, which holds
+no secrets). Options go after `sh -s --`, for example `--name`, `--admin-email`, `--provider`,
+`--no-sandbox`, `--yes` or `--repo <your fork>`; `pnpm self-host --help` lists them. On Windows,
+clone the repository and run `pnpm install` and `pnpm self-host` in it.
+
+The steps below do the same by hand and add deploying from Git with Workers Builds.
 
 ## What you need
 
@@ -499,8 +531,8 @@ point in time).
 
 ## Deploy to Cloudflare button
 
-A one-click "Deploy to Cloudflare" button is planned but not available yet. The
-button provisions the resources declared in a Worker's Wrangler config, but it
+A one-click "Deploy to Cloudflare" button is not available yet; use the
+[one-command setup](#quick-setup-one-command) instead. The button provisions the resources declared in a Worker's Wrangler config, but it
 does not fully support monorepos: an app in a subdirectory must carry all of its
 dependencies, and `apps/api` depends on workspace packages. Until the repository
 has a layout the button can build, use the steps above.

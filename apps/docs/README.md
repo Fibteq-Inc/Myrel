@@ -64,3 +64,7 @@ myrel-runner that answers through Myrel's tools.
 
 Each run signs up a new made-up user, so the local database can be reused. After a UI change,
 run it again and commit the new pictures with the change.
+
+The README's GIF (`docs/images/demo.gif`) comes from the same setup: `pnpm --filter @myrel/docs
+demo-gif` plays one ask from the project chat to a resolved thread, records it and writes the GIF
+with sharp. Set `MYREL_WEB` when the web app is not on `http://localhost:5173`.

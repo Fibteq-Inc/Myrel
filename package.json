@@ -19,6 +19,7 @@
     "deploy:artifacts": "pnpm --filter @myrel/artifacts run deploy",
     "deploy:artifacts:preview": "pnpm --filter @myrel/artifacts run deploy:preview",
     "deploy:docs": "pnpm --filter @myrel/docs run deploy",
+    "self-host": "node scripts/self-host.mjs",
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",
     "check:changed": "git fetch --quiet origin main; TURBO_SCM_BASE=origin/main turbo run typecheck test --affected",

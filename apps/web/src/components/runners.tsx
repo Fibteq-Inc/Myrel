@@ -359,21 +359,29 @@ export function Command({ children }: { children: string }) {
 export function PairingSteps({ pairing, server }: { pairing: RunnerPairingCode; server: string }) {
   const t = useT();
   const left = useCountdown(pairing.expiresAt);
+  const expiry = (
+    <p className="text-xs text-subtle">
+      {left > 0 ? t("runners.codeExpiresIn", { time: formatSeconds(left) }) : t("runners.codeExpired")}
+    </p>
+  );
   return (
     <ol className="flex flex-col gap-4">
-      <Step n={1} title={t("runners.step1")}>
-        <Command>{`npx myrel-runner pair ${pairing.code} --server ${server}`}</Command>
-        <p className="text-xs text-subtle">
-          {left > 0 ? t("runners.codeExpiresIn", { time: formatSeconds(left) }) : t("runners.codeExpired")}
-        </p>
+      <Step n={1} title={t("runners.installStep")}>
+        <Command>{`curl -fsSL ${server}/install.sh | sh -s -- ${pairing.code} --server ${server}`}</Command>
+        {expiry}
+        <p className="text-xs text-subtle">{t("runners.installBody")}</p>
+        <details className="text-[13px]">
+          <summary className="cursor-pointer select-none text-muted hover:text-fg">{t("runners.otherWays")}</summary>
+          <div className="mt-3 flex flex-col gap-2">
+            <span className="text-muted">{t("runners.step1")}</span>
+            <Command>{`npx myrel-runner pair ${pairing.code} --server ${server}`}</Command>
+            <span className="text-muted">{t("runners.step2")}</span>
+            <Command>npx myrel-runner service install</Command>
+            <p className="text-xs text-subtle">{t("runners.step2Body")}</p>
+          </div>
+        </details>
       </Step>
-      <Step n={2} title={t("runners.step2")}>
-        <Command>npx myrel-runner service install</Command>
-        <p className="text-xs text-subtle">
-          {t("runners.step2Body")}
-        </p>
-      </Step>
-      <Step n={3} title={t("runners.step3")}>
+      <Step n={2} title={t("runners.step3")}>
         <p className="text-[13px] text-muted">
           {t("runners.step3Body")}
         </p>
