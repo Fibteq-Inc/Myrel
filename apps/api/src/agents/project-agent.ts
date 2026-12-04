@@ -59,6 +59,8 @@ import {
   type ThreadCloseReason,
   checklistStep,
   type LiveThread,
+  type HomeTrack,
+  type HomeTrackThread,
   type ThreadNeeds,
   threadWaitsOnPerson,
   type ThreadStatus,
@@ -67,7 +69,7 @@ import {
   type UpdateRoutineInput,
 } from "@myrel/protocol";
 import { Agent, type Connection, type ConnectionContext, getAgentByName } from "agents";
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { canUseCoordinator } from "../extensions";
 import { projectProvider } from "../keys";
 import { handleMcp, type ProviderResult, runLoop, type Tool } from "../llm";
@@ -255,10 +257,18 @@ const STALL_KEY = "coordinator_stall";
 
 /** Messages sent from people's home pages whose first answer goes back to their home chat (answerHome). */
 const HOME_WAITS_KEY = "home_waits";
-type HomeWait = { userId: string; threadId: string | null; afterSeq: number; at: string };
+/** messageId: the person's message here; missing from waits kept before it was recorded. */
+type HomeWait = { userId: string; threadId: string | null; afterSeq: number; at: string; messageId?: string };
 /** A message sent from home stops waiting for its answer after a day. */
 const HOME_WAIT_MS = 24 * 60 * 60 * 1000;
 const HOME_WAITS_MAX = 50;
+/**
+ * Threads the coordinator passed a message sent from home on to (messageThread in the turn that took it),
+ * for that message's status card (homeTracks). A thread it opened on the message is found by its root.
+ */
+const HOME_LINKS_KEY = "home_links";
+type HomeLink = { messageId: string; threadId: string; at: string };
+const HOME_LINKS_MAX = 200;
 /** At most this much of an answer goes to the home chat; the rest is a tap away in the project. */
 const MAX_HOME_RELAY = 4000;
 /** Wakes for idle threads without a goal until a person writes again. */
@@ -901,11 +911,111 @@ export class ProjectAgent extends Agent<Env> {
     const message = this.sendMessage({ threadId, authorKind: "user", authorId: userId, body, via: "home" });
     // Kept before the agent wakes, so its answer cannot come first.
     const waits = this.homeWaits().filter((w) => !(w.userId === userId && w.threadId === threadId));
-    waits.push({ userId, threadId, afterSeq: message.seq, at: message.createdAt });
+    waits.push({ userId, threadId, afterSeq: message.seq, at: message.createdAt, messageId: message.id });
     this.ctx.storage.kv.put(HOME_WAITS_KEY, waits.slice(-HOME_WAITS_MAX));
     if (threadId) await this.threadMessageArrived(message, userId);
     else await this.notifyCoordinator({ kind: "message", messageId: message.id });
     return { message, threadTitle: thread?.title ?? null };
+  }
+
+  /** The messages in a coordinator turn's inbox that people sent from their home pages. */
+  private homeAsks(inbox: InboxItem[]): string[] {
+    return inbox.flatMap((i) => (i.kind === "message" && this.getMessage(i.messageId)?.via === "home" ? [i.messageId] : []));
+  }
+
+  private homeLinks(): HomeLink[] {
+    const cutoff = Date.now() - HOME_WAIT_MS;
+    return (this.ctx.storage.kv.get<HomeLink[]>(HOME_LINKS_KEY) ?? []).filter((l) => Date.parse(l.at) > cutoff);
+  }
+
+  private linkHomeAsks(messageIds: string[], threadId: string) {
+    if (messageIds.length === 0) return;
+    const at = new Date().toISOString();
+    const links = this.homeLinks().filter((l) => !(l.threadId === threadId && messageIds.includes(l.messageId)));
+    links.push(...messageIds.map((messageId) => ({ messageId, threadId, at })));
+    this.ctx.storage.kv.put(HOME_LINKS_KEY, links.slice(-HOME_LINKS_MAX));
+  }
+
+  /**
+   * Where messages a person sent from home are here, for their status cards: whether the coordinator
+   * has taken one yet, and the threads it led to (the one they tagged, one the coordinator opened on it,
+   * ones it passed it on to) with how each is doing. Only that person's own messages. Callable over RPC.
+   */
+  async homeTracks(userId: string, messageIds: string[]): Promise<Record<string, HomeTrack>> {
+    const out: Record<string, HomeTrack> = {};
+    const links = this.homeLinks();
+    const waits = this.homeWaits();
+    const found: { messageId: string; message: Message; threads: { thread: Thread; how: HomeTrackThread["how"] }[] }[] = [];
+    for (const messageId of messageIds.slice(0, 50)) {
+      const message = this.getMessage(messageId);
+      if (!message || message.authorKind !== "user" || message.authorId !== userId) continue;
+      const threads: { thread: Thread; how: HomeTrackThread["how"] }[] = [];
+      const add = (thread: Thread | null, how: HomeTrackThread["how"]) => {
+        if (thread && !threads.some((t) => t.thread.id === thread.id)) threads.push({ thread, how });
+      };
+      if (message.threadId) add(this.getThread(message.threadId), "tagged");
+      else {
+        for (const t of this.listThreads()) if (t.rootMessageId === messageId) add(t, "started");
+        for (const l of links) if (l.messageId === messageId) add(this.getThread(l.threadId), "forwarded");
+      }
+      found.push({ messageId, message, threads });
+    }
+    const threadIds = [...new Set(found.flatMap((f) => f.threads.map((t) => t.thread.id)))];
+    const prs = new Map<string, number>();
+    if (threadIds.length > 0) {
+      const rows = await createDb(this.env.DB)
+        .select({ threadId: schema.pullRequests.threadId, number: schema.pullRequests.number })
+        .from(schema.pullRequests)
+        .where(and(eq(schema.pullRequests.projectId, this.name), inArray(schema.pullRequests.threadId, threadIds)))
+        .orderBy(desc(schema.pullRequests.number));
+      for (const r of rows) if (!prs.has(r.threadId)) prs.set(r.threadId, r.number);
+    }
+    const now = Date.now();
+    for (const { messageId, message, threads } of found) {
+      const coordinator = message.threadId ? "done" : this.inboxState(messageId);
+      const tracked = threads.map(({ thread, how }) => this.trackThread(thread, how, prs.get(thread.id) ?? null));
+      // Answered: its wait for an answer is gone (answerHome took it), or never was (an older message).
+      const answered = !waits.some((w) => w.userId === userId && w.afterSeq === message.seq);
+      const settled = coordinator === "done" && (tracked.length > 0 ? tracked.every((t) => t.state === "done") : answered);
+      out[messageId] = { coordinator, threads: tracked, final: settled || now - Date.parse(message.createdAt) > HOME_WAIT_MS };
+    }
+    return out;
+  }
+
+  /** Whether the coordinator is still to take a project-chat message, is at it, or is done with it. */
+  private inboxState(messageId: string): HomeTrack["coordinator"] {
+    const [row] = this.sql<{ id: number }>`
+      SELECT id FROM coordinator_inbox WHERE kind = 'message' AND json_extract(payload, '$.messageId') = ${messageId} ORDER BY id LIMIT 1`;
+    if (!row) return "done";
+    return row.id <= this.coordinatorTaken ? "working" : "queued";
+  }
+
+  private trackThread(thread: Thread, how: HomeTrackThread["how"], pullRequest: number | null): HomeTrackThread {
+    const cards = this.threadSummary(thread.id).waiting;
+    const waits = !thread.resolved && threadWaitsOnPerson({ status: thread.status, needs: thread.needs, resolved: false, waiting: cards });
+    const state: HomeTrackThread["state"] = thread.resolved
+      ? "done"
+      : waits
+        ? thread.status === "failed"
+          ? "failed"
+          : "waiting"
+        : this.active.has(thread.id)
+          ? "working"
+          : thread.status === "working"
+            ? "queued"
+            : "done";
+    const { step, progress } = state === "working" && thread.statusText ? checklistStep(thread.statusText) : { step: null, progress: null };
+    return {
+      id: thread.id,
+      title: thread.title.slice(0, 120),
+      how,
+      state,
+      needs: thread.needs ?? null,
+      cards,
+      step: step?.slice(0, 80) ?? null,
+      progress,
+      pullRequest,
+    };
   }
 
   private homeWaits(): HomeWait[] {
@@ -933,7 +1043,9 @@ export class ProjectAgent extends Agent<Env> {
     for (const w of due) {
       this.ctx.waitUntil(
         getAgentByName(this.env.HOME_AGENT, w.userId)
-          .then((home) => home.relayFromProject({ projectId: this.name, threadId: message.threadId, threadTitle, messageId: message.id, text }))
+          .then((home) =>
+            home.relayFromProject({ projectId: this.name, threadId: message.threadId, threadTitle, messageId: message.id, text, ...(w.messageId && { sentId: w.messageId }) }),
+          )
           .catch((err) => reportError(this.env, "agent", "home relay", err)),
       );
     }
@@ -2254,7 +2366,7 @@ export class ProjectAgent extends Agent<Env> {
       const prompt = coordinatorPrompt(promptInput);
       // The same tools either way; each way of working counts its own usage for the messages it posts.
       const tools = (meter: StatsMeter) => [
-        ...coordinatorTools(this.coordinatorHost(meter, this.followUpFor(inbox), questions, reacted, this.startedFor(inbox), askClis), this.knowledgeHost({ kind: "agent", id: COORDINATOR_ID }), {
+        ...coordinatorTools(this.coordinatorHost(meter, this.followUpFor(inbox), questions, reacted, this.startedFor(inbox), askClis, this.homeAsks(inbox)), this.knowledgeHost({ kind: "agent", id: COORDINATOR_ID }), {
           onlyThreadUpdates,
           stalled,
         }),
@@ -2536,6 +2648,8 @@ export class ProjectAgent extends Agent<Env> {
     startedFor: string | null = null,
     /** The CLIs the turn's new ask offered, for threads split off it onto the coordinator's own posts. */
     askClis: string[] = [],
+    /** Messages sent from people's home pages this turn takes: a thread it passes them on to joins their status cards. */
+    homeAsks: string[] = [],
   ): CoordinatorHost {
     // The posts made this turn: a thread on one of them splits off the ask this turn routes.
     const posted = new Set<string>();
@@ -2596,6 +2710,7 @@ export class ProjectAgent extends Agent<Env> {
         const reopened = !!thread?.resolved;
         if (reopened) this.updateThread(threadId, { resolved: false, status: "working" });
         relayInThread({ kind, threadId, note }, relayLine(kind, note));
+        if (kind === "follow_up") this.linkHomeAsks(homeAsks, threadId);
         // A forwarded ask works for whoever asked it; an answer to the thread's own request changes nothing.
         const wake = { kind: "coordinator", note, reopened, ...(kind === "follow_up" && forwardedFor !== undefined && { forwardedFor }) } as const;
         if (interrupt) return (await getAgentByName(this.env.THREAD_AGENT, threadId)).coordinatorInterrupt(wake);

@@ -1,9 +1,9 @@
 import { useT } from "@myrel/i18n/react";
-import { type HomeCard, type HomeChat, type HomeForward, type HomeMessage, type HomeSummary, type HomeSummaryThread, MAX_FORWARD_TEXT, MAX_HOME_MESSAGE, type Project } from "@myrel/protocol";
+import { type HomeCard, type HomeChat, type HomeForward, type HomeMessage, type HomeSummary, type HomeSummaryThread, type HomeTrack, type HomeTrackThread, MAX_FORWARD_TEXT, MAX_HOME_MESSAGE, type Project } from "@myrel/protocol";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { awaitingHomeAnswer, homeActivity, homePlace, type LiveThreadRow, matchProjects, recentThreads, typedTag, withoutTag } from "@myrel/client";
+import { awaitingHomeAnswer, followingHomeTracks, HOME_TRACK_POLL, homeActivity, homeAnswers, homePlace, type LiveThreadRow, matchProjects, recentThreads, typedTag, withoutTag } from "@myrel/client";
 import { Link, useRouter } from "@tanstack/react-router";
-import { ArrowUp, Check, ChevronUp, CircleAlert, CloudCog, LoaderCircle, MonitorOff, RotateCw, Send, Sunrise, X } from "lucide-react";
+import { ArrowUp, ArrowUpRight, Check, ChevronUp, CircleAlert, CircleCheck, CircleDashed, CirclePause, CloudCog, LoaderCircle, MonitorOff, RotateCw, Send, Sunrise, X } from "lucide-react";
 import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -39,7 +39,8 @@ export function HomeCoordinator({ projects, header }: { projects: Project[]; hea
       const data = q.state.data;
       if (data?.turn.state === "working") return WORKING_POLL;
       if (data && awaitingHomeAnswer(data.messages)) return ANSWER_POLL;
-      return data?.turn.state === "waiting" ? WAITING_POLL : IDLE_POLL;
+      if (data?.turn.state === "waiting") return WAITING_POLL;
+      return data && followingHomeTracks(data.messages) ? HOME_TRACK_POLL : IDLE_POLL;
     },
   });
   const [earlier, setEarlier] = useState<HomeMessage[]>([]);
@@ -61,6 +62,9 @@ export function HomeCoordinator({ projects, header }: { projects: Project[]; hea
   };
   const turn = chat?.turn ?? { state: "idle" as const };
   const messages = [...earlier, ...(chat?.messages ?? [])];
+  // Answers to messages sent to projects show in those messages' status cards, not again on their own.
+  const answers = homeAnswers(messages);
+  const folded = new Set([...answers.values()].map((m) => m.id));
   const busy = turn.state === "working";
 
   // The newest message stays in view as answers come in, unless the person scrolled up to read.
@@ -103,18 +107,21 @@ export function HomeCoordinator({ projects, header }: { projects: Project[]; hea
               </GhostButton>
             )}
             {chat && messages.length === 0 && <HomeIntro />}
-            {messages.map((m) => (
-              <HomeMessageView
-                key={m.id}
-                message={m}
-                projects={projects}
-                onSend={async (input) => {
-                  setChat(await api.sendHomeForward(m.id, input));
-                  await refreshProjects();
-                }}
-                onDismiss={() => action.mutate(() => api.dismissHomeForward(m.id))}
-              />
-            ))}
+            {messages
+              .filter((m) => !folded.has(m.id))
+              .map((m) => (
+                <HomeMessageView
+                  key={m.id}
+                  message={m}
+                  answers={answers}
+                  projects={projects}
+                  onSend={async (input) => {
+                    setChat(await api.sendHomeForward(m.id, input));
+                    await refreshProjects();
+                  }}
+                  onDismiss={() => action.mutate(() => api.dismissHomeForward(m.id))}
+                />
+              ))}
             <TurnLine
               chat={chat}
               onRetry={() => action.mutate(() => api.retryHome())}
@@ -534,11 +541,14 @@ function HomeComposer({
 
 function HomeMessageView({
   message,
+  answers,
   projects,
   onSend,
   onDismiss,
 }: {
   message: HomeMessage;
+  /** Answers to messages sent to projects, by that message's id there (homeAnswers). */
+  answers: Map<string, HomeMessage>;
   projects: Project[];
   onSend: (input: { projectId?: string; text?: string }) => Promise<void>;
   onDismiss: () => void;
@@ -558,12 +568,7 @@ function HomeMessageView({
           )}
           {message.body}
         </div>
-        {mention && (
-          <span className="flex items-center gap-1.5 text-xs text-subtle">
-            <Check size={12} className="text-ok" aria-hidden="true" />
-            <PlaceLink place={mention}>{mention.threadTitle ? t("home.mention.sentThread") : t("home.mention.sentChat", { project: mention.projectName })}</PlaceLink>
-          </span>
-        )}
+        {mention && <TrackCard place={mention} track={mention.track} answer={mention.messageId ? answers.get(mention.messageId) : undefined} projects={projects} />}
       </div>
     );
   }
@@ -601,7 +606,15 @@ function HomeMessageView({
       </span>
       <div className="flex min-w-0 flex-1 flex-col gap-2 text-[14px]">
         {message.body && <HomeMarkdown body={message.body} />}
-        {message.forward && <ForwardCard forward={message.forward} projects={projects} onSend={onSend} onDismiss={onDismiss} />}
+        {message.forward && (
+          <ForwardCard
+            forward={message.forward}
+            answer={message.forward.messageId ? answers.get(message.forward.messageId) : undefined}
+            projects={projects}
+            onSend={onSend}
+            onDismiss={onDismiss}
+          />
+        )}
         <span className="flex items-center gap-2">
           {message.stats && <MessageStatsLine stats={message.stats} />}
           <time dateTime={message.createdAt} className="text-xs text-subtle">
@@ -610,6 +623,122 @@ function HomeMessageView({
         </span>
       </div>
     </div>
+  );
+}
+
+type Place = { projectId: string; projectName: string; threadId: string | null; threadTitle: string | null };
+
+/**
+ * Under a message the person sent to a project (tagged, or a forward card): where it is there. It went
+ * in; the coordinator is still to take it or is at it; the thread it opened or passed it on to, and how
+ * that thread is doing; the first answer. Kept up to date as the home chat is asked for again.
+ */
+function TrackCard({ place, track, answer, projects }: { place: Place; track: HomeTrack | undefined; answer: HomeMessage | undefined; projects: Project[] }) {
+  const t = useT();
+  const project = projects.find((p) => p.id === place.projectId);
+  const coordinator = place.threadId ? "done" : (track?.coordinator ?? "queued");
+  return (
+    <div className="flex w-full max-w-[460px] flex-col gap-2 rounded-xl border border-edge bg-raised px-3 py-2.5 text-[13px] text-body">
+      <span className="flex min-w-0 items-center gap-2 text-xs text-subtle">
+        <ProjectBadge name={project?.name ?? place.projectName} icon={project?.icon} color={project?.color} size={18} />
+        <span className="min-w-0 truncate font-medium text-fg">{place.threadTitle ? homePlace(place) : t("home.relay.coordinator", { project: place.projectName })}</span>
+      </span>
+      <TrackLine icon={<Check size={13} className="text-ok" aria-hidden="true" />}>
+        <PlaceLink place={place}>{place.threadTitle ? t("home.mention.sentThread") : t("home.mention.sentChat", { project: place.projectName })}</PlaceLink>
+      </TrackLine>
+      {coordinator === "queued" && (
+        <TrackLine icon={<span className="size-1.5 rounded-full bg-subtle" aria-hidden="true" />}>
+          <span className="text-subtle">{t("home.track.queued")}</span>
+        </TrackLine>
+      )}
+      {coordinator === "working" && (
+        <TrackLine icon={<LoaderCircle size={13} className="animate-spin text-accent motion-reduce:animate-none" aria-hidden="true" />}>
+          <span className="text-subtle">{t("home.track.working")}</span>
+        </TrackLine>
+      )}
+      {track?.threads.map((thread) => (
+        <div key={thread.id} className="flex flex-col gap-1.5">
+          {thread.how !== "tagged" && (
+            <TrackLine icon={<Check size={13} className="text-ok" aria-hidden="true" />}>
+              {thread.how === "started" ? t("home.track.started") : t("home.track.forwarded")}
+            </TrackLine>
+          )}
+          <TrackThreadRow projectId={place.projectId} thread={thread} />
+          {thread.state === "waiting" && thread.cards > 0 && (
+            <button
+              type="button"
+              onClick={() => document.getElementById("home-cards")?.scrollIntoView({ behavior: "smooth", block: "start" })}
+              className="self-start pl-6 text-xs text-link hover:underline"
+            >
+              {t("home.track.toCard")} ↓
+            </button>
+          )}
+        </div>
+      ))}
+      {answer && (
+        <div className="flex flex-col gap-0.5 border-l-2 border-line pl-2.5">
+          <span className="text-xs text-subtle">{answer.relay?.threadId ? t("home.track.answerThread") : t("home.track.answerChat")}</span>
+          {answer.body && <HomeMarkdown body={answer.body} />}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TrackLine({ icon, children }: { icon: ReactNode; children: ReactNode }) {
+  return (
+    <span className="flex min-w-0 items-center gap-2">
+      <span className="flex w-4 flex-none justify-center">{icon}</span>
+      <span className="min-w-0">{children}</span>
+    </span>
+  );
+}
+
+/** A thread on a status card: how it is doing, its pull request, and a link to it. */
+function TrackThreadRow({ projectId, thread }: { projectId: string; thread: HomeTrackThread }) {
+  const t = useT();
+  const props = { size: 14, "aria-hidden": true } as const;
+  const icon =
+    thread.state === "working" ? (
+      <LoaderCircle {...props} className="flex-none animate-spin text-accent motion-reduce:animate-none" />
+    ) : thread.state === "queued" ? (
+      <CircleDashed {...props} className="flex-none text-subtle" />
+    ) : thread.state === "waiting" ? (
+      <CirclePause {...props} className="flex-none text-warn" />
+    ) : thread.state === "failed" ? (
+      <CircleAlert {...props} className="flex-none text-bad" />
+    ) : (
+      <CircleCheck {...props} className="flex-none text-ok" />
+    );
+  const label =
+    thread.state === "working"
+      ? [thread.step ?? t("status.working"), thread.progress].filter(Boolean).join(" ")
+      : thread.state === "queued"
+        ? t("projects.liveQueued")
+        : thread.state === "failed"
+          ? t("status.failed")
+          : thread.state === "done"
+            ? t("home.track.done")
+            : thread.needs === "decision"
+              ? t("projects.liveDecision")
+              : thread.needs === "review"
+                ? t("projects.liveReview")
+                : t("status.reviewReady");
+  return (
+    <Link
+      to="/projects/$projectId/threads/$threadId"
+      params={{ projectId, threadId: thread.id }}
+      className={cn(
+        "flex min-w-0 items-center gap-2 rounded-lg border px-2.5 py-1.5 hover:bg-hover",
+        thread.state === "waiting" ? "border-warn-line bg-warn-soft" : "border-line bg-field",
+      )}
+    >
+      {icon}
+      <span className="min-w-0 flex-1 truncate font-medium text-fg">{thread.title}</span>
+      <span className={cn("flex-none text-xs", thread.state === "waiting" ? "text-warn" : thread.state === "failed" ? "text-bad" : "text-subtle")}>{label}</span>
+      {thread.pullRequest && <span className="flex-none rounded-full border border-line px-1.5 text-[11.5px] text-merged">{t("home.track.pullRequest", { number: thread.pullRequest })}</span>}
+      <ArrowUpRight size={14} className="flex-none text-subtle" aria-hidden="true" />
+    </Link>
   );
 }
 
@@ -670,11 +799,13 @@ function HomeMarkdown({ body }: { body: string }) {
  */
 function ForwardCard({
   forward,
+  answer,
   projects,
   onSend,
   onDismiss,
 }: {
   forward: HomeForward;
+  answer: HomeMessage | undefined;
   projects: Project[];
   onSend: (input: { projectId?: string; text?: string }) => Promise<void>;
   onDismiss: () => void;
@@ -693,18 +824,21 @@ function ForwardCard({
   const project = projects.find((p) => p.id === (forward.status === "proposed" ? projectId : forward.projectId));
   const name = project?.name ?? forward.projectName;
 
-  if (forward.status !== "proposed") {
+  if (forward.status === "sent") {
+    return (
+      <TrackCard
+        place={{ projectId: forward.projectId, projectName: name, threadId: null, threadTitle: null }}
+        track={forward.track}
+        answer={answer}
+        projects={projects}
+      />
+    );
+  }
+  if (forward.status === "dismissed") {
     return (
       <div className="flex items-center gap-2 rounded-lg border border-line px-3 py-2 text-xs text-subtle">
-        <Send size={13} aria-hidden="true" className={forward.status === "sent" ? "text-ok" : ""} />
-        <span className="min-w-0 flex-1 truncate">
-          {forward.status === "sent" ? t("home.forward.sent", { project: name }) : t("home.forward.dismissed", { project: name })}
-        </span>
-        {forward.status === "sent" && (
-          <Link to="/projects/$projectId" params={{ projectId: forward.projectId }} className="flex-none text-accent hover:underline">
-            {t("home.forward.open")}
-          </Link>
-        )}
+        <Send size={13} aria-hidden="true" />
+        <span className="min-w-0 flex-1 truncate">{t("home.forward.dismissed", { project: name })}</span>
       </div>
     );
   }
