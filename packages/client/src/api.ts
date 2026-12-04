@@ -1080,9 +1080,15 @@ export class ApiClient {
     return this.request<HomeChat & { before: number | null }>(`/api/home${before ? `?before=${before}` : ""}`);
   }
 
-  /** With `mention`, the message goes straight to that project's chat (or thread) instead of the home coordinator. */
-  postHome(body: string, mention?: HomePost["mention"]) {
-    return this.request<HomeChat>("/api/home/messages", { method: "POST", body: { body, ...(mention && { mention }) } });
+  /**
+   * With `mention`, the message goes straight to that project's chat (or thread) instead of the home
+   * coordinator; `attachments` are paths of files already uploaded to that project.
+   */
+  postHome(body: string, mention?: HomePost["mention"], attachments: string[] = []) {
+    return this.request<HomeChat>("/api/home/messages", {
+      method: "POST",
+      body: { body, ...(mention && { mention }), ...(attachments.length && { attachments }) },
+    });
   }
 
   retryHome() {

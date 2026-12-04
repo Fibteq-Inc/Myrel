@@ -23,8 +23,10 @@ import {
   type HomeTrack,
   type HomeTrackThread,
   MAX_FORWARD_TEXT,
+  MAX_ATTACHMENTS,
   MAX_HOME_MESSAGE,
   type Project,
+  type ProjectFile,
 } from "@myrel/protocol";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type Href, useRouter } from "expo-router";
@@ -39,6 +41,7 @@ import {
   ChevronUp,
   CloudCog,
   MonitorOff,
+  Paperclip,
   RotateCw,
   Send,
   Sunrise,
@@ -46,6 +49,7 @@ import {
 } from "lucide-react-native";
 import { type ComponentRef, type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import {
+  Alert,
   FlatList,
   Keyboard,
   KeyboardAvoidingView,
@@ -60,10 +64,13 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { NoFileRefs } from "../../lib/file-refs";
+import { pickPhotos } from "../../lib/pick-photos";
+import { platform } from "../../lib/platform";
 import { useSession } from "../../lib/session";
 import { makeStyles, radius, useColors } from "../../theme";
 import { DecisionCard } from "../decision-card";
 import { MessageMarkdown } from "../markdown";
+import { Attachments } from "../message";
 import { MessageStatsLine } from "../message-stats";
 import { ProjectBadge } from "../project-badge";
 import { OngoingSheet } from "./ongoing-sheet";
@@ -218,8 +225,8 @@ export function HomeChat({ projects }: { projects: Project[] }) {
               onMention={setMention}
               inputRef={composerInput}
               busy={turn?.state === "working"}
-              onSend={async (body, mention) => {
-                setChat(await api.postHome(body, mention));
+              onSend={async (body, mention, attachments) => {
+                setChat(await api.postHome(body, mention, attachments));
                 list.current?.scrollToOffset({ offset: 0, animated: true });
                 if (mention) await refreshProjects();
               }}
@@ -363,7 +370,7 @@ function HomeComposer({
   mention: Mention | null;
   onMention: (mention: Mention | null) => void;
   inputRef: RefObject<ComponentRef<typeof TextInput> | null>;
-  onSend: (body: string, mention?: { projectId: string; threadId?: string }) => Promise<void>;
+  onSend: (body: string, mention: { projectId: string; threadId?: string } | undefined, attachments: string[]) => Promise<void>;
 }) {
   const t = useT();
   const colors = useColors();
@@ -373,6 +380,35 @@ function HomeComposer({
   const [draft, setDraft] = useState("");
   const [tag, setTag] = useState<{ start: number; query: string } | null>(null);
   const [threadsOpen, setThreadsOpen] = useState(false);
+  // Files go to the tagged project: uploaded there as soon as they are picked, sent by path.
+  const [pending, setPending] = useState<{ id: number; name: string; file?: ProjectFile; error?: string }[]>([]);
+  const nextId = useRef(0);
+  const uploading = pending.some((p) => !p.file && !p.error);
+  const ready = pending.flatMap((p) => (p.file ? [p.file.path] : []));
+  const projectId = mention?.project.id;
+  // A file uploaded to one project does not follow the tag to another.
+  useEffect(() => setPending([]), [projectId]);
+  const attach = (files: { name: string; blob: Blob }[]) => {
+    if (!projectId) return;
+    for (const f of files.slice(0, MAX_ATTACHMENTS - pending.length)) {
+      const id = nextId.current++;
+      setPending((list) => [...list, { id, name: f.name }]);
+      api.upload(projectId, f.name, f.blob).then(
+        (file) => setPending((list) => list.map((p) => (p.id === id ? { ...p, file } : p))),
+        (err) => setPending((list) => list.map((p) => (p.id === id ? { ...p, error: errorMessage(err, t("common.error")) } : p))),
+      );
+    }
+  };
+  const chooseSource = () => {
+    if (!projectId) return Alert.alert(t("home.attachTag"));
+    const pick = (from: "photos" | "files") =>
+      (from === "photos" ? pickPhotos() : platform.pickFiles({ multiple: true })).then(attach, (err) => Alert.alert(t("common.error"), errorMessage(err, "")));
+    Alert.alert(t("composer.attach"), undefined, [
+      { text: t("mobile.attachPhotos"), onPress: () => void pick("photos") },
+      { text: t("mobile.attachFiles"), onPress: () => void pick("files") },
+      { text: t("common.cancel"), style: "cancel" },
+    ]);
+  };
   const dotColor = { working: colors.accent, queued: colors.subtle, waiting: colors.warn, failed: colors.bad } as const;
 
   const picks: Pick[] = (() => {
@@ -396,17 +432,18 @@ function HomeComposer({
   })();
 
   const send = useMutation({
-    mutationFn: ({ body, mention }: { body: string; mention: Mention | null }) =>
-      onSend(body, mention ? { projectId: mention.project.id, ...(mention.thread && { threadId: mention.thread.id }) } : undefined),
+    mutationFn: ({ body, mention, attachments }: { body: string; mention: Mention | null; attachments: string[] }) =>
+      onSend(body, mention ? { projectId: mention.project.id, ...(mention.thread && { threadId: mention.thread.id }) } : undefined, attachments),
     onSuccess: () => {
       setDraft("");
       setMention(null);
       setThreadsOpen(false);
+      setPending([]);
     },
   });
+  const canSend = (!!draft.trim() || (!!mention && ready.length > 0)) && !uploading && !send.isPending;
   const submit = () => {
-    const body = draft.trim();
-    if (body && !send.isPending) send.mutate({ body, mention });
+    if (canSend) send.mutate({ body: draft.trim(), mention, attachments: mention ? ready : [] });
   };
   const choose = (pick: Pick) => {
     if (!mention && tag) {
@@ -470,7 +507,37 @@ function HomeComposer({
             </Pressable>
           </View>
         )}
+        {pending.length > 0 && (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+            {pending.map((p) => (
+              <View key={p.id} style={[styles.chip, p.error && { borderColor: colors.bad }]}>
+                {p.error ? <CircleAlert size={13} color={colors.bad} /> : p.file ? <Paperclip size={13} color={colors.subtle} /> : <Spinner size={13} color={colors.subtle} />}
+                <Text style={[styles.small, { maxWidth: 180 }]} numberOfLines={1}>
+                  {p.error ?? p.name}
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t("files.remove", { name: p.name })}
+                  hitSlop={8}
+                  onPress={() => setPending((list) => list.filter((x) => x.id !== p.id))}
+                >
+                  <X size={14} color={colors.subtle} />
+                </Pressable>
+              </View>
+            ))}
+          </ScrollView>
+        )}
         <View style={styles.inputRow}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={projectId ? t("composer.attach") : t("home.attachTag")}
+            disabled={pending.length >= MAX_ATTACHMENTS}
+            hitSlop={6}
+            onPress={chooseSource}
+            style={[styles.attach, !projectId && { opacity: 0.45 }]}
+          >
+            <Paperclip size={19} color={colors.muted} />
+          </Pressable>
           <TextInput
             ref={input}
             value={draft}
@@ -493,9 +560,9 @@ function HomeComposer({
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={t("home.send")}
-            disabled={!draft.trim() || send.isPending}
+            disabled={!canSend}
             onPress={submit}
-            style={[styles.send, (!draft.trim() || send.isPending) && { opacity: 0.5 }]}
+            style={[styles.send, !canSend && { opacity: 0.5 }]}
           >
             {send.isPending || (busy && !mention) ? <Spinner size={15} color="#ffffff" /> : <ArrowUp size={18} color="#ffffff" />}
           </Pressable>
@@ -538,6 +605,7 @@ function HomeMessageView({
             {message.body}
           </Text>
         </View>
+        {mention && <Attachments projectId={mention.projectId} attachments={message.attachments} />}
         {mention && (
           <TrackCard
             place={mention}
@@ -998,6 +1066,7 @@ const useStyles = makeStyles((colors) =>
     inputRow: { flexDirection: "row", alignItems: "flex-end", gap: 8 },
     input: { flex: 1, color: colors.fg, fontSize: 16, maxHeight: 140, paddingVertical: 6 },
     field: { borderWidth: 1, borderColor: colors.edge, borderRadius: 8, paddingHorizontal: 10, minHeight: 80, textAlignVertical: "top" },
+    attach: { width: 34, height: 34, alignItems: "center", justifyContent: "center" },
     send: { width: 34, height: 34, borderRadius: 17, backgroundColor: colors.send, alignItems: "center", justifyContent: "center" },
   }),
 );

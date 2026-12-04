@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { Decision } from "./decision";
-import { MessageId, MessageStats, ProjectId, ThreadId, ThreadNeeds, Timestamp } from "./models";
+import { MAX_ATTACHMENTS } from "./knowledge";
+import { Attachment, MessageId, MessageStats, ProjectId, ThreadId, ThreadNeeds, Timestamp } from "./models";
+import { FilePath } from "./paths";
 import { CliAccountId, RunnerId } from "./runner";
 import { CoordinatorCli } from "./settings";
 
@@ -98,11 +100,19 @@ export const HomeRelay = z.object({
 });
 export type HomeRelay = z.infer<typeof HomeRelay>;
 
-/** A person's message to the home chat; with `mention`, to that project's chat or thread instead of the home coordinator. */
-export const HomePost = z.object({
-  body: z.string().trim().min(1).max(MAX_HOME_MESSAGE),
-  mention: z.object({ projectId: ProjectId, threadId: ThreadId.optional() }).optional(),
-});
+/**
+ * A person's message to the home chat; with `mention`, to that project's chat or thread instead of the
+ * home coordinator. `attachments` are paths of files already uploaded to the tagged project; only a
+ * tagged message carries them, and with them the text may be empty.
+ */
+export const HomePost = z
+  .object({
+    body: z.string().trim().max(MAX_HOME_MESSAGE),
+    mention: z.object({ projectId: ProjectId, threadId: ThreadId.optional() }).optional(),
+    attachments: z.array(FilePath).max(MAX_ATTACHMENTS).default([]),
+  })
+  .refine((p) => p.attachments.length === 0 || p.mention, "Files go to a project: tag one")
+  .refine((p) => p.body.length > 0 || p.attachments.length > 0, "Write something or attach a file");
 export type HomePost = z.infer<typeof HomePost>;
 
 /** A thread named in a morning summary. */
@@ -140,6 +150,8 @@ export const HomeMessage = z.object({
   summary: HomeSummary.optional(),
   /** The person's messages only: tagged, so it went to this project's chat or thread rather than to the home coordinator. */
   mention: HomeMention.optional(),
+  /** Tagged messages only: the files that went with it, in the tagged project's files. */
+  attachments: z.array(Attachment).optional(),
   /** Agent messages only: an answer in a project, copied here (the body is its text). */
   relay: HomeRelay.optional(),
 });

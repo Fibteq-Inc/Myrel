@@ -896,19 +896,32 @@ export class ProjectAgent extends Agent<Env> {
    */
   async forwardFromHome(userId: string, body: string): Promise<Message> {
     const sent = await this.postFromHome(userId, body, null);
-    return sent!.message;
+    if ("error" in sent) throw new Error(sent.error);
+    return sent.message;
   }
 
   /**
    * A member's message from their home page, tagged with this project (threadId null: the project chat)
    * or one of its threads: theirs, marked as sent from home, taken like any other there. A finished
-   * thread picks up again. The first answer to it goes back to their home chat (answerHome). Null when
-   * the thread is gone. Callable over RPC.
+   * thread picks up again. `paths` are files already in the project, sent with it. The first answer to
+   * it goes back to their home chat (answerHome). An error when the thread or a file is gone. Callable
+   * over RPC.
    */
-  async postFromHome(userId: string, body: string, threadId: string | null): Promise<{ message: Message; threadTitle: string | null } | null> {
+  async postFromHome(
+    userId: string,
+    body: string,
+    threadId: string | null,
+    paths: string[] = [],
+  ): Promise<{ message: Message; threadTitle: string | null } | { error: string }> {
     const thread = threadId ? this.getThread(threadId) : null;
-    if (threadId && !thread) return null;
-    const message = this.sendMessage({ threadId, authorKind: "user", authorId: userId, body, via: "home" });
+    if (threadId && !thread) return { error: "That thread is gone." };
+    let attachments: Attachment[];
+    try {
+      attachments = this.knowledge.attachmentsFor(paths);
+    } catch (err) {
+      return { error: (err as Error).message };
+    }
+    const message = this.sendMessage({ threadId, authorKind: "user", authorId: userId, body, attachments, via: "home" });
     // Kept before the agent wakes, so its answer cannot come first.
     const waits = this.homeWaits().filter((w) => !(w.userId === userId && w.threadId === threadId));
     waits.push({ userId, threadId, afterSeq: message.seq, at: message.createdAt, messageId: message.id });
