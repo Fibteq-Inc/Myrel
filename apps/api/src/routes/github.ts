@@ -11,6 +11,7 @@ import {
   installationRepos,
 } from "../github/app";
 import { handlePullEvent } from "../github/pulls";
+import { handleRoutineEvent } from "../github/routine-events";
 import { safeReturnTo, signState, verifyState, verifyWebhook } from "../github/state";
 import { freshGithubGrant, readGrant, saveGithubRefresh } from "../github/grant";
 import { listUserInstallations, userRepoIds } from "../github/store";
@@ -38,6 +39,10 @@ export const githubRoutes = new Hono<AppEnv>()
     await handleWebhook(c.env.DB, event, payload);
     // A GitHub hiccup while reading CI must not fail the delivery; the next event catches up.
     await handlePullEvent(c.env, event, payload).catch((err) => reportError(c.env, "api", `github ${event} event`, err));
+    // Routines that run on GitHub events: after the answer, since an "only if" check asks a model.
+    c.executionCtx.waitUntil(
+      handleRoutineEvent(c.env, event, payload).catch((err) => reportError(c.env, "api", `github ${event} routine event`, err)),
+    );
     return c.json({ ok: true });
   })
   .use(requireUser)

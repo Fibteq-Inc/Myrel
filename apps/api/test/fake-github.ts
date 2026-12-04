@@ -43,6 +43,8 @@ export const fakeGithub = {
   commitPulls: {} as Record<string, { number: number; merged_at: string | null; base: { ref: string } }[]>,
   /** A commit's parents, by sha. */
   parents: {} as Record<string, string[]>,
+  /** The commits each branch has, by "owner/name#branch": a compare of the branch with one of them is identical/behind. */
+  branchCommits: {} as Record<string, string[]>,
   requests: [] as { method: string; url: string; body?: unknown; auth?: string }[],
   /** A second installation ("zeta", with repo 9): off unless a test opens it, as installs are read from `installations`. */
   otherInstallation: { id: 43, account: { login: "zeta", type: "Organization", avatar_url: "https://avatars.test/zeta" } },
@@ -277,6 +279,11 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const perPage = Number(url.searchParams.get("per_page") ?? 30);
     const from = (Number(url.searchParams.get("page") ?? 1) - 1) * perPage;
     return Response.json((issue.comment_list ?? []).slice(from, from + perPage));
+  }
+  const compare = url.pathname.match(/^\/repos\/([^/]+\/[^/]+)\/compare\/(.+)\.\.\.(.+)$/);
+  if (compare) {
+    const has = (fakeGithub.branchCommits[`${compare[1]}#${decodeURIComponent(compare[2]!)}`] ?? []).includes(decodeURIComponent(compare[3]!));
+    return Response.json({ status: has ? "behind" : "diverged" });
   }
   const repoMatch = url.pathname.match(/^\/repos\/([^/]+\/[^/]+)$/);
   if (repoMatch && method === "GET") {
