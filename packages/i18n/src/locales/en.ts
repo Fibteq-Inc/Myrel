@@ -142,6 +142,7 @@ export const en = {
   "home.mention.projects": "Projects",
   "home.mention.threads": "Where in {project}",
   "home.mention.projectChat": "Project chat",
+  "home.attachTag": "Tag a project to attach files",
   "home.mention.remove": "Remove the tag",
   "home.mention.placeholder": "Message to {project}…",
   "home.mention.sentChat": "Sent to {project}'s chat",

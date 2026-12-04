@@ -292,7 +292,7 @@ function FoldIfLong({ body, children }: { body: string; children: (body: string)
 const FOLD_LINES = 24;
 
 /** Files on a message, as chips that open the file's preview, like the web's. */
-function Attachments({ projectId, attachments }: { projectId: string; attachments?: Attachment[] }) {
+export function Attachments({ projectId, attachments }: { projectId: string; attachments?: Attachment[] }) {
   const { t, locale } = useI18n();
   const colors = useColors();
   const styles = useStyles();

@@ -1,7 +1,7 @@
 import { useT } from "@myrel/i18n/react";
 import { ApiError, codeLanguage } from "@myrel/client";
 import type { Attachment, ProjectFile } from "@myrel/protocol";
-import { useParams } from "@tanstack/react-router";
+import { useNavigate, useParams } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { Check, Copy, Download, File, FileCode, FileImage, FileText, LoaderCircle, Maximize2, Paperclip, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -68,12 +68,19 @@ export function FileIcon({ path, contentType, size = 15 }: { path: string; conte
 
 /**
  * Files on a message, as chips. A picture opens straight in the full-screen viewer (which leads
- * on to the files tab); other files open in the project's files tab.
+ * on to the files tab); other files open in the project's files tab. Outside a project's pages
+ * (the home chat), `project` says whose files they are.
  */
-export function AttachmentList({ attachments }: { attachments?: Attachment[] }) {
+export function AttachmentList({ attachments, project }: { attachments?: Attachment[]; project?: string }) {
   const { go } = useProjectView();
-  const { projectId } = useParams({ strict: false });
+  const navigate = useNavigate();
+  const params = useParams({ strict: false });
+  const projectId = project ?? params.projectId;
   const [viewing, setViewing] = useState<Attachment | null>(null);
+  const openInFiles = (path: string) =>
+    project
+      ? void navigate({ to: "/projects/$projectId", params: { projectId: project }, search: { view: "files", item: path } })
+      : go("files", { item: path });
   if (!attachments?.length) return null;
   return (
     <div className="flex flex-wrap gap-1.5">
@@ -87,7 +94,7 @@ export function AttachmentList({ attachments }: { attachments?: Attachment[] }) 
             onClose={() => setViewing(null)}
             onOpenInFiles={() => {
               setViewing(null);
-              go("files", { item: viewing.path });
+              openInFiles(viewing.path);
             }}
           />,
           document.body,
@@ -96,7 +103,7 @@ export function AttachmentList({ attachments }: { attachments?: Attachment[] }) 
         <button
           type="button"
           key={a.path}
-          onClick={() => (projectId && isImageFile(a.path, a.contentType) ? setViewing(a) : go("files", { item: a.path }))}
+          onClick={() => (projectId && isImageFile(a.path, a.contentType) ? setViewing(a) : openInFiles(a.path))}
           className="flex max-w-[260px] items-center gap-2 rounded-lg border border-edge bg-raised px-2.5 py-1.5 text-left text-[13px] text-fg hover:bg-hover"
         >
           <FileIcon path={a.path} contentType={a.contentType} />

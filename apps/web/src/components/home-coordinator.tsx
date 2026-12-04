@@ -1,16 +1,17 @@
 import { useT } from "@myrel/i18n/react";
-import { type HomeCard, type HomeChat, type HomeForward, type HomeMessage, type HomeSummary, type HomeSummaryThread, type HomeTrack, type HomeTrackThread, MAX_FORWARD_TEXT, MAX_HOME_MESSAGE, type Project } from "@myrel/protocol";
+import { type HomeCard, type HomeChat, MAX_ATTACHMENTS, type ProjectFile, type HomeForward, type HomeMessage, type HomeSummary, type HomeSummaryThread, type HomeTrack, type HomeTrackThread, MAX_FORWARD_TEXT, MAX_HOME_MESSAGE, type Project } from "@myrel/protocol";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { awaitingHomeAnswer, followingHomeTracks, HOME_TRACK_POLL, homeActivity, homeAnswers, homePlace, type LiveThreadRow, matchProjects, recentThreads, typedTag, withoutTag } from "@myrel/client";
 import { Link, useRouter } from "@tanstack/react-router";
-import { ArrowUp, ArrowUpRight, Check, ChevronUp, CircleAlert, CircleCheck, CircleDashed, CirclePause, CloudCog, LoaderCircle, MonitorOff, RotateCw, Send, Sunrise, X } from "lucide-react";
-import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { ArrowUp, ArrowUpRight, Check, Paperclip, ChevronUp, CircleAlert, CircleCheck, CircleDashed, CirclePause, CloudCog, LoaderCircle, MonitorOff, RotateCw, Send, Sunrise, X } from "lucide-react";
+import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api, homeCardsQuery, homeChatQuery, notificationsQuery, projectsQuery } from "../lib/api";
 import { Button, cn, errorMessage, GhostButton, MyrelMark, useRelativeTime } from "../lib/ui";
 import { DecisionCard } from "./chat/decision-card";
 import { MessageStatsLine } from "./chat/message-stats";
+import { AttachmentList, PendingAttachments } from "./files";
 import { LiveThreadList, liveThreadCount } from "./live-threads";
 import { ProjectBadge } from "./project-badge";
 
@@ -145,9 +146,9 @@ export function HomeCoordinator({ projects, header }: { projects: Project[]; hea
             projects={projects}
             mention={mention}
             onMention={setMention}
-            onSend={async (body, mention) => {
+            onSend={async (body, mention, attachments) => {
               pinned.current = true;
-              setChat(await api.postHome(body, mention));
+              setChat(await api.postHome(body, mention, attachments));
               if (mention) await refreshProjects();
             }}
           />
@@ -353,11 +354,30 @@ function HomeComposer({
   projects: Project[];
   mention: Mention | null;
   onMention: (mention: Mention | null) => void;
-  onSend: (body: string, mention?: { projectId: string; threadId?: string }) => Promise<void>;
+  onSend: (body: string, mention: { projectId: string; threadId?: string } | undefined, attachments: string[]) => Promise<void>;
 }) {
   const t = useT();
   const { data: notifications } = useQuery(notificationsQuery);
   const [draft, setDraft] = useState("");
+  // Files go to the tagged project: uploaded there as soon as they are picked, sent by path.
+  const [pending, setPending] = useState<{ id: string; name: string; file?: ProjectFile; error?: string }[]>([]);
+  const picker = useRef<HTMLInputElement>(null);
+  const uploading = pending.some((p) => !p.file && !p.error);
+  const ready = pending.flatMap((p) => (p.file ? [p.file.path] : []));
+  const projectId = mention?.project.id;
+  // A file uploaded to one project does not follow the tag to another.
+  useEffect(() => setPending([]), [projectId]);
+  const attach = (files: File[]) => {
+    if (!projectId) return;
+    for (const file of files.slice(0, MAX_ATTACHMENTS - pending.length)) {
+      const id = crypto.randomUUID();
+      setPending((list) => [...list, { id, name: file.name }]);
+      api.upload(projectId, file.name, file).then(
+        (uploaded) => setPending((list) => list.map((p) => (p.id === id ? { ...p, file: uploaded } : p))),
+        (err) => setPending((list) => list.map((p) => (p.id === id ? { ...p, error: errorMessage(err, t) } : p))),
+      );
+    }
+  };
   const [tag, setTag] = useState<{ start: number; query: string } | null>(null);
   const [threadsOpen, setThreadsOpen] = useState(false);
   const [active, setActive] = useState(0);
@@ -387,18 +407,27 @@ function HomeComposer({
   const open = picks.length > 0;
 
   const send = useMutation({
-    mutationFn: ({ body, mention }: { body: string; mention: Mention | null }) =>
-      onSend(body, mention ? { projectId: mention.project.id, ...(mention.thread && { threadId: mention.thread.id }) } : undefined),
+    mutationFn: ({ body, mention, attachments }: { body: string; mention: Mention | null; attachments: string[] }) =>
+      onSend(body, mention ? { projectId: mention.project.id, ...(mention.thread && { threadId: mention.thread.id }) } : undefined, attachments),
     onSuccess: () => {
       setDraft("");
       setMention(null);
+      setPending([]);
     },
   });
+  const canSend = (!!draft.trim() || (!!mention && ready.length > 0)) && !uploading && !send.isPending;
   const submit = (e?: FormEvent) => {
     e?.preventDefault();
-    const body = draft.trim();
-    if (body && !send.isPending) send.mutate({ body, mention });
+    if (canSend) send.mutate({ body: draft.trim(), mention, attachments: mention ? ready : [] });
   };
+
+  // Grows with the text, wrapped lines too, up to a cap; past it the box scrolls.
+  useLayoutEffect(() => {
+    const el = input.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+  }, [draft, mention]);
   const choose = (pick: Pick) => {
     if (!mention && tag) {
       // The typed @name gives way to the tag above the box.
@@ -450,7 +479,16 @@ function HomeComposer({
   };
 
   return (
-    <form onSubmit={submit} className="relative flex flex-col gap-1">
+    <form
+      onSubmit={submit}
+      className="relative flex flex-col gap-1"
+      onDragOver={(e) => projectId && e.preventDefault()}
+      onDrop={(e) => {
+        if (!projectId || e.dataTransfer.files.length === 0) return;
+        e.preventDefault();
+        attach([...e.dataTransfer.files]);
+      }}
+    >
       {open && (
         <ul
           id="home-mention-list"
@@ -506,7 +544,28 @@ function HomeComposer({
             </button>
           </span>
         )}
+        <PendingAttachments items={pending} onRemove={(id) => setPending((list) => list.filter((p) => p.id !== id))} />
         <div className="flex items-end gap-2">
+          <input
+            ref={picker}
+            type="file"
+            multiple
+            hidden
+            onChange={(e) => {
+              attach([...(e.target.files ?? [])]);
+              e.target.value = "";
+            }}
+          />
+          <button
+            type="button"
+            aria-label={projectId ? t("composer.attach") : t("home.attachTag")}
+            title={projectId ? t("composer.attach") : t("home.attachTag")}
+            disabled={!projectId || pending.length >= MAX_ATTACHMENTS}
+            onClick={() => picker.current?.click()}
+            className="flex size-8 flex-none items-center justify-center rounded-lg text-subtle hover:bg-hover hover:text-fg disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-subtle"
+          >
+            <Paperclip size={16} aria-hidden="true" />
+          </button>
           <label htmlFor="home-composer" className="sr-only">
             {t("home.placeholder")}
           </label>
@@ -516,20 +575,25 @@ function HomeComposer({
             value={draft}
             onChange={(e) => onChange(e.target.value, e.target.selectionStart)}
             onKeyDown={onKeyDown}
+            onPaste={(e) => {
+              if (!projectId || e.clipboardData.files.length === 0) return;
+              e.preventDefault();
+              attach([...e.clipboardData.files]);
+            }}
             onBlur={() => {
               setTag(null);
               setThreadsOpen(false);
             }}
             placeholder={mention ? t("home.mention.placeholder", { project: mention.project.name }) : t("home.placeholder")}
             maxLength={MAX_HOME_MESSAGE}
-            rows={Math.min(8, Math.max(1, draft.split("\n").length))}
+            rows={1}
             role="combobox"
             aria-expanded={open}
             aria-controls={open ? "home-mention-list" : undefined}
             aria-autocomplete="list"
             className="min-h-8 flex-1 resize-none bg-transparent py-1 text-[14px] text-fg outline-none placeholder:text-subtle"
           />
-          <Button type="submit" aria-label={t("home.send")} title={t("home.send")} disabled={!draft.trim() || send.isPending} className="size-8 flex-none p-0">
+          <Button type="submit" aria-label={t("home.send")} title={t("home.send")} disabled={!canSend} className="size-8 flex-none p-0">
             {send.isPending || (busy && !mention) ? <LoaderCircle size={15} className="animate-spin" aria-hidden="true" /> : <ArrowUp size={16} aria-hidden="true" />}
           </Button>
         </div>
@@ -568,6 +632,7 @@ function HomeMessageView({
           )}
           {message.body}
         </div>
+        {mention && <AttachmentList attachments={message.attachments} project={mention.projectId} />}
         {mention && <TrackCard place={mention} track={mention.track} answer={mention.messageId ? answers.get(mention.messageId) : undefined} projects={projects} />}
       </div>
     );

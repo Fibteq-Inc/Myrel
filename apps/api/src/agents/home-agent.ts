@@ -1,5 +1,6 @@
 import { createDb, schema } from "@myrel/db";
 import {
+  type Attachment,
   CLI_NAMES,
   type CliUsage,
   createId,
@@ -56,6 +57,8 @@ type MessageRow = {
   mention: string | null;
   /** JSON HomeRelay, or null: an answer in a project, copied here. */
   relay: string | null;
+  /** JSON Attachment[], or null: files that went with a tagged message. */
+  attachments: string | null;
   created_at: string;
 };
 
@@ -99,6 +102,7 @@ export class HomeAgent extends Agent<Env> {
     const columns = new Set(this.sql<{ name: string }>`PRAGMA table_info(messages)`.map((c) => c.name));
     if (!columns.has("mention")) this.sql`ALTER TABLE messages ADD COLUMN mention TEXT`;
     if (!columns.has("relay")) this.sql`ALTER TABLE messages ADD COLUMN relay TEXT`;
+    if (!columns.has("attachments")) this.sql`ALTER TABLE messages ADD COLUMN attachments TEXT`;
   }
 
   /** Nobody connects over WebSocket: the apps use the HTTP routes (routes/home.ts). */
@@ -171,17 +175,18 @@ export class HomeAgent extends Agent<Env> {
    * thread), it goes there instead, as theirs, after a membership check; no turn. Callable over RPC.
    */
   async post(input: HomePost): Promise<{ ok: true; chat: HomeChat } | { ok: false; error: string }> {
-    const { body, mention } = input;
+    const { body, mention, attachments } = input;
     if (mention) {
       const project = await findMembership(this.env, mention.projectId, this.userId);
       if (!project) return { ok: false, error: "You are not a member of that project." };
       const agent = await getAgentByName(this.env.PROJECT_AGENT, mention.projectId);
-      const sent = await agent.postFromHome(this.userId, body, mention.threadId ?? null);
-      if (!sent) return { ok: false, error: "That thread is gone." };
+      const sent = await agent.postFromHome(this.userId, body, mention.threadId ?? null, attachments);
+      if ("error" in sent) return { ok: false, error: sent.error };
       this.insert({
         authorKind: "user",
         body,
         mention: { projectId: project.id, projectName: project.name, threadId: mention.threadId ?? null, threadTitle: sent.threadTitle, messageId: sent.message.id },
+        attachments: sent.message.attachments,
       });
       return { ok: true, chat: this.chat() };
     }
@@ -269,13 +274,14 @@ export class HomeAgent extends Agent<Env> {
     summary?: HomeSummary;
     mention?: HomeMention;
     relay?: HomeRelay;
+    attachments?: Attachment[];
   }): void {
     const id = createId("message");
     const createdAt = new Date().toISOString();
     const json = (value: object | undefined) => (value ? JSON.stringify(value) : null);
-    this.sql`INSERT INTO messages (id, author_kind, body, forward, stats, summary, mention, relay, created_at)
+    this.sql`INSERT INTO messages (id, author_kind, body, forward, stats, summary, mention, relay, attachments, created_at)
       VALUES (${id}, ${input.authorKind}, ${input.body}, ${json(input.forward)}, ${json(input.stats)}, ${json(input.summary)},
-        ${json(input.mention)}, ${json(input.relay)}, ${createdAt})`;
+        ${json(input.mention)}, ${json(input.relay)}, ${input.attachments?.length ? JSON.stringify(input.attachments) : null}, ${createdAt})`;
   }
 
   private turnState(): HomeTurnState {
@@ -546,6 +552,7 @@ function toMessage(r: MessageRow): HomeMessage {
     ...(r.summary && { summary: JSON.parse(r.summary) as HomeSummary }),
     ...(r.mention && { mention: JSON.parse(r.mention) as HomeMention }),
     ...(r.relay && { relay: JSON.parse(r.relay) as HomeRelay }),
+    ...(r.attachments && { attachments: JSON.parse(r.attachments) as Attachment[] }),
   };
 }
 

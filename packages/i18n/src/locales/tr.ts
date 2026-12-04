@@ -139,6 +139,7 @@ export const tr: Catalog = {
   "home.mention.projects": "Projeler",
   "home.mention.threads": "{project} içinde nereye",
   "home.mention.projectChat": "Proje sohbeti",
+  "home.attachTag": "Dosya eklemek için bir proje etiketle",
   "home.mention.remove": "Etiketi kaldır",
   "home.mention.placeholder": "{project} projesine mesaj…",
   "home.mention.sentChat": "{project} sohbetine gönderildi",

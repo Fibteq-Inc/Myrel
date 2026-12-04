@@ -187,6 +187,27 @@ describe("home coordinator", () => {
     expect(homeTurns).toBe(0);
   });
 
+  it("sends files with a tagged message to that project, and only with one", async () => {
+    const token = await signUp();
+    const project = await newProject(token, "Bahçe");
+    setFakeModel(() => ({ text: "", toolCalls: [] }));
+    const upload = await api(`/api/projects/${project.id}/uploads?name=plan.png`, { token, method: "POST", body: "png" });
+    const { file } = (await upload.json()) as { file: { path: string; size: number; contentType: string } };
+    const send = (body: unknown) => api("/api/home/messages", { method: "POST", token, body: JSON.stringify(body) });
+
+    // Files only go to a tagged project, and only files that are in it.
+    expect((await send({ body: "Bak", attachments: [file.path] })).status).toBe(400);
+    expect((await send({ body: "", mention: { projectId: project.id } })).status).toBe(400);
+    expect((await send({ body: "Bak", mention: { projectId: project.id }, attachments: ["uploads/nope.png"] })).status).toBe(409);
+
+    // The text may be empty when files go along.
+    const chat = await json<HomeChat>(send({ body: "", mention: { projectId: project.id }, attachments: [file.path] }));
+    const [message] = await projectChat(project.id);
+    const attachment = { path: file.path, name: file.path.split("/").at(-1), size: file.size, contentType: file.contentType };
+    expect(message).toMatchObject({ authorKind: "user", body: "", via: "home", attachments: [attachment] });
+    expect(chat.messages.at(-1)).toMatchObject({ body: "", mention: { projectId: project.id, messageId: message!.id }, attachments: [attachment] });
+  });
+
   it("sends a message tagged with a thread into that thread, and brings its agent's answer back", async () => {
     const token = await signUp();
     const project = await newProject(token, "Bahçe");
