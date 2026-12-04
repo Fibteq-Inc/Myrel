@@ -1130,6 +1130,7 @@ export const en = {
   "files.copyTooLarge": "Over 2 MB, download it instead.",
   "files.openFullscreen": "Open full screen",
   "files.closeFullscreen": "Close full screen",
+  "files.openInFiles": "Open in Files",
   "files.zoomIn": "Zoom in",
   "files.zoomOut": "Zoom out",
   "files.actualSize": "Actual size",
