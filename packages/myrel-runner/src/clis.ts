@@ -267,6 +267,8 @@ const MCP_DOWN = new Set(["failed", "needs-auth"]);
 
 /** How long Claude Code waits on one Myrel tool call: the person may take a few minutes to answer. */
 const ASK_TIMEOUT_MS = 15 * 60 * 1000;
+/** How long a connector's tool call may take under Codex: long enough for a question to the person (a card waits up to ten minutes). */
+const CONNECTOR_TOOL_TIMEOUT_SEC = ASK_TIMEOUT_MS / 1000;
 /** How long Claude Code waits for an MCP server to start before going on without it. */
 const MCP_START_TIMEOUT_MS = 10_000;
 
@@ -498,7 +500,13 @@ const codex: CliAdapter = {
     // not read-only) fails instead of waiting, since nobody can answer there. People approve in
     // the thread, so Myrel's own servers and its connectors are pre-approved, like Claude Code's
     // --allowedTools.
-    const approve = (name: string) => ["-c", `mcp_servers.${name}.default_tools_approval_mode="approve"`];
+    // A connector may ask the person something mid-call (a card in the thread waits up to ten
+    // minutes), longer than Codex's own tool timeout of a minute.
+    const approve = (name: string) => [
+      "-c",
+      `mcp_servers.${name}.default_tools_approval_mode="approve"`,
+      ...(name === MYREL_MCP_SERVER ? [] : ["-c", `mcp_servers.${name}.tool_timeout_sec=${CONNECTOR_TOOL_TIMEOUT_SEC}`]),
+    ];
     const remote = (name: string, at: string) => [
       "-c",
       `mcp_servers.${name}.url=${JSON.stringify(at)}`,
