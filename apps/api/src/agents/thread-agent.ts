@@ -3583,8 +3583,8 @@ export class ThreadAgent extends Agent<Env> {
 
   /** Cancels a task on a person's request. Callable over RPC. */
   async cancelTask(taskId: string): Promise<{ ok: true } | { ok: false; error: string }> {
-    const row = this.runningTask();
-    if (!row || row.id !== taskId) return { ok: false, error: "This task is not running." };
+    const row = this.runningTaskById(taskId);
+    if (!row) return { ok: false, error: "This task is not running." };
     try {
       if (row.backend === "sandbox") {
         // The turn ends here at once, as the person asked, whatever the container does next: a run
@@ -3713,8 +3713,8 @@ export class ThreadAgent extends Agent<Env> {
 
   /** While a cloud turn runs: ends it when its sandbox no longer has it, else checks again later. */
   async sandboxCheck(payload: { taskId: string }): Promise<void> {
-    const row = this.runningTask();
-    if (!row || row.id !== payload.taskId || row.backend !== "sandbox") return;
+    const row = this.runningTaskById(payload.taskId);
+    if (!row || row.backend !== "sandbox") return;
     const sandbox = this.env.SANDBOX.getByName(this.getMeta("thread_id")!);
     if (await sandbox.running(row.id)) {
       // The plan's limits are checked as the turn goes, counting what it used so far, so one long turn
@@ -4121,6 +4121,16 @@ export class ThreadAgent extends Agent<Env> {
 
   private runningTask(): TaskRow | null {
     const [row] = this.sql<TaskRow>`SELECT * FROM tasks WHERE status = 'running' LIMIT 1`;
+    return row ?? null;
+  }
+
+  /**
+   * The given task, while it runs. Stop and the sandbox check name their task: looked up by id, they
+   * act on that one even when another run is (still) marked running, rather than on whichever row
+   * `runningTask` happens to return first.
+   */
+  private runningTaskById(taskId: string): TaskRow | null {
+    const [row] = this.sql<TaskRow>`SELECT * FROM tasks WHERE id = ${taskId} AND status = 'running'`;
     return row ?? null;
   }
 

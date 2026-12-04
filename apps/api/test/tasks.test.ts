@@ -163,6 +163,9 @@ describe("the cloud agent", () => {
       });
     const status = async (id: string) => (await threadAgent.getTasks()).find((t) => t.id === id)?.status;
 
+    // Another run still marked running (a turn a note started meanwhile): Stop and the check act on the
+    // run they name, not on whichever running row comes first.
+    await lost("task_aaa_other");
     await lost("task_stop");
     expect(await threadAgent.cancelTask("task_stop")).toEqual({ ok: true });
     expect(await status("task_stop")).toBe("cancelled");
