@@ -7,6 +7,8 @@ import {
   mergeOutline,
   mergeSearch,
   type OutlineEntry,
+  railEntries,
+  railFit,
   SEARCH_MAX,
   SEARCH_MIN,
   type SearchHit,
@@ -48,6 +50,8 @@ const FLASH = ["ring-2", "ring-accent", "ring-offset-4", "ring-offset-ground", "
 /** Height (px) each point of the strip takes at most, and the least before points share a line. */
 const TICK_GAP = 13;
 const MIN_GAP = 3;
+/** Height (px) of the scroll area the strip leaves free above and below it. */
+const RAIL_MARGIN = 112;
 /** Where in the scroll area (share of its height from the top) the message being read is taken. */
 const READING_LINE = 0.4;
 
@@ -405,7 +409,8 @@ export function ConversationFind({ source, scroller }: { source: FindSource; scr
       )}
       {entries.length > 1 && (
         <NavRail
-          entries={entries}
+          outline={entries}
+          olderOnServer={hasEarlier && !!outlineQuery.data?.older}
           hits={searching ? hits : []}
           me={source.me}
           names={source.names}
@@ -448,10 +453,12 @@ function isMac() {
 
 /**
  * The strip: one line per person's message, the viewer's own stronger, the one being read
- * brightest. Lines share a place when there are too many for the height.
+ * brightest. It covers recent messages only (railEntries), as many as can be told apart; a mark at
+ * its top says older ones were left out.
  */
 function NavRail({
-  entries,
+  outline,
+  olderOnServer,
   hits,
   me,
   names,
@@ -461,7 +468,9 @@ function NavRail({
   onJump,
   onDragTo,
 }: {
-  entries: OutlineEntry[];
+  outline: OutlineEntry[];
+  /** The server left out people's messages older than what it sent. */
+  olderOnServer: boolean;
   hits: SearchHit[];
   me: string;
   names: Names;
@@ -481,6 +490,11 @@ function NavRail({
   const [drag, setDrag] = useState(false);
   const [scrolling, setScrolling] = useState(false);
   const moved = useRef(false);
+  const maxHeight = Math.max(0, size.height - RAIL_MARGIN);
+  const { entries, older } = useMemo(() => {
+    const recent = railEntries(outline, Date.now(), railFit(maxHeight));
+    return { entries: recent.entries, older: recent.older || olderOnServer };
+  }, [outline, maxHeight, olderOnServer]);
 
   // The scroll area's size sets the strip's height. Where the messages leave no room beside them for
   // it (a narrow window, or a column beside a panel), it is thin; where even that would cover them,
@@ -524,7 +538,8 @@ function NavRail({
         if (e.seq > seq) break;
         id = e.id;
       }
-      setCurrent(id ?? entries[0]?.id ?? null);
+      // Reading above the strip's first message: no point is current, the mark at its top lights up.
+      setCurrent(id ?? (older && seq >= 0 ? null : (entries[0]?.id ?? null)));
     };
     const onScroll = () => {
       cancelAnimationFrame(frame);
@@ -540,12 +555,12 @@ function NavRail({
       cancelAnimationFrame(frame);
       clearTimeout(idle);
     };
-  }, [scroller, entries, seqOf]);
+  }, [scroller, entries, seqOf, older]);
 
   // The full strip takes 44px from the right edge (right-3, w-8).
   const narrow = size.width > 0 && (size.width < 640 || size.gutter < 44);
   const n = entries.length;
-  const railHeight = Math.max(0, Math.min(size.height - 112, (n - 1) * TICK_GAP));
+  const railHeight = Math.max(0, Math.min(maxHeight, (n - 1) * TICK_GAP));
   const lines = Math.max(1, Math.min(n, Math.floor(railHeight / MIN_GAP) + 1));
   // Matches per person's message: those from it up to the next one.
   const found = useMemo(() => {
@@ -593,9 +608,26 @@ function NavRail({
   // The thin strip takes 18px (right-0.5, w-4).
   const covers = size.width < 640 || size.gutter < 18;
   const visible = !narrow || !covers || scrolling || drag;
+  const railTop = `calc(50% - ${(railHeight + 16) / 2}px)`;
 
   return (
     <>
+      {older && (
+        <span
+          role="img"
+          aria-label={t("find.railOlder")}
+          title={t("find.railOlder")}
+          style={{ top: `calc(${railTop} - 14px)` }}
+          className={cn(
+            "absolute z-10 flex h-3.5 justify-end transition-opacity",
+            narrow ? "right-0.5 w-4 pr-1" : "right-3 w-8 pr-1.5",
+            visible ? "opacity-100" : "pointer-events-none opacity-0",
+            current === null ? "text-fg" : "text-subtle",
+          )}
+        >
+          <ChevronUp size={narrow ? 10 : 12} strokeWidth={2.5} aria-hidden="true" />
+        </span>
+      )}
       <div
         ref={rail}
         role="slider"

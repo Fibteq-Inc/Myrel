@@ -297,6 +297,7 @@ export const en = {
   "find.none": "No results",
   "find.searching": "Searching",
   "find.rail": "Go to a message in this conversation",
+  "find.railOlder": "The strip shows recent messages; scroll up or search for older ones",
   "find.you": "You",
   "find.later": "Show later messages",
   "find.toNewest": "Back to newest",

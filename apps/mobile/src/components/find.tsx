@@ -11,6 +11,8 @@ import {
   mergeOutline,
   mergeSearch,
   type OutlineEntry,
+  railEntries,
+  railFit,
   SEARCH_MAX,
   SEARCH_MIN,
 } from "@myrel/protocol";
@@ -163,6 +165,8 @@ export function useConversationFind(source: FindSource, scrollTo: (id: string) =
     go,
     close,
     entries,
+    /** The server left out people's messages older than what it sent. */
+    olderOnServer: hasEarlier && !!outline.data?.older,
     held: (id: string) => messages.some((m) => m.id === id),
     jumpTo: (entry: OutlineEntry) => void jump(entry.id, entry.seq, false),
     marked,
@@ -271,15 +275,19 @@ export function useScrolling() {
 
 /**
  * The strip at the right edge of the list: a line per person's message, oldest at the top, shown while
- * the list scrolls or the strip is held. Pressing and dragging previews the message under the finger;
- * letting go goes there (loading it first if it is not held).
+ * the list scrolls or the strip is held. It covers recent messages only (railEntries), as many as can
+ * be told apart; a mark at its top says older ones were left out. Pressing and dragging previews the
+ * message under the finger; letting go goes there (loading it first if it is not held).
  */
 export function FindRail({ find, scrolling, me, names }: { find: ConversationFindState; scrolling: boolean; me: string; names: Names }) {
   const t = useT();
   const colors = useColors();
   const styles = useStyles();
-  const { entries } = find;
   const [height, setHeight] = useState(0);
+  const { entries, older } = useMemo(() => {
+    const recent = railEntries(find.entries, Date.now(), railFit(height));
+    return { entries: recent.entries, older: recent.older || find.olderOnServer };
+  }, [find.entries, height, find.olderOnServer]);
   const [hover, setHover] = useState<number | null>(null);
   // The strip's top on the page: a touch's own position is relative to the line under the finger.
   const rail = useRef<ComponentRef<typeof View>>(null);
@@ -297,7 +305,7 @@ export function FindRail({ find, scrolling, me, names }: { find: ConversationFin
     return out;
   }, [find.hits, entries]);
   const n = entries.length;
-  // At most a line every 3px; more messages share one.
+  // At most a line every 3px; more messages share one (railFit keeps them further apart).
   const lines = Math.max(1, Math.min(n, Math.floor(height / 3)));
   const ticks = useMemo(() => {
     const out: { y: number; own: boolean; found: boolean; index: number }[] = [];
@@ -374,6 +382,11 @@ export function FindRail({ find, scrolling, me, names }: { find: ConversationFin
           measure();
         }}
       >
+        {older && (
+          <View pointerEvents="none" style={styles.older} accessibilityLabel={t("find.railOlder")}>
+            <ChevronUp size={11} strokeWidth={2.5} color={colors.subtle} />
+          </View>
+        )}
         {ticks.map((tick) => (
           <View
             key={tick.index}
@@ -449,6 +462,7 @@ const useStyles = makeStyles((colors) =>
     railFrame: { position: "absolute", top: 52, bottom: 64, right: 0, left: 0 },
     rail: { position: "absolute", top: 0, bottom: 0, right: 0, width: 26 },
     tick: { position: "absolute", right: 4, width: 10, height: 2, borderRadius: 1 },
+    older: { position: "absolute", top: -6, right: 3 },
     dot: { position: "absolute", left: -6, top: -1.5, width: 5, height: 5, borderRadius: 2.5, backgroundColor: colors.warn },
     preview: {
       position: "absolute",

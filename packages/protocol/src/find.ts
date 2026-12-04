@@ -19,6 +19,13 @@ export const RANGE_PAGE_SIZE = 1000;
 /** Messages a `since` page also brings from before the message jumped to. */
 export const RANGE_CONTEXT = 8;
 
+/** Days of people's messages the strip shows; older ones are reached by scrolling up or searching. */
+export const RAIL_DAYS = 30;
+/** People's messages the strip shows at least, however old, so a quiet conversation still has one. */
+export const RAIL_MIN = 20;
+/** Height (px) a point of the strip needs at least to be told apart and picked; more than fit leave the newest. */
+export const RAIL_GAP = 6;
+
 /** One person's message on the strip. */
 export type OutlineEntry = {
   id: string;
@@ -38,6 +45,8 @@ export type ConversationOutline = {
   entries: OutlineEntry[];
   /** The newest message the server looked at; newer ones come from what the device holds. */
   lastSeq: number;
+  /** People's messages older than `entries` were left out (see railEntries). */
+  older?: boolean;
 };
 
 /** A message a search found, with how many times. */
@@ -171,4 +180,27 @@ export function mergeSearch(held: FindableMessage[], query: string, server?: Con
   // A held message is judged by what is held (an edit may have taken the words out).
   const heldIds = new Set(held.map((m) => m.id));
   return [...server.hits.filter((h) => !heldIds.has(h.id)), ...mine].sort((a, b) => a.seq - b.seq);
+}
+
+/**
+ * The part of a strip it draws: people's messages of the last RAIL_DAYS days, at least the newest
+ * RAIL_MIN, and at most `fit` (the newest). A long conversation drawn whole squeezes thousands of
+ * points into one column, too close to tell apart or pick, so the strip covers recent work only.
+ */
+export function railEntries(
+  entries: OutlineEntry[],
+  now: number = Date.now(),
+  fit: number = Number.POSITIVE_INFINITY,
+): { entries: OutlineEntry[]; older: boolean } {
+  const since = now - RAIL_DAYS * 86_400_000;
+  let from = entries.length;
+  while (from > 0 && Date.parse(entries[from - 1]!.createdAt) >= since) from--;
+  from = Math.min(from, Math.max(0, entries.length - RAIL_MIN));
+  from = Math.max(from, entries.length - Math.max(2, Math.floor(fit)));
+  return { entries: from > 0 ? entries.slice(from) : entries, older: from > 0 };
+}
+
+/** How many points fit on a strip `height` px tall, RAIL_GAP apart. */
+export function railFit(height: number): number {
+  return Math.max(2, Math.floor(height / RAIL_GAP) + 1);
 }
