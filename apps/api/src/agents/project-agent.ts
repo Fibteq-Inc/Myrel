@@ -39,6 +39,7 @@ import {
   type PullRequest,
   type Reaction,
   type Routine,
+  ROUTINE_EVENTS_PER_HOUR,
   type RoutineSchedule,
   type RoutineTarget,
   type ServerEvent,
@@ -67,6 +68,8 @@ import { projectProvider } from "../keys";
 import { handleMcp, type ProviderResult, runLoop, type Tool } from "../llm";
 import { ArtifactError, ArtifactStore, type PublishInput } from "./artifact-store";
 import { listPullRequests } from "../github/pulls";
+import { ciOnBranch, matchRoutineEvent, onlyIfHolds, type RoutineGithubEvent, routineTrigger } from "../github/routine-events";
+import { listProjectRepos } from "../github/store";
 import { deliverNotification, excerpt } from "../notifications/deliver";
 import {
   type CoordinatorHost,
@@ -429,6 +432,15 @@ export class ProjectAgent extends Agent<Env> {
       schedule_id TEXT,
       created_by TEXT NOT NULL,
       created_at TEXT NOT NULL
+    )`;
+    // GitHub events a routine looked at (one row per routine and event key, so a redelivery or a
+    // second failed check on a commit does not run it twice); fired rows count against the hourly cap.
+    this.sql`CREATE TABLE IF NOT EXISTS routine_events (
+      routine_id TEXT NOT NULL,
+      key TEXT NOT NULL,
+      at TEXT NOT NULL,
+      fired INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (routine_id, key)
     )`;
   }
 
@@ -1287,14 +1299,14 @@ export class ProjectAgent extends Agent<Env> {
   /** Creates and arms a routine. Callable over RPC. Throws on a bad target or a time in the past. */
   async createRoutine(input: CreateRoutineInput, createdBy: string): Promise<Routine> {
     this.checkTarget(input.target);
-    this.checkSchedule(input.schedule);
+    const schedule = await this.checkSchedule(input.schedule);
     const id = createId("routine");
     const now = new Date().toISOString();
     // Its next run goes in with the row: arm() awaits the alarm before it writes, and a list read in
     // between must not show a new routine as unscheduled.
-    const nextRunAt = nextRun(input.schedule, null)?.toISOString() ?? null;
+    const nextRunAt = nextRun(schedule, null)?.toISOString() ?? null;
     this.sql`INSERT INTO routines (id, name, prompt, target, schedule, paused, next_run_at, run_count, created_by, created_at)
-      VALUES (${id}, ${input.name}, ${input.prompt}, ${JSON.stringify(input.target)}, ${JSON.stringify(input.schedule)},
+      VALUES (${id}, ${input.name}, ${input.prompt}, ${JSON.stringify(input.target)}, ${JSON.stringify(schedule)},
         0, ${nextRunAt}, 0, ${createdBy}, ${now})`;
     return this.arm(id);
   }
@@ -1306,13 +1318,14 @@ export class ProjectAgent extends Agent<Env> {
    * changes its prompt or target (`editedBy`) answers for it from then on: its runs work as them (see
    * fireRoutine). Re-arming computes the next run from the resulting schedule.
    */
-  async updateRoutine(id: string, patch: UpdateRoutineInput, editedBy?: string): Promise<Routine | null> {
+  async updateRoutine(id: string, input: UpdateRoutineInput, editedBy?: string): Promise<Routine | null> {
+    let patch = input;
     const current = this.getRoutine(id);
     if (!current) return null;
     const changed = <K extends keyof UpdateRoutineInput>(key: K) =>
       patch[key] !== undefined && JSON.stringify(patch[key]) !== JSON.stringify(current[key]);
     if (changed("target")) this.checkTarget(patch.target!);
-    if (changed("schedule")) this.checkSchedule(patch.schedule!);
+    if (changed("schedule")) patch = { ...patch, schedule: await this.checkSchedule(patch.schedule!) };
     const next = { ...current, ...patch };
     const by = editedBy && (changed("prompt") || changed("target")) ? editedBy : current.createdBy;
     this.sql`UPDATE routines SET name = ${next.name}, prompt = ${next.prompt}, target = ${JSON.stringify(next.target)},
@@ -1352,7 +1365,75 @@ export class ProjectAgent extends Agent<Env> {
     this.emit({ type: "routine.updated", routine: this.getRoutine(routine.id)! });
   }
 
-  private async fireRoutine(routine: Routine) {
+  /**
+   * trigger: what set off a routine that runs on GitHub events. A thread reads all of it, what people
+   * wrote included as outside text (`external` marks the thread); the project chat, which people
+   * read too, gets only the line on what happened, and the coordinator routes from there.
+   */
+  /**
+   * A GitHub event in one of the project's repositories (github/routine-events.ts): runs each active
+   * routine set up for it, once per event, after its "only if" check. Past ROUTINE_EVENTS_PER_HOUR
+   * runs in an hour a routine pauses and the project chat says why. Callable over RPC.
+   */
+  async githubEvent(event: RoutineGithubEvent): Promise<void> {
+    const now = Date.now();
+    this.sql`DELETE FROM routine_events WHERE at < ${new Date(now - 7 * 24 * 3600_000).toISOString()}`;
+    let onBranch: Map<string, Promise<boolean>> | null = null;
+    for (const routine of this.listRoutines()) {
+      const s = routine.schedule;
+      if (routine.paused || s.kind !== "event" || !matchRoutineEvent(s, event)) continue;
+      const fresh = this.sql<{ key: string }>`INSERT INTO routine_events (routine_id, key, at) VALUES (${routine.id}, ${event.key}, ${new Date().toISOString()})
+        ON CONFLICT DO NOTHING RETURNING key`;
+      if (!fresh.length) continue;
+      if (s.event === "ci_failed") {
+        const branch = s.branch ?? event.defaultBranch ?? event.branch!;
+        onBranch ??= new Map();
+        if (!onBranch.has(branch)) onBranch.set(branch, ciOnBranch(this.env, event, branch));
+        if (!(await onBranch.get(branch))) continue;
+      }
+      let unsure = false;
+      if (s.onlyIf) {
+        const llm = await projectProvider(this.env, this.name);
+        const holds = llm.ok
+          ? await onlyIfHolds(
+              meteredForTurn(llm.provider, this.env, {
+                projectId: this.name,
+                threadId: routine.target.kind === "thread" ? routine.target.threadId : null,
+                userId: routine.createdBy === "agent" ? null : routine.createdBy,
+                agent: routine.target.kind === "thread" ? "thread" : "coordinator",
+              }),
+              s.onlyIf,
+              event,
+            )
+          : null;
+        if (holds === false) continue;
+        // No clear answer: better a run too many (the hourly cap holds) than a missed one.
+        unsure = holds === null;
+      }
+      // The routine may have been paused or deleted while the checks above waited.
+      const current = this.getRoutine(routine.id);
+      if (!current || current.paused) continue;
+      const n = this.sql<{ n: number }>`SELECT COUNT(*) AS n FROM routine_events
+        WHERE routine_id = ${routine.id} AND fired = 1 AND at >= ${new Date(Date.now() - 3600_000).toISOString()}`[0]?.n ?? 0;
+      if (n >= ROUTINE_EVENTS_PER_HOUR) {
+        await this.updateRoutine(routine.id, { paused: true });
+        this.sendMessage({
+          threadId: null,
+          authorKind: "system",
+          authorId: ROUTINE_ID,
+          body: `⏸ ${routine.name} paused: GitHub events ran it ${n} times in the last hour, the most a routine may. Resume it from Routines once that is sorted out.`,
+        });
+        continue;
+      }
+      this.sql`UPDATE routine_events SET fired = 1 WHERE routine_id = ${routine.id} AND key = ${event.key}`;
+      const trigger = routineTrigger(event);
+      const note = unsure ? `\n(The "only if" check (${s.onlyIf}) got no clear answer from the model, so the routine ran anyway.)` : "";
+      await this.fireRoutine(current, { summary: event.summary, text: trigger.text + note, external: trigger.external });
+      this.emit({ type: "routine.updated", routine: this.getRoutine(routine.id)! });
+    }
+  }
+
+  private async fireRoutine(routine: Routine, trigger?: { summary: string; text: string; external?: string }) {
     const now = new Date().toISOString();
     this.sql`UPDATE routines SET last_run_at = ${now}, run_count = run_count + 1 WHERE id = ${routine.id}`;
     if (routine.target.kind === "thread") {
@@ -1363,7 +1444,8 @@ export class ProjectAgent extends Agent<Env> {
         // The run works for the routine's author, not for whoever wrote in the thread last: a member's
         // routine must not reach another member's own connectors or computer.
         const actor = routine.createdBy === "agent" ? undefined : routine.createdBy;
-        await this.wakeThread(thread.id, { kind: "routine", name: routine.name, prompt: routine.prompt, actor, reopened });
+        const prompt = trigger ? `${routine.prompt}\n\nWhat set it off on GitHub:\n${trigger.text}` : routine.prompt;
+        await this.wakeThread(thread.id, { kind: "routine", name: routine.name, prompt, actor, reopened, external: trigger?.external });
         return;
       }
       // The thread is gone: hand the run to the coordinator instead of dropping it.
@@ -1372,7 +1454,7 @@ export class ProjectAgent extends Agent<Env> {
       threadId: null,
       authorKind: "system",
       authorId: ROUTINE_ID,
-      body: `⏰ ${routine.name}\n\n${routine.prompt}`,
+      body: `⏰ ${routine.name}\n\n${routine.prompt}${trigger ? `\n\nGitHub: ${trigger.summary}` : ""}`,
     });
     await this.notifyCoordinator({ kind: "routine", messageId: post.id, routineId: routine.id, name: routine.name });
   }
@@ -1399,13 +1481,23 @@ export class ProjectAgent extends Agent<Env> {
     if (target.kind === "thread" && !this.getThread(target.threadId)) throw new Error("That thread does not exist.");
   }
 
-  private checkSchedule(schedule: RoutineSchedule) {
+  /**
+   * Throws on a schedule that can never run. An event routine's repository must be connected to the
+   * project; it is stored under the name the project knows it by.
+   */
+  private async checkSchedule(schedule: RoutineSchedule): Promise<RoutineSchedule> {
+    if (schedule.kind === "event") {
+      const repo = (await listProjectRepos(this.env.DB, this.name)).find((r) => r.fullName.toLowerCase() === schedule.repo.toLowerCase());
+      if (!repo) throw new Error(`${schedule.repo} is not connected to this project. Connect it first, then set up the routine.`);
+      return { ...schedule, repo: repo.fullName };
+    }
     if (schedule.kind === "once" && Date.parse(schedule.at) <= Date.now()) {
       throw new Error("That time is already in the past.");
     }
     if (schedule.kind === "cron" && !nextCronRun(schedule.cron, schedule.timezone, new Date())) {
       throw new Error("That cron expression never matches.");
     }
+    return schedule;
   }
 
   private defaultTimezone() {
@@ -2627,6 +2719,8 @@ function sameAsk(body: string): string {
  * ahead (one whose time passed while it was paused is finished, not fired late on resume or edit).
  */
 function nextRun(schedule: RoutineSchedule, lastRunAt: string | null): Date | null {
+  // An event routine has no time of its own: GitHub's webhook runs it (githubEvent).
+  if (schedule.kind === "event") return null;
   if (schedule.kind === "cron") return nextCronRun(schedule.cron, schedule.timezone, new Date());
   const at = new Date(schedule.at);
   if (at.getTime() <= Date.now()) return null;
@@ -2656,7 +2750,8 @@ export type ThreadWake =
   /** answered: the note answers the agent's question with this id (answer_question). */
   | { kind: "coordinator"; note: string; reopened?: boolean; forwardedFor?: string | null; answered?: string }
   /** actor: the person the routine works for (its author); none for one an agent made for its thread. */
-  | { kind: "routine"; name: string; prompt: string; actor?: string; reopened?: boolean }
+  /** external: the run quotes text from GitHub that marks the thread (see external.ts), named by where it came from. */
+  | { kind: "routine"; name: string; prompt: string; actor?: string; reopened?: boolean; external?: string }
   /**
    * Something happened on a pull request the thread opened (github/pulls.ts). settled: it was merged
    * or closed, which needs no turn of its own unless the thread's plan still has work.

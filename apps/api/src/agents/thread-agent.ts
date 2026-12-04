@@ -519,7 +519,7 @@ export class ThreadAgent extends Agent<Env> {
     if (reason.kind === "message" && reason.body !== undefined && (await this.answerExternalApproval(reason))) return;
     // One answer of several the person gives in turn waits for the others.
     if (reason.kind === "message" && reason.pick && !reason.edited && (await this.cardsStillOpen(reason.pick.messageId))) return;
-    if (reason.kind === "github" && reason.external) await this.markExternal(reason.external);
+    if ((reason.kind === "github" || reason.kind === "routine") && reason.external) await this.markExternal(reason.external);
     if (reason.kind === "coordinator") {
       const forwarded = reason.forwardedFor !== undefined;
       this.sql`INSERT INTO notes (body, created_at, forwarded, actor)

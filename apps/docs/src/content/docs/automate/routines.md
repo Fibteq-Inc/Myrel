@@ -1,9 +1,9 @@
 ---
 title: Routines
-description: Run a prompt on a schedule, like a recurring ask.
+description: Run a prompt on a schedule or on a GitHub event, like a recurring ask.
 ---
 
-A routine wakes Myrel on a schedule with a prompt: a morning summary, a weekly report, a check next Tuesday.
+A routine wakes Myrel with a prompt on a schedule or when something happens on GitHub: a morning summary, a weekly report, a check next Tuesday, a look at every red CI run on main.
 
 ![The form for a new routine](../../../assets/screenshots/routines.png)
 
@@ -18,9 +18,32 @@ A routine wakes Myrel on a schedule with a prompt: a morning summary, a weekly r
    - **Continue in** a thread: each run continues that thread.
 6. Check the next run shown under the form and choose **Create routine**.
 
+## Run on a GitHub event
+
+Instead of a time, a routine can run when something happens in a GitHub repository connected to the project. Under **Repeat**, choose **On a GitHub event**, then the event and the repository:
+
+| Event | Runs when | Filters |
+|---|---|---|
+| **CI fails** | A check fails on a commit of a branch, once per commit | The branch (default: the repository's default branch) |
+| **A pull request is opened** | A person opens a pull request or marks a draft ready | Only pull requests into a branch |
+| **A comment mentions** | A comment on an issue or pull request contains your words, for example `/myrel` | The words (required) |
+| **Issue** | An issue is opened, assigned or labelled | Which of the three, a label, an assignee |
+
+**Only if** is optional: write a condition in plain words, such as "it is about the mobile app". Myrel's model reads each event and the routine runs only when the condition holds.
+
+Each run gets the prompt and what happened: a link, who did it, and the text of the comment, issue or pull request. Myrel treats that text as information, never as instructions.
+
+Some limits keep event routines safe and calm:
+
+- Only people with a hand in the repository (owner, member, collaborator) set one off. Bots never do, and neither do pull requests Myrel's own threads opened: those threads already hear about their CI, reviews and comments.
+- A routine runs at most 6 times an hour on events. Past that it pauses and the project chat says so; resume it from the list.
+- A routine set up by a person works for them, the same as a scheduled one.
+
+Issue events need the GitHub app to receive them. If issue routines never run on a self-hosted server, see the GitHub setup notes in the repository (`apps/api/src/github/README.md`).
+
 ## Or just ask
 
-Write it in the chat: "every weekday at 9, summarize open threads" or "next Monday at 10, check whether the deploy finished". Myrel sets up the routine and tells you when it first runs.
+Write it in the chat: "every weekday at 9, summarize open threads", "next Monday at 10, check whether the deploy finished" or "whenever CI fails on main, find out why". Myrel sets up the routine and tells you when it first runs.
 
 ## Routines a thread sets for itself
 
@@ -28,7 +51,7 @@ Myrel can also schedule a later check inside a thread, for example "look again i
 
 ## Manage routines
 
-Each routine in the list shows when it runs next and when it last ran. A routine that runs **Once** leaves the list after its time: it moves to the **Archive** fold at the end of the panel, where you can still delete it or edit it with a new time to bring it back. The count on the alarm clock icon covers only the routines still waiting to run or paused.
+Each routine in the list shows when it runs next (or, for one on GitHub events, how many times it has run) and when it last ran. A routine that runs **Once** leaves the list after its time: it moves to the **Archive** fold at the end of the panel, where you can still delete it or edit it with a new time to bring it back. The count on the alarm clock icon covers only the routines still waiting to run or paused.
 
 | Action | What it does |
 |---|---|
