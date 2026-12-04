@@ -1,6 +1,7 @@
 import { createDb, schema } from "@myrel/db";
 import type { GithubInstallation, ProjectRepo } from "@myrel/protocol";
 import { and, eq } from "drizzle-orm";
+import { freshGithubGrant, type GrantEnv } from "./grant";
 import { type GithubApiRepo, type GithubEnv, githubConfigured, installationRepos, installationToken, type RepoPermissions, type UserInstallation } from "./app";
 
 const { githubAccounts, githubInstallations, githubInstallationUsers, githubUserRepos, projectRepos } = schema;
@@ -217,10 +218,12 @@ export type UserRepoResult = { ok: true; repo: GithubApiRepo; installationId: nu
  * one account's installation out of another's reach: Myrel's app could write to every repository it
  * is installed on, whoever asks.
  */
-export async function findUserRepo(env: GithubEnv & { DB: D1Database }, userId: string, fullName: string): Promise<UserRepoResult> {
+export async function findUserRepo(env: GrantEnv, userId: string, fullName: string): Promise<UserRepoResult> {
   const name = fullName.trim().toLowerCase();
+  // A reading too old to go by is read again with the person's refresh token, when Myrel has one.
+  const fresh = await freshGithubGrant(env, userId);
   const installs = await listUserInstallations(env.DB, userId);
-  if (!installs.length || (await githubGrantStale(env.DB, userId))) return { ok: false, reason: "github_reauth" };
+  if (!installs.length || !fresh) return { ok: false, reason: "github_reauth" };
   for (const install of installs) {
     const repos = await installationRepos(env, install.id).catch((err) => {
       console.warn("listing installation repos failed", install.id, err);
@@ -245,7 +248,7 @@ export type ConnectRepoResult =
  * was too long ago; not_installed: none of their installations covers the repository.
  */
 export async function connectRepoByName(
-  env: GithubEnv & { DB: D1Database },
+  env: GrantEnv,
   projectId: string,
   userId: string,
   fullName: string,

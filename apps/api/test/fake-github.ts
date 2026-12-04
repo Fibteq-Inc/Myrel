@@ -60,6 +60,9 @@ export const fakeGithub = {
   issuesOff: [] as string[],
   /** Whether installation 42 accepted the app's issues permission. */
   issuesGranted: true,
+  /** Whether sign-ins hand out refresh tokens (the app's user tokens expire), and the one GitHub honours now. */
+  issueRefresh: false,
+  refreshToken: null as string | null,
 };
 
 const realFetch = globalThis.fetch;
@@ -73,7 +76,18 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   fakeGithub.requests.push({ method, url: url.href, body, auth });
 
   if (url.href === "https://github.com/login/oauth/access_token") {
-    return body.code === "good-code" ? Response.json({ access_token: "user-token" }) : Response.json({ error: "bad_verification_code" });
+    // GitHub honours a refresh token once and hands out the next; errors come with HTTP 200.
+    const refresh = () => {
+      fakeGithub.refreshToken = `ghr_${crypto.randomUUID()}`;
+      return { refresh_token: fakeGithub.refreshToken, refresh_token_expires_in: 15_897_600 };
+    };
+    if (body.grant_type === "refresh_token") {
+      return fakeGithub.refreshToken && body.refresh_token === fakeGithub.refreshToken
+        ? Response.json({ access_token: "user-token", expires_in: 28_800, ...refresh() })
+        : Response.json({ error: "bad_refresh_token" });
+    }
+    if (body.code !== "good-code") return Response.json({ error: "bad_verification_code" });
+    return Response.json({ access_token: "user-token", ...(fakeGithub.issueRefresh && { expires_in: 28_800, ...refresh() }) });
   }
   if (url.pathname === "/app") return Response.json({ id: 1234, slug: "myrel-test" });
   if (url.pathname === "/user") return Response.json({ id: 9001, login: "octo" });

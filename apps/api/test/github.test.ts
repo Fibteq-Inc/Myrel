@@ -227,6 +227,39 @@ describe("project repositories", () => {
     expect((await api("/api/github/repos", { token })).status).toBe(409);
   });
 
+  it("reads an old GitHub sign-in again with its refresh token instead of asking", async () => {
+    fakeGithub.issueRefresh = true;
+    try {
+      const token = await signUp();
+      await connect(token);
+      const project = await createProject(token);
+      const me = ((await (await api("/api/auth/get-session", { token })).json()) as { user: { id: string } }).user.id;
+      // Only the sealed refresh token is kept, never a token in the clear.
+      const kept = await testEnv.DB.prepare("SELECT secret FROM github_user_tokens WHERE user_id = ?").bind(me).first<{ secret: string }>();
+      expect(kept?.secret).toMatch(/^v1:/);
+      expect(kept?.secret).not.toContain(fakeGithub.refreshToken!);
+      const age = () => testEnv.DB.prepare("UPDATE github_installation_users SET created_at = created_at - ? WHERE user_id = ?").bind(9 * 60 * 60 * 1000, me).run();
+      await age();
+      const before = fakeGithub.refreshToken;
+      const picker = await api("/api/github/repos", { token });
+      expect(picker.status).toBe(200);
+      expect(fakeGithub.refreshToken).not.toBe(before);
+      await age();
+      const add = await api(`/api/projects/${project.id}/repos`, { method: "POST", token, body: JSON.stringify({ installationId: 42, repoId: 7 }) });
+      expect(add.status).toBe(201);
+
+      // GitHub refusing the refresh token (revoked, say) ends it: the person signs in again.
+      fakeGithub.refreshToken = "revoked";
+      await age();
+      const stale = await api("/api/github/repos", { token });
+      expect(stale.status).toBe(409);
+      expect(await testEnv.DB.prepare("SELECT 1 FROM github_user_tokens WHERE user_id = ?").bind(me).first()).toBeNull();
+    } finally {
+      fakeGithub.issueRefresh = false;
+      fakeGithub.refreshToken = null;
+    }
+  });
+
   it("does not let users add repos from installations they cannot reach", async () => {
     const owner = await signUp();
     const project = await createProject(owner);

@@ -389,6 +389,23 @@ export const githubAccounts = sqliteTable("github_accounts", {
   updatedAt: timestamps.updatedAt,
 });
 
+/**
+ * The refresh token of a person's last GitHub sign-in, sealed (bound to the user), so Myrel can read
+ * their installations and repositories again without asking them to sign in (see github/grant.ts).
+ * Their access tokens are never kept.
+ */
+export const githubUserTokens = sqliteTable("github_user_tokens", {
+  userId: text("user_id")
+    .primaryKey()
+    .references(() => user.id, { onDelete: "cascade" }),
+  secret: text("secret").notNull(),
+  /** When GitHub said the refresh token stops working; null when it did not say. */
+  expiresAt: integer("expires_at", { mode: "timestamp_ms" }),
+  /** Until when one caller holds the renewal: GitHub honours a refresh token once. */
+  renewingUntil: integer("renewing_until", { mode: "timestamp_ms" }),
+  updatedAt: timestamps.updatedAt,
+});
+
 /** A repository connected to a project. `repoId` is GitHub's repository id, stable across renames. */
 export const projectRepos = sqliteTable(
   "project_repos",

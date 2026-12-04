@@ -184,17 +184,25 @@ export type UserInstallation = {
 };
 
 /** Trades the OAuth `code` from the callback for a user token. */
-export async function exchangeCode(env: GithubEnv, code: string): Promise<string> {
+export async function exchangeCode(
+  env: GithubEnv,
+  code: string,
+): Promise<{ access_token: string; refresh_token?: string; refresh_token_expires_in?: number }> {
   const res = await fetch("https://github.com/login/oauth/access_token", {
     method: "POST",
     headers: { accept: "application/json", "content-type": "application/json", "user-agent": "myrel" },
     body: JSON.stringify({ client_id: env.GITHUB_CLIENT_ID, client_secret: env.GITHUB_CLIENT_SECRET, code }),
   });
-  const data = (await res.json().catch(() => ({}))) as { access_token?: string; error_description?: string };
+  const data = (await res.json().catch(() => ({}))) as {
+    access_token?: string;
+    refresh_token?: string;
+    refresh_token_expires_in?: number;
+    error_description?: string;
+  };
   if (!res.ok || !data.access_token) {
     throw new GithubError(`GitHub sign-in failed: ${data.error_description ?? res.status}`, 400);
   }
-  return data.access_token;
+  return { ...data, access_token: data.access_token };
 }
 
 /** Installations of this app the signed-in GitHub user has access to. */

@@ -15,7 +15,7 @@ import { findUserRepo, listProjectRepos, projectRepoToken } from "./store";
  * gh cannot go around the tools or their card.
  */
 
-type IssuesEnv = GithubEnv & { DB: D1Database };
+type IssuesEnv = GithubEnv & { DB: D1Database; BETTER_AUTH_SECRET: string; KEY_ENCRYPTION_SECRET?: string };
 
 type User = { login: string; type?: string } | null;
 type ApiIssue = {
