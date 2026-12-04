@@ -1,5 +1,5 @@
-import { readdir, realpath, stat } from "node:fs/promises";
-import { homedir } from "node:os";
+import { mkdir, readdir, realpath, stat } from "node:fs/promises";
+import { homedir, platform } from "node:os";
 import { dirname, isAbsolute, join, parse } from "node:path";
 import type { RunnerDirListing } from "@myrel/protocol";
 
@@ -25,6 +25,31 @@ export async function listDirs(path?: string): Promise<RunnerDirListing> {
   listed.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
   const parent = dirname(target);
   return { path: target, parent: parent === target ? null : parent, home, dirs: listed.slice(0, MAX_DIRS) };
+}
+
+/**
+ * Makes a folder named `name` inside `parent`, from the folder picker, and returns its listing so
+ * the picker opens it. Only a single name is taken, never a path, and an existing folder is
+ * refused rather than reused.
+ */
+export async function createDir(parent: string, name: string): Promise<RunnerDirListing> {
+  const clean = name.trim();
+  if (!clean || clean === "." || clean === ".." || /[\\/\0]/.test(clean) || clean.length > 255) {
+    throw new Error("Give the new folder a name without / or \\.");
+  }
+  if (platform() === "win32" && /[<>:"|?*]|[. ]$/.test(clean)) {
+    throw new Error('A folder name on Windows cannot contain < > : " | ? * or end with a dot or space.');
+  }
+  const where = await realpath(checkAbsolute(parent)).catch(() => {
+    throw new Error(`${parent} does not exist on this computer.`);
+  });
+  const path = join(where, clean);
+  await mkdir(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "EEXIST") throw new Error(`${clean} already exists here.`);
+    if (error.code === "EACCES" || error.code === "EPERM") throw new Error(`This computer does not allow making folders in ${where}.`);
+    throw error;
+  });
+  return listDirs(path);
 }
 
 /**

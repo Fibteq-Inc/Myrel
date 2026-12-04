@@ -5,7 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { saveConfig } from "../src/config";
-import { listDirs, shareableFolder } from "../src/folders";
+import { createDir, listDirs, shareableFolder } from "../src/folders";
 import { checkPairing, type RunnerStatus, startRunner } from "../src/runner";
 import { launchdPlist, startupScript, systemdUnit, upgradeSystemdUnit } from "../src/service";
 
@@ -29,6 +29,26 @@ describe("listDirs", () => {
   it("starts at the home folder and refuses relative paths", async () => {
     expect((await listDirs()).path).toBe(await realpath(homedir()));
     await expect(listDirs("projects")).rejects.toThrow("not a full path");
+  });
+});
+
+describe("createDir", () => {
+  it("makes one folder inside the one being browsed and returns its listing", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "myrel-mkdir-")));
+    const made = await createDir(root, "  new app ");
+    expect(made).toMatchObject({ path: join(root, "new app"), parent: root, dirs: [] });
+    expect((await listDirs(root)).dirs.map((d) => d.name)).toEqual(["new app"]);
+  });
+
+  it("refuses paths, dot names, an existing folder and a missing parent", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "myrel-mkdir-")));
+    await mkdir(join(root, "taken"));
+    await expect(createDir(root, "a/b")).rejects.toThrow("without /");
+    await expect(createDir(root, "..")).rejects.toThrow("without /");
+    await expect(createDir(root, "   ")).rejects.toThrow("without /");
+    await expect(createDir(root, "taken")).rejects.toThrow("already exists");
+    await expect(createDir(join(root, "nope"), "x")).rejects.toThrow("does not exist");
+    await expect(createDir("relative", "x")).rejects.toThrow("not a full path");
   });
 });
 

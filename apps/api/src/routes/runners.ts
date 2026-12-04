@@ -4,6 +4,7 @@ import {
   isNewerRunner,
   PairRunnerInput,
   type PairRunnerResult,
+  RunnerDirCreateInput,
   RunnerFolderInput,
   type RunnerList,
   type RunnerPairingCode,
@@ -158,6 +159,17 @@ export const runnerRoutes = new Hono<AppEnv>()
     const result = await agent.listDirs(c.req.query("path") || undefined);
     if (!result.ok) return c.json({ error: "runner_failed", message: result.reason }, 409);
     return c.json(result.listing);
+  })
+  // Makes a new folder inside the one being browsed, from the folder picker. Only the computer's owner can.
+  .post("/:id/dirs", async (c) => {
+    const id = c.req.param("id");
+    const input = RunnerDirCreateInput.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return c.json({ error: "invalid_input", issues: input.error.issues }, 400);
+    if (!(await ownsRunner(c.env, id, c.get("user").id))) return c.json({ error: "not_found" }, 404);
+    const agent = await getAgentByName(c.env.RUNNER_AGENT, id);
+    const result = await agent.createDir(input.data.path, input.data.name);
+    if (!result.ok) return c.json({ error: "runner_failed", message: result.reason }, 409);
+    return c.json(result.listing, 201);
   })
   // Shares a folder on the computer, as `myrel-runner share` would.
   .post("/:id/folders", async (c) => {

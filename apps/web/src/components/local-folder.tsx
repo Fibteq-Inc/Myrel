@@ -2,116 +2,59 @@ import { useT } from "@myrel/i18n/react";
 import { CLI_NAMES, type CliId, type Project, type ProjectWorkspace } from "@myrel/protocol";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { ChevronDown, Cloud, Folder, FolderPlus, Laptop } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Cloud, Folder, FolderPlus, Laptop } from "lucide-react";
+import { useState } from "react";
 import { api, runnersQuery, workspaceQuery, workspacesQuery } from "../lib/api";
 import { useFormat } from "../lib/format";
 import { Button, errorMessage, GhostButton } from "../lib/ui";
 import { FolderPicker, folderPickerBlocker } from "./folder-picker";
+import { useOpenProjectSettings } from "./project-settings-dialog";
 import { memoryLow, OnlineDot, RunnerIcon, usageSummary } from "./runners";
 
-/** Header control: the project's local folder and whether its computer is connected; owners can change it. */
+/**
+ * Header control: the project's local folder and whether its computer is online, at a glance. It opens
+ * the Work tab of the project's settings, where the folders are listed and changed.
+ */
 export function WorkspaceButton({ project }: { project: Project }) {
   const t = useT();
+  const openSettings = useOpenProjectSettings();
   const { data: workspace, isPending } = useQuery(workspaceQuery(project.id));
   const { data: workspaces = [] } = useQuery({ ...workspacesQuery(project.id), enabled: !!workspace });
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const close = (e: MouseEvent | KeyboardEvent) => {
-      if (e instanceof KeyboardEvent ? e.key === "Escape" : !ref.current?.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener("mousedown", close);
-    document.addEventListener("keydown", close);
-    return () => {
-      document.removeEventListener("mousedown", close);
-      document.removeEventListener("keydown", close);
-    };
-  }, [open]);
 
   if (isPending) return null;
   const canEdit = project.role === "owner" || project.role === "admin";
   if (!workspace && !canEdit) return null;
 
   return (
-    <div ref={ref} className="relative">
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-haspopup="dialog"
-        onClick={() => setOpen((o) => !o)}
-        title={
-          workspace
-            ? t("localFolder.pathOn", { path: workspace.path, computer: workspace.runnerName })
-            : t("localFolder.cloudHint")
-        }
-        className="flex h-8 max-w-[260px] items-center gap-2 rounded-lg border border-edge bg-raised px-2.5 text-[13px] text-fg hover:bg-hover"
-      >
-        {workspace ? (
-          <>
-            <OnlineDot online={workspace.online} />
-            <Folder size={14} className="flex-none text-muted" aria-hidden="true" />
-            <span className="truncate">{folderName(workspace.path)}</span>
-            {workspaces.length > 1 && (
-              <span className="flex-none text-xs text-subtle" title={t("localFolder.computers", { count: workspaces.length })}>
-                +{workspaces.length - 1}
-              </span>
-            )}
-            <span className="sr-only">{workspace.online ? t("localFolder.connected") : t("localFolder.computerOffline")}</span>
-          </>
-        ) : (
-          <>
-            <Cloud size={14} className="flex-none text-muted" aria-hidden="true" />
-            <span className="hidden sm:inline">{t("localFolder.cloud")}</span>
-          </>
-        )}
-        <ChevronDown size={13} className="flex-none text-subtle" aria-hidden="true" />
-      </button>
-      {open && (
-        <div
-          role="dialog"
-          aria-label={t("localFolder.title")}
-          className="absolute right-0 top-10 z-20 w-[min(360px,calc(100vw-2rem))] rounded-xl border border-edge bg-raised p-4 shadow-2xl shadow-shadow"
-        >
-          {canEdit ? (
-            <WorkspaceForm project={project} workspace={workspace ?? null} onDone={() => setOpen(false)} />
-          ) : (
-            workspace && (
-              <div className="flex flex-col gap-4">
-                {(workspaces.length ? workspaces : [workspace]).map((w) => (
-                  <WorkspaceSummary key={w.runnerId} workspace={w} several={workspaces.length > 1} />
-                ))}
-              </div>
-            )
+    <button
+      type="button"
+      onClick={() => openSettings("work")}
+      title={
+        workspace
+          ? t("localFolder.pathOn", { path: workspace.path, computer: workspace.runnerName })
+          : t("localFolder.cloudHint")
+      }
+      className="flex h-8 max-w-[260px] items-center gap-2 rounded-lg border border-edge bg-raised px-2.5 text-[13px] text-fg hover:bg-hover"
+    >
+      {workspace ? (
+        <>
+          <OnlineDot online={workspace.online} />
+          <Folder size={14} className="flex-none text-muted" aria-hidden="true" />
+          <span className="truncate">{folderName(workspace.path)}</span>
+          {workspaces.length > 1 && (
+            <span className="flex-none text-xs text-subtle" title={t("localFolder.computers", { count: workspaces.length })}>
+              +{workspaces.length - 1}
+            </span>
           )}
-        </div>
+          <span className="sr-only">{workspace.online ? t("localFolder.connected") : t("localFolder.computerOffline")}</span>
+        </>
+      ) : (
+        <>
+          <Cloud size={14} className="flex-none text-muted" aria-hidden="true" />
+          <span className="hidden sm:inline">{t("localFolder.cloud")}</span>
+        </>
       )}
-    </div>
-  );
-}
-
-function WorkspaceSummary({ workspace, several = false }: { workspace: ProjectWorkspace; several?: boolean }) {
-  const t = useT();
-  const format = useFormat();
-  return (
-    <div className="flex flex-col gap-1.5 text-[13px]">
-      <span className="font-mono text-[12.5px]">{workspace.path}</span>
-      {workspace.folders.map((f) => (
-        <span key={f} className="font-mono text-[12.5px] text-muted">
-          {f}
-        </span>
-      ))}
-      <span className="flex items-center gap-1.5 text-subtle">
-        <OnlineDot online={workspace.online} />
-        {workspace.runnerName} · {CLI_NAMES[workspace.cli] ?? workspace.cli} · {workspace.online ? t("localFolder.connected") : t("localFolder.offline")}
-        {several && workspace.isDefault && ` · ${t("localFolder.default")}`}
-      </span>
-      {workspace.online && workspace.stats && (
-        <span className={`pl-3.5 text-xs tabular-nums ${memoryLow(workspace.stats) ? "text-bad" : "text-subtle"}`}>{usageSummary(workspace.stats, t, format)}</span>
-      )}
-    </div>
+    </button>
   );
 }
 

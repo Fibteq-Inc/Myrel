@@ -38,8 +38,9 @@ function useRefreshFolders(projectId: string) {
 }
 
 /**
- * The folders on the person's computer the project's agent may work in: its main folder and any
- * others, as in the web's Folders tab. Anything outside them, Claude Code asks about in the thread first.
+ * The folders on the person's computers the project's agent may work in: on each computer in the
+ * project, its main folder and any others, as in the web's Work tab. Anything outside them, Claude
+ * Code asks about in the thread first. Members who cannot change them still see every computer.
  */
 export function FolderSettings({ project, canManage }: { project: Project; canManage: boolean }) {
   const t = useT();
@@ -48,18 +49,26 @@ export function FolderSettings({ project, canManage }: { project: Project; canMa
   const styles = useStyles();
   const { api, server } = useSession();
   const refresh = useRefreshFolders(project.id);
-  const { data: workspace, isPending } = useQuery({ queryKey: workspaceQueryKey(server, project.id), queryFn: () => api.getWorkspace(project.id) });
+  const { data: workspaces = [], isPending } = useQuery({
+    queryKey: [...workspaceQueryKey(server, project.id), "all"],
+    queryFn: () => api.getWorkspaces(project.id),
+  });
   const { data: runners = [] } = useQuery({ queryKey: runnersQueryKey(server), queryFn: () => api.listRunners(), enabled: canManage });
-  // connect: the main folder form; pick: browsing for another folder.
-  const [mode, setMode] = useState<"idle" | "connect" | "pick">("idle");
+  // connect: the folder form, on the computer it was opened from; pick: browsing for another folder on one computer.
+  const [mode, setMode] = useState<
+    { kind: "idle" } | { kind: "connect"; workspace: ProjectWorkspace | null } | { kind: "pick"; runnerId: string }
+  >({ kind: "idle" });
   const add = useMutation({
-    mutationFn: (path: string) => api.addWorkspaceFolder(project.id, path),
+    mutationFn: ({ path, runnerId }: { path: string; runnerId: string }) => api.addWorkspaceFolder(project.id, path, runnerId),
     onSuccess: async () => {
-      setMode("idle");
+      setMode({ kind: "idle" });
       await refresh();
     },
   });
-  const remove = useMutation({ mutationFn: (path: string) => api.removeWorkspaceFolder(project.id, path), onSuccess: refresh });
+  const remove = useMutation({
+    mutationFn: ({ path, runnerId }: { path: string; runnerId: string }) => api.removeWorkspaceFolder(project.id, path, runnerId),
+    onSuccess: refresh,
+  });
 
   if (isPending) {
     return (
@@ -70,92 +79,110 @@ export function FolderSettings({ project, canManage }: { project: Project; canMa
   }
   const hint = canManage ? t("projectFolders.description") : `${t("projectFolders.description")} ${t("projectFolders.readOnly")}`;
 
-  if (!workspace || mode === "connect") {
+  if (workspaces.length === 0 || mode.kind === "connect") {
     return (
       <Section title={t("projectFolders.title")} hint={hint}>
-        {mode === "connect" ? (
-          <WorkspaceForm project={project} workspace={workspace ?? null} onDone={() => setMode("idle")} />
+        {mode.kind === "connect" ? (
+          <WorkspaceForm project={project} workspace={mode.workspace} onDone={() => setMode({ kind: "idle" })} />
         ) : (
           <View style={{ gap: 10 }}>
             <Text style={styles.sub}>{t("projectFolders.cloud")}</Text>
-            {canManage && <Button onPress={() => setMode("connect")}>{t("projectFolders.connect")}</Button>}
+            {canManage && <Button onPress={() => setMode({ kind: "connect", workspace: null })}>{t("projectFolders.connect")}</Button>}
           </View>
         )}
       </Section>
     );
   }
 
-  const runner = runners.find((r) => r.id === workspace.runnerId);
-  const blocker = runner ? folderPickerBlocker(runner, t) : null;
-  const cli = CLI_NAMES[workspace.cli] ?? workspace.cli;
-  const confirmRemove = (path: string) =>
+  const several = workspaces.length > 1;
+  const main = workspaces.find((w) => w.isDefault) ?? workspaces[0]!;
+  const mainCli = CLI_NAMES[main.cli] ?? main.cli;
+  const confirmRemove = (path: string, runnerId: string) =>
     Alert.alert(t("projectFolders.remove", { path }), undefined, [
       { text: t("mobile.cancel"), style: "cancel" },
-      { text: t("members.remove"), style: "destructive", onPress: () => remove.mutate(path) },
+      { text: t("members.remove"), style: "destructive", onPress: () => remove.mutate({ path, runnerId }) },
     ]);
+  const picking = mode.kind === "pick" ? runners.find((r) => r.id === mode.runnerId) : undefined;
 
   return (
     <Section title={t("projectFolders.title")} hint={hint}>
-      <View style={styles.row}>
-        <Folder size={16} color={colors.muted} />
-        <View style={{ flex: 1, gap: 2 }}>
-          <View style={styles.titleLine}>
-            <OnlineDot online={workspace.online} />
-            <Text style={styles.name} numberOfLines={1}>
-              {folderName(workspace.path)}
-            </Text>
+      {several && <Text style={[styles.sub, { marginBottom: 4 }]}>{t("localFolder.severalHint")}</Text>}
+      {workspaces.map((workspace, i) => {
+        // Folders are browsed through the computer's runner, so only its owner adds them.
+        const runner = runners.find((r) => r.id === workspace.runnerId);
+        const blocker = runner ? folderPickerBlocker(runner, t) : null;
+        const cli = CLI_NAMES[workspace.cli] ?? workspace.cli;
+        return (
+          <View key={workspace.runnerId} style={i > 0 && styles.computer}>
+            <View style={styles.row}>
+              <Folder size={16} color={colors.muted} />
+              <View style={{ flex: 1, gap: 2 }}>
+                <View style={styles.titleLine}>
+                  <OnlineDot online={workspace.online} />
+                  <Text style={[styles.name, { flexShrink: 1 }]} numberOfLines={1}>
+                    {folderName(workspace.path)}
+                  </Text>
+                  {several && workspace.isDefault && <Text style={styles.badge}>{t("localFolder.default")}</Text>}
+                </View>
+                <Text style={styles.sub}>
+                  {t("projectFolders.main")} · {t("projectFolders.mainHint", { computer: workspace.runnerName, cli })}
+                  {!workspace.online && ` · ${t("localFolder.offline")}`}
+                </Text>
+                {workspace.online && workspace.stats && (
+                  <Text style={[styles.sub, memoryLow(workspace.stats) && { color: colors.bad }]}>{usageSummary(workspace.stats, t, locale)}</Text>
+                )}
+                <FolderPath path={workspace.path} />
+              </View>
+              {canManage && (
+                <Pressable accessibilityRole="button" hitSlop={8} onPress={() => setMode({ kind: "connect", workspace })}>
+                  <Text style={styles.action}>{t("projectFolders.change")}</Text>
+                </Pressable>
+              )}
+            </View>
+            {workspace.folders.map((path) => (
+              <View key={path} style={styles.row}>
+                <Folder size={16} color={colors.subtle} />
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Text style={styles.name} numberOfLines={1}>
+                    {folderName(path)} <Text style={styles.sub}>{t("projectFolders.other")}</Text>
+                  </Text>
+                  <FolderPath path={path} />
+                </View>
+                {canManage && (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t("projectFolders.remove", { path })}
+                    hitSlop={8}
+                    disabled={remove.isPending}
+                    onPress={() => confirmRemove(path, workspace.runnerId)}
+                  >
+                    <X size={16} color={colors.subtle} />
+                  </Pressable>
+                )}
+              </View>
+            ))}
+            {canManage &&
+              runner &&
+              (blocker ? (
+                <Text style={[styles.sub, { marginTop: 4 }]}>{blocker}</Text>
+              ) : (
+                <Button variant="ghost" onPress={() => setMode({ kind: "pick", runnerId: workspace.runnerId })} style={{ marginTop: 4 }}>
+                  {several ? t("projectFolders.addOn", { computer: workspace.runnerName }) : t("projectFolders.add")}
+                </Button>
+              ))}
           </View>
-          <Text style={styles.sub}>
-            {t("projectFolders.main")} · {t("projectFolders.mainHint", { computer: workspace.runnerName, cli })}
-          </Text>
-          {workspace.online && workspace.stats && (
-            <Text style={[styles.sub, memoryLow(workspace.stats) && { color: colors.bad }]}>{usageSummary(workspace.stats, t, locale)}</Text>
-          )}
-          <FolderPath path={workspace.path} />
-        </View>
-        {canManage && (
-          <Pressable accessibilityRole="button" hitSlop={8} onPress={() => setMode("connect")}>
-            <Text style={styles.action}>{t("projectFolders.change")}</Text>
-          </Pressable>
-        )}
-      </View>
-      {workspace.folders.map((path) => (
-        <View key={path} style={styles.row}>
-          <Folder size={16} color={colors.subtle} />
-          <View style={{ flex: 1, gap: 2 }}>
-            <Text style={styles.name} numberOfLines={1}>
-              {folderName(path)} <Text style={styles.sub}>{t("projectFolders.other")}</Text>
-            </Text>
-            <FolderPath path={path} />
-          </View>
-          {canManage && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("projectFolders.remove", { path })}
-              hitSlop={8}
-              disabled={remove.isPending}
-              onPress={() => confirmRemove(path)}
-            >
-              <X size={16} color={colors.subtle} />
-            </Pressable>
-          )}
-        </View>
-      ))}
-      <Text style={[styles.sub, { marginTop: 4 }]}>
-        {workspace.cli === "claude" ? t("projectFolders.asksClaude") : t("projectFolders.asksOther", { cli })}
+        );
+      })}
+      <Text style={[styles.sub, { marginTop: 8 }]}>
+        {main.cli === "claude" ? t("projectFolders.asksClaude") : t("projectFolders.asksOther", { cli: mainCli })}
       </Text>
-      {canManage &&
-        runner &&
-        (blocker ? (
-          <Text style={[styles.sub, { marginTop: 4 }]}>{blocker}</Text>
-        ) : (
-          <Button variant="ghost" onPress={() => setMode("pick")} style={{ marginTop: 8 }}>
-            {t("projectFolders.add")}
-          </Button>
-        ))}
       {(add.error || remove.error) && <Notice tone="bad">{errorMessage(add.error ?? remove.error, t("common.error"))}</Notice>}
-      {mode === "pick" && runner && (
-        <FolderPicker runner={runner} onShared={(path) => add.mutate(path)} onCancel={() => setMode("idle")} />
+      {picking && (
+        <FolderPicker
+          runner={picking}
+          onShared={(path) => add.mutate({ path, runnerId: picking.id })}
+          onCancel={() => setMode({ kind: "idle" })}
+        />
       )}
     </Section>
   );
@@ -363,8 +390,12 @@ function FolderPicker({ runner, onShared, onCancel }: { runner: Runner; onShared
   // undefined: the computer's home folder.
   const [path, setPath] = useState<string | undefined>();
   const [typed, setTyped] = useState<string | null>(null);
+  // The new folder's name while one is being made here, null otherwise.
+  const [naming, setNaming] = useState<string | null>(null);
+  const canMake = runner.features.includes("mkdir");
+  const dirsKey = (at: string) => [...runnersQueryKey(server), runner.id, "dirs", at];
   const listing = useQuery({
-    queryKey: [...runnersQueryKey(server), runner.id, "dirs", path ?? ""],
+    queryKey: dirsKey(path ?? ""),
     queryFn: () => api.listRunnerDirs(runner.id, path),
     retry: false,
   });
@@ -376,14 +407,30 @@ function FolderPicker({ runner, onShared, onCancel }: { runner: Runner; onShared
     },
   });
 
+  // A new folder opens at once: its listing comes back with the answer.
+  const make = useMutation({
+    mutationFn: ({ parent, name }: { parent: string; name: string }) => api.createRunnerDir(runner.id, parent, name),
+    onSuccess: (made, { parent }) => {
+      queryClient.setQueryData(dirsKey(made.path), made);
+      void queryClient.invalidateQueries({ queryKey: dirsKey(parent) });
+      go(made.path);
+    },
+  });
+
   const current = listing.data;
   const shared = new Set(runner.folders.map((f) => f.path));
   // The home folder and the disk root are too broad to hand to a project.
   const tooBroad = !current || current.path === current.home || current.parent === null;
-  const go = (next: string | undefined) => {
+  function go(next: string | undefined) {
     setTyped(null);
+    setNaming(null);
     share.reset();
+    make.reset();
     setPath(next);
+  }
+  const create = () => {
+    const name = naming?.trim();
+    if (current && name && !make.isPending) make.mutate({ parent: current.path, name });
   };
   const label = current ? folderName(current.path) : "";
 
@@ -412,6 +459,20 @@ function FolderPicker({ runner, onShared, onCancel }: { runner: Runner; onShared
           <Pressable accessibilityRole="button" accessibilityLabel={t("folderPicker.homeLabel")} hitSlop={6} onPress={() => go(undefined)} style={styles.iconButton}>
             <House size={16} color={colors.fg} />
           </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("folderPicker.newFolderLabel")}
+            accessibilityState={{ selected: naming !== null, disabled: !current }}
+            hitSlop={6}
+            disabled={!current}
+            onPress={() => {
+              make.reset();
+              setNaming((n) => (n === null ? "" : null));
+            }}
+            style={[styles.iconButton, naming !== null && styles.chipOn, !current && { opacity: 0.4 }]}
+          >
+            <FolderPlus size={16} color={colors.fg} />
+          </Pressable>
           <Input
             accessibilityLabel={t("folderPicker.path")}
             value={typed ?? current?.path ?? path ?? ""}
@@ -421,6 +482,32 @@ function FolderPicker({ runner, onShared, onCancel }: { runner: Runner; onShared
             style={{ flex: 1, fontFamily: mono, fontSize: 13, minHeight: 40 }}
           />
         </View>
+
+        {naming !== null &&
+          (canMake ? (
+            <View style={styles.titleLine}>
+              <Input
+                accessibilityLabel={t("folderPicker.newFolderName")}
+                placeholder={t("folderPicker.newFolderName")}
+                value={naming}
+                autoFocus
+                maxLength={255}
+                onChangeText={(text) => {
+                  make.reset();
+                  setNaming(text);
+                }}
+                onSubmitEditing={create}
+                returnKeyType="done"
+                style={{ flex: 1, minHeight: 40 }}
+              />
+              <Button disabled={!naming.trim()} pending={make.isPending} onPress={create}>
+                {t("folderPicker.create")}
+              </Button>
+            </View>
+          ) : (
+            <Text style={styles.sub}>{t("folderPicker.mkdirUpdate", { command: "npx myrel-runner@latest update" })}</Text>
+          ))}
+        {make.error && <Notice tone="bad">{errorMessage(make.error, t("common.error"))}</Notice>}
 
         <ScrollView style={styles.list} keyboardShouldPersistTaps="handled">
           {listing.isPending ? (
@@ -504,6 +591,7 @@ function Choice({ checked, onPress, children }: { checked: boolean; onPress: () 
 const useStyles = makeStyles((colors) =>
   StyleSheet.create({
     center: { alignItems: "center", paddingVertical: 16 },
+    computer: { marginTop: 8, paddingTop: 8, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line },
     row: { flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 8 },
     titleLine: { flexDirection: "row", alignItems: "center", gap: 6 },
     heading: { color: colors.fg, fontSize: 15, fontWeight: "600" },
