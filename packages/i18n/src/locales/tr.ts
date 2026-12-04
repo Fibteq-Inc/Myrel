@@ -294,6 +294,7 @@ export const tr: Catalog = {
   "find.none": "Sonuç yok",
   "find.searching": "Aranıyor",
   "find.rail": "Bu konuşmada bir mesaja git",
+  "find.railOlder": "Şerit son mesajları gösteriyor; daha eskiler için yukarı kaydırın ya da arayın",
   "find.you": "Sen",
   "find.later": "Sonraki mesajları göster",
   "find.toNewest": "En yeniye dön",

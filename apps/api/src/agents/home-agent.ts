@@ -4,6 +4,7 @@ import {
   CLI_NAMES,
   type CliUsage,
   buildOutline,
+  railEntries,
   HOME_ME,
   type ConversationOutline,
   type ConversationSearch,
@@ -208,7 +209,9 @@ export class HomeAgent extends Agent<Env> {
   /** The strip beside the home chat: the person's messages. Callable over RPC. */
   outline(): ConversationOutline {
     const messages = this.findable(1200);
-    return { entries: buildOutline(messages, new Map(messages.map((m) => [m.id, m.length]))), lastSeq: messages.at(-1)?.seq ?? 0 };
+    // Only the part the strip draws goes out: a long chat would send thousands of points.
+    const { entries, older } = railEntries(buildOutline(messages, new Map(messages.map((m) => [m.id, m.length]))));
+    return { entries, lastSeq: messages.at(-1)?.seq ?? 0, older };
   }
 
   /**

@@ -1,5 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { buildOutline, findMatches, foldText, mergeOutline, mergeSearch, previewText, searchMessages, type FindableMessage } from "../src/find";
+import {
+  buildOutline,
+  type FindableMessage,
+  findMatches,
+  foldText,
+  mergeOutline,
+  mergeSearch,
+  type OutlineEntry,
+  previewText,
+  RAIL_DAYS,
+  RAIL_MIN,
+  railEntries,
+  railFit,
+  searchMessages,
+} from "../src/find";
 
 const msg = (seq: number, authorKind: string, body: string, extra: Partial<FindableMessage> = {}): FindableMessage => ({
   id: `m${seq}`,
@@ -89,5 +103,48 @@ describe("merging with the server", () => {
       { id: "m10", seq: 10, count: 1 },
     ]);
     expect(searchMessages(held, "OK")).toEqual([{ id: "m11", seq: 11, count: 1 }]);
+  });
+});
+
+describe("railEntries", () => {
+  const now = Date.parse("2026-12-04T12:00:00.000Z");
+  const day = 86_400_000;
+  // One person's message every hour back from now, oldest first.
+  const entries = (count: number, every = 3_600_000): OutlineEntry[] =>
+    Array.from({ length: count }, (_, i) => ({
+      id: `e${i}`,
+      seq: i + 1,
+      authorId: "u1",
+      createdAt: new Date(now - (count - 1 - i) * every).toISOString(),
+      text: `ask ${i}`,
+      length: 5,
+    }));
+
+  it("keeps the last days only", () => {
+    const all = entries(60, day);
+    const { entries: kept, older } = railEntries(all, now);
+    expect(kept).toHaveLength(RAIL_DAYS + 1);
+    expect(kept.at(-1)!.id).toBe("e59");
+    expect(older).toBe(true);
+  });
+  it("keeps at least the newest RAIL_MIN of a quiet conversation", () => {
+    const all = entries(RAIL_MIN + 5, 3 * day);
+    const { entries: kept, older } = railEntries(all, now);
+    expect(kept).toHaveLength(RAIL_MIN);
+    expect(kept[0]!.id).toBe("e5");
+    expect(older).toBe(true);
+  });
+  it("leaves a short conversation whole", () => {
+    const all = entries(5, 90 * day);
+    expect(railEntries(all, now)).toEqual({ entries: all, older: false });
+  });
+  it("keeps no more than fit, the newest", () => {
+    // A busy month: thousands of messages within the last days.
+    const all = entries(3000, 60_000);
+    const fit = railFit(600);
+    const { entries: kept, older } = railEntries(all, now, fit);
+    expect(kept).toHaveLength(fit);
+    expect(kept.at(-1)!.id).toBe("e2999");
+    expect(older).toBe(true);
   });
 });

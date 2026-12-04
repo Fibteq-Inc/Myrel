@@ -55,6 +55,7 @@ import {
   type ConversationOutline,
   type ConversationSearch,
   buildOutline,
+  railEntries,
   RANGE_CONTEXT,
   RANGE_PAGE_SIZE,
   SEARCH_MAX_HITS,
@@ -1159,10 +1160,9 @@ export class ProjectAgent extends Agent<Env> {
   conversationOutline(threadId: string | null): ConversationOutline {
     // The start of each message is all the strip shows; a long code block first still leaves enough.
     const messages = this.findable(threadId, 1200);
-    return {
-      entries: buildOutline(messages, new Map(messages.map((m) => [m.id, m.length]))),
-      lastSeq: messages.at(-1)?.seq ?? 0,
-    };
+    // Only the part the strip draws goes out: a long conversation would send thousands of points.
+    const { entries, older } = railEntries(buildOutline(messages, new Map(messages.map((m) => [m.id, m.length]))));
+    return { entries, lastSeq: messages.at(-1)?.seq ?? 0, older };
   }
 
   /** The messages of a conversation (null: the project chat) where `query` occurs. Callable over RPC. */
