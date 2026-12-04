@@ -105,7 +105,10 @@ What each command does:
 - `pnpm run deploy:preview` uploads a preview version with `wrangler versions upload`
   for every other branch. Previews share the production D1 database, so they
   never run migrations. A pull request that adds a migration only works in
-  preview after it reaches `main`.
+  preview after it reaches `main`. One that adds a Durable Object class (a new
+  tag under `migrations` in `wrangler.jsonc`) fails its preview build outright:
+  `wrangler versions upload` cannot apply a Durable Object migration, so only
+  the deploy from `main` can. Previews pass again after that deploy.
 
 Trigger the first build by pushing to `main` (or with **Retry build**). When it
 finishes, the Worker is live at `https://myrel.<your-subdomain>.workers.dev`.
