@@ -4,6 +4,7 @@ import { appPage } from "../src/lib/app-page";
 import { chosenOption, decisionState, parseDecision } from "../src/lib/decision";
 import { dataUrlBase64, displayName, fileKind } from "../src/lib/files";
 import { foldedStart, surelyLong } from "../src/lib/fold";
+import { formatDateTime, formatWeekday } from "../src/lib/format";
 import { notificationNavigation, notificationPath } from "../src/lib/push-target";
 import { unwrapHref, wrapHref } from "../src/lib/raw-href";
 import { secureKey } from "../src/lib/secure-key";
@@ -156,5 +157,20 @@ describe("appPage", () => {
     expect(appPage("https://myrel.test/devices")).toBe("https://myrel.test/devices?app");
     expect(appPage("https://myrel.test/settings/projects/p1?tab=github")).toBe("https://myrel.test/settings/projects/p1?tab=github&app");
     expect(appPage("https://myrel.test/privacy/#en")).toBe("https://myrel.test/privacy/?app#en");
+  });
+});
+
+describe("formatWeekday and formatDateTime", () => {
+  it("names weekdays from 0 = Sunday, with 7 as Sunday too", () => {
+    expect(formatWeekday(0, "en")).toBe("Sunday");
+    expect(formatWeekday(1, "en")).toBe("Monday");
+    expect(formatWeekday(7, "en")).toBe("Sunday");
+    expect(formatWeekday(1, "tr")).toBe("Pazartesi");
+  });
+
+  it("writes a local date and time on the 24-hour clock", () => {
+    const text = formatDateTime(new Date(2026, 9, 19, 9, 5).toISOString(), "en");
+    expect(text).toContain("Oct 19");
+    expect(text).toContain("09:05");
   });
 });

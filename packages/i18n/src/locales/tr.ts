@@ -1742,6 +1742,7 @@ export const tr: Catalog = {
   "routines.event.comment_mention": "Yorumda anma",
   "routines.event.issue": "Issue",
   "routines.event.security_alert": "Yeni güvenlik uyarısı",
+  "routines.severity": "Önem",
   "routines.severityAll": "Her önem",
   "routines.severityFrom": "{severity} ve üstü",
   "routines.severity.low": "Düşük",
@@ -1774,6 +1775,10 @@ export const tr: Catalog = {
   "routines.eventHint": "Yalnızca reponun üyeleri tetikler; botlar ve Myrel'in kendi PR'ları tetiklemez. Saatte en çok {count} kez çalışır, aşınca duraklar.",
   "routines.eventIncomplete": "Bir repo seç ve olayın alanlarını doldur.",
   "routines.eventRuns": { one: "GitHub olaylarında çalışır · 1 kez çalıştı", other: "GitHub olaylarında çalışır · {count} kez çalıştı" },
+  "routines.newTitle": "Yeni rutin",
+  "routines.nextRunAt": "Sonraki çalışma {date}",
+  "routines.lastRanAt": "son çalışma {date}",
+  "routines.dateTimeHint": "Yıl-ay-gün ve 24 saatlik saat, ör. 2026-12-31 09:00",
 
   // Connectors (MCP servers)
   "connectorInput.title": "{connector} soruyor",

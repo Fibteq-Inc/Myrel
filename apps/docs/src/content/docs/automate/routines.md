@@ -18,6 +18,8 @@ A routine wakes Myrel with a prompt on a schedule or when something happens on G
    - **Continue in** a thread: each run continues that thread.
 6. Check the next run shown under the form and choose **Create routine**.
 
+On the mobile app, open the project and tap the alarm clock icon at the top right, next to the settings icon. The **Routines** page lists the project's routines; tap **+** (or **New routine**) to create one, tap a routine to edit, run, pause, resume or delete it, or use the pause button on its row. The form has the same fields as on the web; a one-off time is typed as year-month-day and 24-hour time, for example `2026-12-31 09:00`.
+
 ## Run on a GitHub event
 
 Instead of a time, a routine can run when something happens in a GitHub repository connected to the project. Under **Repeat**, choose **On a GitHub event**, then the event and the repository:
