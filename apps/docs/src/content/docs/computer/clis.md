@@ -61,7 +61,7 @@ Then:
 - **How this thread works** lists **Claude Code · Personal** and **Claude Code · Work** under **CLI**, each with how much of its 5-hour limit is used.
 - **Project settings › Models on the computer** sets which account the project's threads use by default.
 - **Project settings › Model › Coordinator** sets which account the coordinator uses, when it works with Claude Code on that computer.
-- **Devices** shows each account's limits on its own, and its **CLIs** tab lists the accounts.
+- **Devices** shows each account's limits on its own.
 
 A thread that switches accounts starts a new Claude Code session, with the thread's history. A new account has none of your `~/.claude` settings or plugins. If an account is removed from the computer, the thread's next turn runs with Claude Code's own login and says so. Use accounts that are all yours: Claude's terms don't allow sharing a login with someone else. Needs runner 0.34.0 or newer.
 
