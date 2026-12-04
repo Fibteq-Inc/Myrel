@@ -43,6 +43,8 @@ export const fakeGithub = {
   commitPulls: {} as Record<string, { number: number; merged_at: string | null; base: { ref: string } }[]>,
   /** A commit's parents, by sha. */
   parents: {} as Record<string, string[]>,
+  /** When a commit was made, by sha; an unlisted one is a day old. */
+  commitDates: {} as Record<string, string>,
   requests: [] as { method: string; url: string; body?: unknown; auth?: string }[],
   /** A second installation ("zeta", with repo 9): off unless a test opens it, as installs are read from `installations`. */
   otherInstallation: { id: 43, account: { login: "zeta", type: "Organization", avatar_url: "https://avatars.test/zeta" } },
@@ -152,6 +154,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       created_at: new Date().toISOString(),
       user: { login: "fibteq[bot]" },
       head: { sha: `sha-${number}`, ref: body.head, repo: { full_name: repo } },
+      base: { ref: body.base ?? "main" },
     };
     fakeGithub.pulls[`${repo}#${number}`] = created;
     return Response.json(created, { status: 201 });
@@ -208,6 +211,11 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   }
   const commitPulls = url.pathname.match(/^\/repos\/[^/]+\/[^/]+\/commits\/([^/]+)\/pulls$/);
   if (commitPulls) return Response.json(fakeGithub.commitPulls[commitPulls[1]!] ?? []);
+  const commit = url.pathname.match(/^\/repos\/[^/]+\/[^/]+\/commits\/([^/]+)$/);
+  if (commit) {
+    const date = fakeGithub.commitDates[decodeURIComponent(commit[1]!)] ?? new Date(Date.now() - 86_400_000).toISOString();
+    return Response.json({ sha: commit[1], commit: { committer: { date } } });
+  }
   const gitCommit = url.pathname.match(/^\/repos\/[^/]+\/[^/]+\/git\/commits\/([^/]+)$/);
   if (gitCommit) return Response.json({ sha: gitCommit[1], parents: (fakeGithub.parents[gitCommit[1]!] ?? []).map((sha) => ({ sha })) });
   const contents = url.pathname.match(/^\/repos\/([^/]+\/[^/]+)\/contents\/?(.*)$/);

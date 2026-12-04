@@ -21,12 +21,17 @@ The thread picks the work up again by itself when:
 | On GitHub | What Myrel does |
 |---|---|
 | CI fails | Fixes it and pushes to the same branch |
+| CI passes after the thread waited for it | Finishes the thread, or starts a [code review](/work/code-review/) when that is on |
 | Someone requests changes | Makes the changes and pushes |
 | Someone comments or asks a question | Answers in the thread |
 | The pull request conflicts with its base branch | Brings the base branch in and resolves the conflicts |
 | It is merged or closed | Says so and finishes the thread |
 
 Review comments come from GitHub, not from you, so for anything beyond the pull request's scope Myrel checks with you first.
+
+## Not finished while CI is red
+
+A thread with an open pull request is not resolved while that pull request's CI is still running or failing on its latest commit. The agent ends its turn instead, and the thread picks the work up again when CI passes (or fails). A repository without CI is not held up.
 
 ## Closing a pull request
 

@@ -587,6 +587,78 @@ async function checkState(
   return { state: failed.length ? "failure" : pending ? "pending" : any ? "success" : null, failed, broken };
 }
 
+/** How long after a push CI may take to show its first check run before a commit counts as having none. */
+export const CI_START_GRACE_SEC = 120;
+
+/** A thread's open pull request whose CI is not green yet, which keeps the thread from resolving (see ciHolds). */
+export type CiHold = { pr: string; url: string; branch: string; state: "pending" | "failure"; failed: string[]; notStarted?: boolean };
+
+/**
+ * The thread's open pull requests whose CI is still running or red on their latest commit, read
+ * live from GitHub rather than from the stored state: the webhook for a push the agent just made may
+ * not have come yet, and a commit no workflow runs for would otherwise stay "pending" for good. A
+ * commit pushed moments ago in a repository that has CI, with no check run yet, counts as pending
+ * (notStarted) for CI_START_GRACE_SEC. A pull request GitHub cannot be asked about is left out, so a
+ * GitHub outage never keeps a thread from finishing. No CI at all: no hold.
+ */
+export async function ciHolds(env: PullsEnv, projectId: string, threadId: string): Promise<CiHold[]> {
+  const rows = await createDb(env.DB)
+    .select()
+    .from(pullRequests)
+    .where(and(eq(pullRequests.projectId, projectId), eq(pullRequests.threadId, threadId), eq(pullRequests.state, "open")));
+  const holds: CiHold[] = [];
+  for (const row of rows.slice(0, 5)) {
+    try {
+      const { token } = await installationToken(env, row.installationId, { repositoryIds: [row.repoId], permissions: { ...READ, contents: "read" } });
+      const pull = await githubFetch<ApiPull>(token, `/repos/${row.fullName}/pulls/${row.number}`);
+      if (pull.state !== "open") continue;
+      const checks = await checkState(token, row.fullName, pull.head.sha);
+      const pr = `${row.fullName}#${row.number}`;
+      const hold = { pr, url: row.url, branch: pull.head.ref };
+      if (checks.state === "failure" || checks.state === "pending") {
+        holds.push({ ...hold, state: checks.state, failed: checks.failed });
+      } else if (checks.state === null && (await ciStarting(token, row.fullName, pull))) {
+        holds.push({ ...hold, state: "pending", failed: [], notStarted: true });
+      }
+    } catch (err) {
+      console.warn("CI state not read", row.fullName, row.number, err);
+    }
+  }
+  return holds;
+}
+
+/** The commit was pushed less than CI_START_GRACE_SEC ago, and the repository runs CI on its base branch. */
+async function ciStarting(token: string, fullName: string, pull: ApiPull): Promise<boolean> {
+  const commit = await githubFetch<{ commit: { committer?: { date?: string } | null } }>(token, `/repos/${fullName}/commits/${pull.head.sha}`);
+  const at = Date.parse(commit.commit.committer?.date ?? "");
+  if (!Number.isFinite(at) || Date.now() - at > CI_START_GRACE_SEC * 1000) return false;
+  const base = await githubFetch<{ total_count: number }>(
+    token,
+    `/repos/${fullName}/commits/${encodeURIComponent(pull.base.ref)}/check-runs?per_page=1`,
+  );
+  return base.total_count > 0;
+}
+
+/** What resolve answers while ciHolds found some. */
+export function ciHoldNote(holds: CiHold[]): string {
+  const lines = holds.map((h) =>
+    h.state === "failure"
+      ? `- ${h.pr} (branch ${h.branch}): CI is red${h.failed.length ? ` (${h.failed.slice(0, 5).join(", ")})` : ""}.`
+      : `- ${h.pr} (branch ${h.branch}): CI ${h.notStarted ? "has not started yet on the latest commit" : "is still running"}.`,
+  );
+  const red = holds.some((h) => h.state === "failure");
+  return [
+    "Not resolved: the work is not finished while its pull request's CI is not green.",
+    ...lines,
+    red
+      ? "Fix what fails and push to the same branch; the failure details came (or come) as a GitHub event. If a check fails for a reason you cannot fix (it was cancelled, waits on a person, needs a secret), tell the person in one line."
+      : "",
+    "End your turn without resolving: Myrel wakes you once CI passes.",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
 /** A completed check run that failed in a way an agent can fix (BROKEN), as the webhook reports it. */
 type FailedRun = { id: number; name: string; conclusion: string; headSha: string; url?: string; app?: string };
 
@@ -771,6 +843,10 @@ export async function handlePullEvent(env: PullsEnv, event: string, payload: Pul
       } else if (changed && checks.state === "failure" && !checks.broken) {
         // Red from something that reports no failed run of its own, such as a commit status.
         await wake(env, row, `has failing CI on its latest commit: ${checks.failed.join(", ")}.`);
+      } else if (changed && checks.state === "success") {
+        // Green: the thread decides whether that needs it (it waits to resolve, or a code review starts).
+        const agent = await getAgentByName(env.THREAD_AGENT, row.threadId);
+        await agent.ciPassed(ciPassedOf(row, sha));
       }
     }
     const base = payload.repository?.default_branch;
@@ -912,6 +988,22 @@ async function save(env: PullsEnv, row: Row, set: Partial<Row>): Promise<Row> {
 async function broadcast(env: PullsEnv, projectId: string, pr: PullRequest) {
   const project = await getAgentByName(env.PROJECT_AGENT, projectId);
   await project.broadcastPullRequest(pr);
+}
+
+/** What a thread hears when CI turned green on its pull request's latest commit. */
+export type CiPassed = { pr: string; repo: string; number: number; url: string; title: string; branch: string; sha: string; event: string };
+
+function ciPassedOf(row: Row, sha: string): CiPassed {
+  return {
+    pr: `${row.fullName}#${row.number}`,
+    repo: row.fullName,
+    number: row.number,
+    url: row.url,
+    title: row.title,
+    branch: row.headRef,
+    sha,
+    event: `Pull request ${row.fullName}#${row.number} "${row.title}" (${row.url}, branch ${row.headRef}) passed CI on its latest commit (${sha.slice(0, 7)}).`,
+  };
 }
 
 async function wake(env: PullsEnv, row: Row, what: string, settled?: { pr: string; merged: boolean }, external?: string) {

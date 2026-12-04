@@ -82,12 +82,21 @@ export function GeneralSettings({ projectId, canManage }: { projectId: string; c
       </Section>
 
       <Section title={t("projectSettings.checks")} hint={t("projectSettings.checksDescription")}>
-        <VisualCheckToggle
+        <CheckToggle
+          title={t("projectSettings.visualCheck")}
+          hint={t("projectSettings.visualCheckHint")}
           on={s.visualCheck}
           disabled={!canManage || save.isPending}
           onChange={(visualCheck) => save.mutate({ visualCheck })}
         />
-        {s.visualCheck && (
+        <CheckToggle
+          title={t("projectSettings.codeReview")}
+          hint={t("projectSettings.codeReviewHint")}
+          on={s.codeReview}
+          disabled={!canManage || save.isPending}
+          onChange={(codeReview) => save.mutate({ codeReview })}
+        />
+        {(s.visualCheck || s.codeReview) && (
           <ProjectEvaluator projectId={projectId} value={s.checkModels} canManage={canManage} onChange={(checkModels) => save.mutate({ checkModels })} />
         )}
       </Section>
@@ -196,22 +205,33 @@ function ProjectEvaluator({
   );
 }
 
-/** The visual check's switch (ProjectSettings.visualCheck), with what it does; a change saves. */
-function VisualCheckToggle({ on, disabled, onChange }: { on: boolean; disabled: boolean; onChange: (on: boolean) => void }) {
-  const t = useT();
+/** A check's switch (ProjectSettings.visualCheck, codeReview), with what it does; a change saves. */
+function CheckToggle({
+  title,
+  hint,
+  on,
+  disabled,
+  onChange,
+}: {
+  title: string;
+  hint: string;
+  on: boolean;
+  disabled: boolean;
+  onChange: (on: boolean) => void;
+}) {
   const colors = useColors();
   const styles = useStyles();
   return (
     <View style={styles.toggle}>
       <View style={{ flex: 1, gap: 2 }}>
-        <Text style={styles.toggleTitle}>{t("projectSettings.visualCheck")}</Text>
-        <Text style={styles.label}>{t("projectSettings.visualCheckHint")}</Text>
+        <Text style={styles.toggleTitle}>{title}</Text>
+        <Text style={styles.label}>{hint}</Text>
       </View>
       <Switch
         value={on}
         disabled={disabled}
         onValueChange={onChange}
-        accessibilityLabel={t("projectSettings.visualCheck")}
+        accessibilityLabel={title}
         trackColor={{ false: colors.edge, true: colors.accent }}
         thumbColor={colors.raised}
       />

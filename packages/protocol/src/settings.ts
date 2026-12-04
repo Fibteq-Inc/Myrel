@@ -173,6 +173,13 @@ export const ProjectSettings = z.object({
   /** The CLIs that may judge its visual checks; empty: the person's own list, else any other CLI. Older servers never send it. */
   checkModels: CheckModels.default({}),
   /**
+   * Each new commit of a thread's pull request, once its CI is green, is read by a separate reviewer
+   * thread on another CLI than the one that wrote it (the evaluator list in checkModels picks it), at
+   * most two rounds; findings go back to the thread and stay in Myrel. Off by default. Older servers
+   * never send it.
+   */
+  codeReview: z.boolean().default(false),
+  /**
    * In a git repository, each thread works on the person's computer in its own worktree and branch, so
    * threads never change each other's files. Off: threads work in the project's folder itself (a game whose
    * editor watches it, say), one turn at a time on each computer while the others wait (folderQueue). On by
@@ -203,6 +210,7 @@ export const UpdateProjectSettingsInput = z.object({
   /** Replaces the defaults of the CLIs it names; a CLI with both null goes back to its own default. */
   cliModels: CliModelDefaults.optional(),
   visualCheck: z.boolean().optional(),
+  codeReview: z.boolean().optional(),
   /** Replaces the whole list. */
   checkModels: CheckModels.optional(),
   worktrees: z.boolean().optional(),
