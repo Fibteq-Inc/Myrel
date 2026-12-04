@@ -1,6 +1,16 @@
 import type { Translate } from "@myrel/i18n";
 import { useT } from "@myrel/i18n/react";
-import type { EventSchedule, GithubEventKind, IssueAction, Routine, RoutineScheduleInput, Thread, UpdateRoutineInputRaw } from "@myrel/protocol";
+import type {
+  EventSchedule,
+  GithubEventKind,
+  IssueAction,
+  Routine,
+  RoutineScheduleInput,
+  SecurityAlertSeverity,
+  SecurityAlertSource,
+  Thread,
+  UpdateRoutineInputRaw,
+} from "@myrel/protocol";
 import { nextCronRun, ROUTINE_EVENTS_PER_HOUR, routineFinished } from "@myrel/protocol";
 import { useQuery } from "@tanstack/react-query";
 import { AlarmClock, ChevronDown, Pause, Pencil, Play, Plus, Trash2, X, Zap } from "lucide-react";
@@ -238,7 +248,9 @@ export function RoutinesPanel({
 
 type Repeat = "daily" | "weekdays" | "weekly" | "hourly" | "custom" | "once" | "github";
 
-const EVENT_KINDS: GithubEventKind[] = ["ci_failed", "pull_opened", "comment_mention", "issue"];
+const EVENT_KINDS: GithubEventKind[] = ["ci_failed", "pull_opened", "comment_mention", "issue", "security_alert"];
+const SEVERITIES: SecurityAlertSeverity[] = ["low", "medium", "high", "critical"];
+const ALERT_SOURCES: SecurityAlertSource[] = ["dependabot", "code_scanning"];
 const ISSUE_ACTIONS: IssueAction[] = ["opened", "assigned", "labeled"];
 
 /** The event fields of the form; empty strings for what is not set. */
@@ -250,6 +262,9 @@ type EventFields = {
   issueActions: IssueAction[];
   label: string;
   assignee: string;
+  /** security_alert: "" for any severity. */
+  minSeverity: SecurityAlertSeverity | "";
+  alertSources: SecurityAlertSource[];
   onlyIf: string;
 };
 
@@ -438,7 +453,7 @@ function RoutineForm({
       <ThreadPicker threads={threads} value={target} onChange={setTarget} label={t("routines.where")} />
       <p className="text-[11px] text-subtle">
         {repeat === "github"
-          ? t("routines.eventHint", { count: ROUTINE_EVENTS_PER_HOUR })
+          ? `${t("routines.eventHint", { count: ROUTINE_EVENTS_PER_HOUR })}${ev.event === "security_alert" ? ` ${t("routines.securityHint")}` : ""}`
           : routine && !scheduleTouched
           ? routine.paused
             ? t("routines.paused")
@@ -546,6 +561,39 @@ function EventFieldsEditor({
           </div>
         </>
       )}
+      {fields.event === "security_alert" && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <Select
+            aria-label={t("routines.severityAll")}
+            className="w-auto"
+            value={fields.minSeverity}
+            onChange={(e) => onChange({ minSeverity: e.target.value as EventFields["minSeverity"] })}
+          >
+            <option value="">{t("routines.severityAll")}</option>
+            {SEVERITIES.slice(1).map((s) => (
+              <option key={s} value={s}>
+                {t("routines.severityFrom", { severity: t(`routines.severity.${s}`) })}
+              </option>
+            ))}
+          </Select>
+          <fieldset className="flex flex-wrap gap-x-4 gap-y-1">
+            <legend className="sr-only">{t("routines.alertSources")}</legend>
+            {ALERT_SOURCES.map((a) => (
+              <label key={a} className="flex items-center gap-1.5 text-xs text-muted">
+                <Checkbox
+                  checked={fields.alertSources.includes(a)}
+                  onChange={(e) =>
+                    onChange({
+                      alertSources: e.target.checked ? ALERT_SOURCES.filter((x) => x === a || fields.alertSources.includes(x)) : fields.alertSources.filter((x) => x !== a),
+                    })
+                  }
+                />
+                {t(`routines.alertSource.${a}`)}
+              </label>
+            ))}
+          </fieldset>
+        </div>
+      )}
       <Input
         aria-label={t("routines.onlyIf")}
         placeholder={t("routines.onlyIfPlaceholder")}
@@ -560,6 +608,7 @@ function EventFieldsEditor({
 function buildEventSchedule(f: EventFields): EventSchedule | null {
   const phrase = f.phrase.trim();
   if (!f.repo || (f.event === "comment_mention" && !phrase) || (f.event === "issue" && !f.issueActions.length)) return null;
+  if (f.event === "security_alert" && !f.alertSources.length) return null;
   const branch = f.branch.trim();
   const label = f.label.trim();
   const assignee = f.assignee.trim().replace(/^@/, "");
@@ -574,6 +623,8 @@ function buildEventSchedule(f: EventFields): EventSchedule | null {
     ...(f.event === "issue" && { issueActions: f.issueActions }),
     ...(f.event === "issue" && label && { label }),
     ...(f.event === "issue" && assignee && { assignee }),
+    ...(f.event === "security_alert" && f.minSeverity && { minSeverity: f.minSeverity }),
+    ...(f.event === "security_alert" && f.alertSources.length < ALERT_SOURCES.length && { alertSources: f.alertSources }),
     ...(onlyIf && { onlyIf }),
   };
 }
@@ -588,7 +639,18 @@ function scheduleFields(s: Routine["schedule"] | undefined): {
   timezone: string;
   event: EventFields;
 } {
-  const event: EventFields = { repo: "", event: "ci_failed", branch: "", phrase: "", issueActions: ["opened"], label: "", assignee: "", onlyIf: "" };
+  const event: EventFields = {
+    repo: "",
+    event: "ci_failed",
+    branch: "",
+    phrase: "",
+    issueActions: ["opened"],
+    label: "",
+    assignee: "",
+    minSeverity: "",
+    alertSources: ALERT_SOURCES,
+    onlyIf: "",
+  };
   const fields = { repeat: "weekdays" as Repeat, time: "09:00", weekday: 1, cron: "0 9 * * 1-5", at: "", timezone: localZone, event };
   if (!s) return fields;
   if (s.kind === "event") {
@@ -603,6 +665,8 @@ function scheduleFields(s: Routine["schedule"] | undefined): {
         issueActions: s.issueActions ?? ["opened"],
         label: s.label ?? "",
         assignee: s.assignee ?? "",
+        minSeverity: s.minSeverity ?? "",
+        alertSources: s.alertSources ?? ALERT_SOURCES,
         onlyIf: s.onlyIf ?? "",
       },
     };
@@ -692,6 +756,10 @@ function describeEventSchedule(s: EventSchedule, t: Translate): string {
   if (s.event === "issue") parts.push((s.issueActions ?? ["opened"]).map((a) => t(`routines.issue.${a}`)).join("/"));
   if (s.label) parts.push(`#${s.label}`);
   if (s.assignee) parts.push(`@${s.assignee}`);
+  if (s.event === "security_alert") {
+    if (s.alertSources?.length === 1) parts.push(t(`routines.alertSource.${s.alertSources[0]!}`));
+    if (s.minSeverity) parts.push(t("routines.severityFrom", { severity: t(`routines.severity.${s.minSeverity}`) }));
+  }
   const line = `${parts.join(" · ")} · ${s.repo}`;
   return s.onlyIf ? `${line} · ${t("routines.onlyIfShort")}` : line;
 }

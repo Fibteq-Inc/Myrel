@@ -124,6 +124,7 @@ import {
   readRepoIssue,
   updateIssue,
 } from "../github/issues";
+import { readSecurityAlerts } from "../github/security-alerts";
 import type { PullCredit } from "../github/attribution";
 import {
   CI_START_GRACE_SEC,
@@ -3065,6 +3066,11 @@ export class ThreadAgent extends Agent<Env> {
         },
         readRepoIssue: async (repo, number, page) => {
           const read = await readRepoIssue(this.env, projectId, repo, number, page);
+          if (read.external) await this.markExternal(read.external);
+          return read.text;
+        },
+        readSecurityAlerts: async (repo, opts) => {
+          const read = await readSecurityAlerts(this.env, projectId, repo, opts);
           if (read.external) await this.markExternal(read.external);
           return read.text;
         },

@@ -36,7 +36,7 @@ export default defineConfig({
           label: "Your computer",
           items: ["computer/connect", "computer/folders", "computer/clis", "computer/approvals", "computer/runner"],
         },
-        { label: "GitHub", items: ["github/connect", "github/pull-requests", "github/issues"] },
+        { label: "GitHub", items: ["github/connect", "github/pull-requests", "github/issues", "github/security-alerts"] },
         {
           label: "Automate and extend",
           items: ["automate/routines", "automate/skills", "automate/connectors", "automate/notifications"],

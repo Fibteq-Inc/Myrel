@@ -45,6 +45,7 @@ import {
   type Reaction,
   type Routine,
   ROUTINE_EVENTS_PER_HOUR,
+  SECURITY_ALERT_BATCH_SEC,
   type RoutineSchedule,
   type RoutineTarget,
   type ServerEvent,
@@ -83,7 +84,7 @@ import { projectProvider } from "../keys";
 import { handleMcp, type ProviderResult, runLoop, type Tool } from "../llm";
 import { ArtifactError, ArtifactStore, type PublishInput } from "./artifact-store";
 import { listPullRequests } from "../github/pulls";
-import { ciOnBranch, matchRoutineEvent, onlyIfHolds, type RoutineGithubEvent, routineTrigger } from "../github/routine-events";
+import { ciOnBranch, matchRoutineEvent, onlyIfHolds, type RoutineGithubEvent, routineTrigger, securityAlertsTrigger } from "../github/routine-events";
 import { listProjectRepos } from "../github/store";
 import { deliverNotification, excerpt } from "../notifications/deliver";
 import {
@@ -507,6 +508,15 @@ export class ProjectAgent extends Agent<Env> {
       key TEXT NOT NULL,
       at TEXT NOT NULL,
       fired INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (routine_id, key)
+    )`;
+    // Security alerts waiting to run a routine together (githubEvent, securityAlertBatch): GitHub opens
+    // several at once when a scan or an advisory lands, and one run should see them all.
+    this.sql`CREATE TABLE IF NOT EXISTS routine_alert_batch (
+      routine_id TEXT NOT NULL,
+      key TEXT NOT NULL,
+      event TEXT NOT NULL,
+      at TEXT NOT NULL,
       PRIMARY KEY (routine_id, key)
     )`;
   }
@@ -1852,24 +1862,50 @@ export class ProjectAgent extends Agent<Env> {
       // The routine may have been paused or deleted while the checks above waited.
       const current = this.getRoutine(routine.id);
       if (!current || current.paused) continue;
-      const n = this.sql<{ n: number }>`SELECT COUNT(*) AS n FROM routine_events
-        WHERE routine_id = ${routine.id} AND fired = 1 AND at >= ${new Date(Date.now() - 3600_000).toISOString()}`[0]?.n ?? 0;
-      if (n >= ROUTINE_EVENTS_PER_HOUR) {
-        await this.updateRoutine(routine.id, { paused: true });
-        this.sendMessage({
-          threadId: null,
-          authorKind: "system",
-          authorId: ROUTINE_ID,
-          body: `⏸ ${routine.name} paused: GitHub events ran it ${n} times in the last hour, the most a routine may. Resume it from Routines once that is sorted out.`,
-        });
+      if (s.event === "security_alert") {
+        this.sql`INSERT INTO routine_alert_batch (routine_id, key, event, at) VALUES (${routine.id}, ${event.key}, ${JSON.stringify(event)}, ${new Date().toISOString()})
+          ON CONFLICT DO NOTHING`;
+        await this.schedule(SECURITY_ALERT_BATCH_SEC, "securityAlertBatch", { routineId: routine.id }, { idempotent: true });
         continue;
       }
+      if (await this.eventCapReached(current)) continue;
       this.sql`UPDATE routine_events SET fired = 1 WHERE routine_id = ${routine.id} AND key = ${event.key}`;
       const trigger = routineTrigger(event);
       const note = unsure ? `\n(The "only if" check (${s.onlyIf}) got no clear answer from the model, so the routine ran anyway.)` : "";
       await this.fireRoutine(current, { summary: event.summary, text: trigger.text + note, external: trigger.external });
       this.emit({ type: "routine.updated", routine: this.getRoutine(routine.id)! });
     }
+  }
+
+  /**
+   * Schedule callback: runs a security alert routine once for the alerts gathered since the first one
+   * arrived (SECURITY_ALERT_BATCH_SEC ago). One run counts once against the hourly cap.
+   */
+  async securityAlertBatch(payload: { routineId: string }): Promise<void> {
+    const rows = this.sql<{ key: string; event: string }>`SELECT key, event FROM routine_alert_batch WHERE routine_id = ${payload.routineId} ORDER BY at`;
+    this.sql`DELETE FROM routine_alert_batch WHERE routine_id = ${payload.routineId}`;
+    const routine = this.getRoutine(payload.routineId);
+    if (!rows.length || !routine || routine.paused || routine.schedule.kind !== "event") return;
+    if (await this.eventCapReached(routine)) return;
+    this.sql`INSERT INTO routine_events (routine_id, key, at, fired) VALUES (${routine.id}, ${`batch:${crypto.randomUUID()}`}, ${new Date().toISOString()}, 1)`;
+    const events = rows.map((r) => JSON.parse(r.event) as RoutineGithubEvent);
+    await this.fireRoutine(routine, securityAlertsTrigger(routine.schedule.repo, events));
+    this.emit({ type: "routine.updated", routine: this.getRoutine(routine.id)! });
+  }
+
+  /** Past ROUTINE_EVENTS_PER_HOUR runs in the last hour: pauses the routine, says so in the project chat and returns true. */
+  private async eventCapReached(routine: Routine): Promise<boolean> {
+    const n = this.sql<{ n: number }>`SELECT COUNT(*) AS n FROM routine_events
+        WHERE routine_id = ${routine.id} AND fired = 1 AND at >= ${new Date(Date.now() - 3600_000).toISOString()}`[0]?.n ?? 0;
+    if (n < ROUTINE_EVENTS_PER_HOUR) return false;
+    await this.updateRoutine(routine.id, { paused: true });
+    this.sendMessage({
+      threadId: null,
+      authorKind: "system",
+      authorId: ROUTINE_ID,
+      body: `⏸ ${routine.name} paused: GitHub events ran it ${n} times in the last hour, the most a routine may. Resume it from Routines once that is sorted out.`,
+    });
+    return true;
   }
 
   private async fireRoutine(routine: Routine, trigger?: { summary: string; text: string; external?: string }) {
