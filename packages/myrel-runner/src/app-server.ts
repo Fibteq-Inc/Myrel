@@ -16,6 +16,12 @@ import { agentUsage, endAgent, startAgent, step } from "./subagents";
 /** What the person was asked, in the shape of Claude Code's permission prompt (Myrel's approve_access tool). */
 export type AppServerAsk = (toolName: string, input: Record<string, unknown>) => Promise<boolean>;
 
+/** What a person answered to an MCP server's question (MCP's ElicitResult). */
+export type InputAnswer = { action: "accept" | "decline" | "cancel"; content?: Record<string, unknown> };
+
+/** Puts an MCP server's question (an elicitation: a form or a link) to the person and waits for the answer. */
+export type AppServerAskInput = (server: string, request: Record<string, unknown>) => Promise<InputAnswer>;
+
 export type AppServerTurnOptions = {
   cwd: string;
   prompt: string;
@@ -31,6 +37,8 @@ export type AppServerTurnOptions = {
   config?: Record<string, unknown>;
   /** Puts a step that needs approval to the person. Without it, every such step is declined. */
   ask?: AppServerAsk;
+  /** Puts an MCP server's question to the person. Without it, every such question is declined. */
+  askInput?: AppServerAskInput;
   clientVersion: string;
 };
 
@@ -281,8 +289,13 @@ export class AppServerTurn {
         if (ok && network) ok = await this.ask("Bash", { command: str(p.reason) ?? "network access" });
         return reply({ permissions: ok ? wanted : {}, scope: "turn" });
       }
-      case "mcpServer/elicitation/request":
-        return reply({ action: "decline" });
+      case "mcpServer/elicitation/request": {
+        // A form or a link from one of the run's MCP servers (a connector): asked on a card in the thread.
+        if (!this.opts.askInput || this.finished) return reply({ action: "decline" });
+        const { serverName, threadId: _thread, turnId: _turn, environmentId: _env, ...request } = p;
+        const answer = await this.opts.askInput(str(serverName) ?? "", request).catch((): InputAnswer => ({ action: "cancel" }));
+        return reply(answer);
+      }
       case "applyPatchApproval":
       case "execCommandApproval":
         return reply({ decision: "denied" });
@@ -371,6 +384,55 @@ export function approveAccess(url: string, token: string): AppServerAsk {
       req.on("error", () => resolve(false));
       req.end(body);
     });
+}
+
+/**
+ * Asks through the thread's connector_question tool on Myrel's MCP endpoint: Myrel puts an MCP
+ * server's question to the person as a card (a form, or a link to open) and answers once they did,
+ * or with "cancel" after ten minutes. A server without the tool, or any failure, declines.
+ */
+export function askConnectorQuestion(url: string, token: string): AppServerAskInput {
+  return (server, request) =>
+    new Promise((resolve) => {
+      const declined: InputAnswer = { action: "decline" };
+      const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "connector_question", arguments: { server, request } } });
+      const send = url.startsWith("https:") ? httpsRequest : httpRequest;
+      const req = send(
+        url,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json", accept: "application/json", authorization: `Bearer ${token}`, "content-length": Buffer.byteLength(body) },
+          timeout: ASK_TIMEOUT_MS,
+        },
+        (res) => {
+          let text = "";
+          res.setEncoding("utf8");
+          res.on("data", (chunk: string) => {
+            if (text.length < 1_000_000) text += chunk;
+          });
+          res.on("end", () => resolve(res.statusCode === 200 ? (inputAnswer(text) ?? declined) : declined));
+          res.on("error", () => resolve(declined));
+        },
+      );
+      req.on("timeout", () => req.destroy());
+      req.on("error", () => resolve(declined));
+      req.end(body);
+    });
+}
+
+/** connector_question's answer (an ElicitResult as the tool's text), or null when it is not one. */
+export function inputAnswer(text: string): InputAnswer | null {
+  try {
+    const result = obj(obj(JSON.parse(text)).result);
+    if (result.isError) return null;
+    const content = result.content;
+    const answer = obj(JSON.parse(Array.isArray(content) ? (str(obj(content[0]).text) ?? "") : ""));
+    if (answer.action !== "accept" && answer.action !== "decline" && answer.action !== "cancel") return null;
+    const given = answer.content && typeof answer.content === "object" ? (answer.content as Record<string, unknown>) : undefined;
+    return given ? { action: answer.action, content: given } : { action: answer.action };
+  } catch {
+    return null;
+  }
 }
 
 /** Whether approve_access's answer ({ behavior: "allow" | "deny" } as the tool's text) allows the step. */

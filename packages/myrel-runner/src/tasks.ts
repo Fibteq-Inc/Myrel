@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import type { CliId, CliLimits, RunnerToServer, ServerToRunner, TaskGithub } from "@myrel/protocol";
 import { type AcpMcpServer, AcpTurn } from "./acp";
-import { type AppServerAsk, AppServerTurn, type AppServerTurnOptions, approveAccess } from "./app-server";
+import { type AppServerAsk, type AppServerAskInput, AppServerTurn, type AppServerTurnOptions, approveAccess, askConnectorQuestion } from "./app-server";
 import { ClaudeStreamTurn } from "./claude-stream";
 import { accountEnv, signInHint } from "./accounts";
 import { ADAPTERS, type ClaudeSessionTotals, type CliAdapter, hasAppServer, hasStreamInput, modelFlags, type ParseState, safeModel } from "./clis";
@@ -133,10 +133,12 @@ export class TaskRunner {
     let agent: { args: string[]; env?: Record<string, string>; mcpServers?: AcpMcpServer[] } = { args: [] };
     let skills: RunSkills | null = null;
     let ask: AppServerAsk | undefined;
+    let askInput: AppServerAskInput | undefined;
     if (task.agent && config.server) {
       agentDir = await mkdtemp(join(tmpdir(), "myrel-agent-"));
       const origin = config.server.replace(/\/$/, "");
       ask = approveAccess(`${origin}${task.agent.mcpPath}`, task.agent.token);
+      askInput = askConnectorQuestion(`${origin}${task.agent.mcpPath}`, task.agent.token);
       const connectors = (task.agent.connectors ?? []).map((c) =>
         c.transport === "http" ? { transport: c.transport, name: c.name, url: `${origin}${c.path}` } : c,
       );
@@ -177,7 +179,7 @@ export class TaskRunner {
     }
     try {
       // Codex runs as its app server where it has one, which can ask the person about a step.
-      const appServer = appServerAvailable ? { ...adapter.appServer!({ access: config.access, dirs, asks: !!ask }), ask } : undefined;
+      const appServer = appServerAvailable ? { ...adapter.appServer!({ access: config.access, dirs, asks: !!ask }), ask, askInput } : undefined;
       if (appServer) log("  as its app server");
       // Claude Code keeps its stdin open while the turn runs, so new messages can go in mid-turn.
       const stream = !!adapter.streamInput && (await hasStreamInput(adapter.bin));
@@ -254,7 +256,7 @@ export class TaskRunner {
       where: string;
       cleanup: () => Promise<unknown>;
       /** How to run the CLI as Codex's app server, instead of args(). */
-      appServer?: Pick<AppServerTurnOptions, "sandbox" | "approvalPolicy" | "approvalsReviewer" | "config" | "ask">;
+      appServer?: Pick<AppServerTurnOptions, "sandbox" | "approvalPolicy" | "approvalsReviewer" | "config" | "ask" | "askInput">;
       /** Claude Code's streaming input instead of a prompt on a stdin that ends at once. */
       stream?: boolean;
       /** What Claude Code's session had added up to before this run, when it resumes one (see claudeModelMs). */

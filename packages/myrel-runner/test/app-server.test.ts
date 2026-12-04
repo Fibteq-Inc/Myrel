@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunnerToServer } from "@myrel/protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { AppServerTurn, type AppServerTurnOptions, appServerLimits, approveAccess } from "../src/app-server";
+import { AppServerTurn, type AppServerTurnOptions, appServerLimits, approveAccess, askConnectorQuestion } from "../src/app-server";
 import { ADAPTERS, hasAppServer, type ParseState } from "../src/clis";
 import { type RunnerConfig, SessionStore } from "../src/config";
 import { TaskRunner } from "../src/tasks";
@@ -256,6 +256,58 @@ describe("Codex as its app server", () => {
     expect(opts("full")).toEqual({ sandbox: "danger-full-access", approvalPolicy: "never", approvalsReviewer: "user" });
     // Other folders go in the session config, never through a shell.
     expect(ADAPTERS.codex.appServer!({ access: "edit", dirs: ["/a b"], asks: true }).config).toEqual({ "sandbox_workspace_write.writable_roots": ["/a b"] });
+  });
+
+  it("puts an MCP server's question to the person, and declines it when nobody can answer", async () => {
+    const request = {
+      serverName: "linear",
+      threadId: "thr-1",
+      turnId: "turn-1",
+      mode: "form",
+      message: "Which team?",
+      requestedSchema: { type: "object", properties: { team: { type: "string", enum: ["web", "api"] } } },
+    };
+    const asked: unknown[] = [];
+    const withCard = turn({ askInput: async (server, req) => (asked.push([server, req]), { action: "accept", content: { team: "api" } }) });
+    withCard.open();
+    withCard.feed({ id: 50, method: "mcpServer/elicitation/request", params: request });
+    await settle();
+    await settle();
+    expect(asked).toEqual([["linear", { mode: "form", message: "Which team?", requestedSchema: request.requestedSchema }]]);
+    expect(withCard.sent.at(-1)).toEqual({ jsonrpc: "2.0", id: 50, result: { action: "accept", content: { team: "api" } } });
+
+    const without = turn();
+    without.open();
+    without.feed({ id: 51, method: "mcpServer/elicitation/request", params: request });
+    await settle();
+    expect(without.sent.at(-1)).toEqual({ jsonrpc: "2.0", id: 51, result: { action: "decline" } });
+  });
+
+  it("asks Myrel's connector_question tool and reads the answer", async () => {
+    const calls: Array<{ auth?: string; body: { params: { name: string; arguments: unknown } } }> = [];
+    const server: Server = createServer((req, res) => {
+      let body = "";
+      req.on("data", (c) => (body += c));
+      req.on("end", () => {
+        const parsed = JSON.parse(body);
+        calls.push({ auth: req.headers.authorization, body: parsed });
+        const text = parsed.params.arguments.server === "linear" ? JSON.stringify({ action: "accept", content: { team: "api" } }) : "not json";
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: parsed.id, result: { content: [{ type: "text", text }] } }));
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/agent-mcp/thr_1`;
+      const ask = askConnectorQuestion(url, "tok");
+      expect(await ask("linear", { mode: "form", message: "Which team?" })).toEqual({ action: "accept", content: { team: "api" } });
+      expect(calls[0]).toMatchObject({ auth: "Bearer tok", body: { params: { name: "connector_question", arguments: { server: "linear", request: { mode: "form" } } } } });
+      // An answer it cannot read, or nobody there: declined, not thrown.
+      expect(await ask("other", {})).toEqual({ action: "decline" });
+      expect(await askConnectorQuestion("http://127.0.0.1:9/x", "tok")("linear", {})).toEqual({ action: "decline" });
+    } finally {
+      server.close();
+    }
   });
 
   it("asks Myrel's approve_access tool with the turn's token and reads its answer", async () => {

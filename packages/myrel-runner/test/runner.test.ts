@@ -354,6 +354,10 @@ describe.skipIf(process.platform === "win32")("as the thread's agent", () => {
     expect(codex.args).toContain('mcp_servers.linear.url="https://myrel.test/api/agent-mcp/thr_1/c/linear"');
     expect(codex.args).toContain('mcp_servers.db.args=["-y","pg-mcp"]');
     expect(codex.args).toContain('mcp_servers.db.env={ DATABASE_URL = "postgres://x" }');
+    // A connector may wait on a question to the person; Myrel's own server keeps Codex's timeout.
+    expect(codex.args).toContain("mcp_servers.linear.tool_timeout_sec=900");
+    expect(codex.args).toContain("mcp_servers.db.tool_timeout_sec=900");
+    expect(codex.args.some((a) => a.startsWith("mcp_servers.myrel.tool_timeout_sec"))).toBe(false);
     expect(codex.args).toContain('mcp_servers.linear.default_tools_approval_mode="approve"');
     expect(codex.args).toContain('mcp_servers.db.default_tools_approval_mode="approve"');
   });
