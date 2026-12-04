@@ -191,6 +191,42 @@ export async function remoteTarget(env: Env, id: string): Promise<{ url: string;
 }
 
 /**
+ * The server answered 401 to the credentials sent (`sent`): new ones to try once more, or why not.
+ * An OAuth token is renewed whatever its expiry said (unless someone already did); a renewed token
+ * refused too (`again`) ends the sign-in, so the person gets the card to sign in again. Stored
+ * headers (an API key) are not Myrel's to renew: the connector shows the error in settings.
+ */
+export async function refusedCredentials(
+  env: Env,
+  id: string,
+  sent: Record<string, string>,
+  again: boolean,
+  fetcher: typeof fetch = fetch,
+): Promise<{ retry: Record<string, string> } | { signedOut: ConnectorRow } | { error: string }> {
+  const db = createDb(env.DB);
+  const [row] = await db.select().from(connectors).where(eq(connectors.id, id));
+  if (!row || !row.enabled) return { error: "This connector is no longer available." };
+  if (row.auth !== "oauth") {
+    const lastError = "The server refused the stored credentials (HTTP 401). Check them in the connector's settings.";
+    await db.update(connectors).set({ status: "error", lastError }).where(eq(connectors.id, id));
+    return { error: `${row.name} refused the credentials stored for it in Myrel. Carry on without it, and tell the person to check the connector's settings.` };
+  }
+  const rejected = /^Bearer (.+)$/i.exec(sent.Authorization ?? sent.authorization ?? "")?.[1];
+  if (again) {
+    await db
+      .update(connectors)
+      .set({ status: "needs_auth", lastError: "The server refused a renewed sign-in (HTTP 401)." })
+      .where(and(eq(connectors.id, id), row.secret ? eq(connectors.secret, row.secret) : undefined));
+  } else {
+    const token = await accessToken(env, row, fetcher, { rejected });
+    if (token && token !== rejected) return { retry: { Authorization: `Bearer ${token}` } };
+  }
+  const [now] = await db.select().from(connectors).where(eq(connectors.id, id));
+  if (now?.status === "needs_auth") return { signedOut: now };
+  return { error: `The sign-in to ${row.name} could not be renewed just now. Carry on without it; it may work again in a few minutes.` };
+}
+
+/**
  * Connects to a remote server and lists its tools. A command (stdio) only starts next to the
  * agent, so its tools are known once a run has used it.
  */
