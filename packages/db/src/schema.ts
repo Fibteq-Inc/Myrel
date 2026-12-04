@@ -131,6 +131,11 @@ export const projects = sqliteTable("projects", {
   /** The CLIs that may judge its visual checks, JSON CheckModels in @myrel/protocol; null: the person's own list, else any other CLI. */
   checkModels: text("check_models"),
   /**
+   * Each new commit of a thread's pull request, once its CI is green, is read by a reviewer thread on
+   * another CLI, at most two rounds (off by default; see apps/api/src/checks/review.ts).
+   */
+  codeReview: integer("code_review", { mode: "boolean" }).notNull().default(false),
+  /**
    * In a git repository, each thread works on the person's computer in its own worktree and branch (on by
    * default). Off: threads work in the project's folder itself, one turn at a time per computer unless
    * folderQueue is off.

@@ -100,6 +100,7 @@ import {
 } from "./memory-upkeep";
 import { COORDINATOR_ID, MEMORY_UPKEEP_ID, ROUTINE_ID, SEEN_EMOJI, SYSTEM_ID, THREAD_AGENT_ID, VISUAL_CHECK_ID } from "./names";
 import type { VisualCheckRole } from "../checks/loop";
+import { CODE_REVIEW_ID, type CodeReviewRole } from "../checks/review";
 import { answerLine, relayLine } from "./relay-line";
 import { workspaceClis } from "../runners";
 import { type RoutineHost, routineTools } from "./routine-tools";
@@ -2509,13 +2510,37 @@ export class ProjectAgent extends Agent<Env> {
     actor: string | null;
     check: VisualCheckRole;
   }): Promise<Thread> {
-    const root = this.sendMessage({ threadId: null, authorKind: "system", authorId: VISUAL_CHECK_ID, body: input.notice });
-    const created = this.createThread(root.id, input.title, null, createId("thread"), input.cli, input.runner, input.check.coderThreadId);
+    return this.startCheckThread(VISUAL_CHECK_ID, input.check.coderThreadId, input, { check: input.check });
+  }
+
+  /** Opens a code review's reviewer thread under the thread whose pull request it reads (see checks/review.ts). */
+  async startCodeReview(input: {
+    notice: string;
+    title: string;
+    brief: string;
+    cli: ThreadCli | null;
+    runner: ThreadRunner | null;
+    model: ThreadModel | null;
+    actor: string | null;
+    review: CodeReviewRole;
+  }): Promise<Thread> {
+    return this.startCheckThread(CODE_REVIEW_ID, input.review.coderThreadId, input, { review: input.review });
+  }
+
+  /** A thread Myrel opens to check another thread's work, shown under it (Thread.parentId). */
+  private async startCheckThread(
+    authorId: string,
+    parentId: string,
+    input: { notice: string; title: string; brief: string; cli: ThreadCli | null; runner: ThreadRunner | null; model: ThreadModel | null; actor: string | null },
+    role: { check?: VisualCheckRole; review?: CodeReviewRole },
+  ): Promise<Thread> {
+    const root = this.sendMessage({ threadId: null, authorKind: "system", authorId, body: input.notice });
+    const created = this.createThread(root.id, input.title, null, createId("thread"), input.cli, input.runner, parentId);
     const thread = input.model ? (this.updateThread(created.id, { model: input.model }) ?? created) : created;
     const relay: MessageRelay = { kind: "brief", threadId: thread.id, note: input.brief };
     this.sendMessage({ threadId: thread.id, authorKind: "agent", authorId: COORDINATOR_ID, body: relayLine("brief", input.brief), relay });
     const agent = await getAgentByName(this.env.THREAD_AGENT, thread.id);
-    await agent.start({ projectId: this.name, threadId: thread.id, brief: input.brief, actor: input.actor, check: input.check });
+    await agent.start({ projectId: this.name, threadId: thread.id, brief: input.brief, actor: input.actor, ...role });
     return thread;
   }
 

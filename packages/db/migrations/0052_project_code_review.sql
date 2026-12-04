@@ -1,0 +1,1 @@
+ALTER TABLE `projects` ADD `code_review` integer DEFAULT false NOT NULL;

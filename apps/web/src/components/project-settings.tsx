@@ -290,6 +290,7 @@ function GeneralForm({ projectId, canManage }: { projectId: string; canManage: b
   const [color, setColor] = useState<ProjectColor | null>(settings.color);
   const [taskTarget, setTaskTarget] = useState<TaskTarget>(settings.taskTarget);
   const [visualCheck, setVisualCheck] = useState(settings.visualCheck);
+  const [codeReview, setCodeReview] = useState(settings.codeReview);
   const [checkModels, setCheckModels] = useState<CheckModels>(settings.checkModels);
   // The CLIs of the project's computer, which only its owner's list has.
   const { data: workspace } = useQuery(workspaceQuery(projectId));
@@ -301,13 +302,14 @@ function GeneralForm({ projectId, canManage }: { projectId: string; canManage: b
     setColor(settings.color);
     setTaskTarget(settings.taskTarget);
     setVisualCheck(settings.visualCheck);
+    setCodeReview(settings.codeReview);
     setCheckModels(settings.checkModels);
   }, [settings]);
   const save = useSaveSettings(projectId);
 
   function onSubmit(e: FormEvent) {
     e.preventDefault();
-    if (name.trim()) save.mutate({ name: name.trim(), icon, color, taskTarget, visualCheck, checkModels });
+    if (name.trim()) save.mutate({ name: name.trim(), icon, color, taskTarget, visualCheck, codeReview, checkModels });
   }
 
   return (
@@ -347,7 +349,14 @@ function GeneralForm({ projectId, canManage }: { projectId: string; canManage: b
           </span>
           <Switch checked={visualCheck} disabled={!canManage} onChange={(e) => setVisualCheck(e.target.checked)} />
         </label>
-        {visualCheck && (
+        <label className="flex items-center gap-3">
+          <span className="min-w-0 flex-1">
+            <span className="block text-[13px] font-medium">{t("projectSettings.codeReview")}</span>
+            <span className="mt-0.5 block text-xs text-subtle">{t("projectSettings.codeReviewHint")}</span>
+          </span>
+          <Switch checked={codeReview} disabled={!canManage} onChange={(e) => setCodeReview(e.target.checked)} />
+        </label>
+        {(visualCheck || codeReview) && (
           <div className="space-y-2">
             <p className="text-[13px] font-medium">{t("evaluator.title")}</p>
             <p className="text-xs text-subtle">{t("evaluator.projectHint")}</p>

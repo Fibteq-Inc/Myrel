@@ -137,6 +137,7 @@ describe("project settings", () => {
       cloudCli: "opencode",
       cliModels: {},
       visualCheck: false,
+      codeReview: false,
       checkModels: {},
       worktrees: true,
       folderQueue: true,
@@ -148,6 +149,8 @@ describe("project settings", () => {
     expect((await json<{ settings: ProjectSettings }>(patch(alice.token, { cloudCli: "opencode" }))).settings.cloudCli).toBe("opencode");
     // The visual check is off until an owner or admin turns it on.
     expect((await json<{ settings: ProjectSettings }>(patch(alice.token, { visualCheck: true }))).settings.visualCheck).toBe(true);
+    // So is the automatic code review.
+    expect((await json<{ settings: ProjectSettings }>(patch(alice.token, { codeReview: true }))).settings.codeReview).toBe(true);
     expect((await patch(alice.token, { visualCheck: "yes" })).status).toBe(400);
     // Threads work in their own worktrees until an owner or admin has them work in the folder itself.
     expect((await json<{ settings: ProjectSettings }>(patch(alice.token, { worktrees: false }))).settings.worktrees).toBe(false);

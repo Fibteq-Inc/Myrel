@@ -78,6 +78,24 @@ import {
   visualCheckTools,
 } from "../checks/loop";
 import { type ChangeRisk, changeRisk, uncheckedNote } from "../checks/risk";
+import {
+  CODE_REVIEW_ROUNDS,
+  CODE_REVIEW_TIMEOUT_SEC,
+  type CodeReviewCard,
+  type CodeReviewRole,
+  type CodeReviewState,
+  cloudReviewerCli,
+  codeReviewOn,
+  codeReviewTools,
+  formatReviewCard,
+  type ReviewFinding,
+  reviewerBrief,
+  reviewNote,
+  reviewNotice,
+  reviewRoundsDone,
+  reviewStatus,
+  reviewTitle,
+} from "../checks/review";
 import { CheckReport, CheckVerdict, judgeCheck } from "../checks/verdict";
 import { canUseSandbox } from "../extensions";
 import { revokeInstallationToken } from "../github/app";
@@ -100,9 +118,13 @@ import {
 } from "../github/issues";
 import type { PullCredit } from "../github/attribution";
 import {
+  CI_START_GRACE_SEC,
+  type CiPassed,
   CONFLICT_RETRY_SEC,
   type ConflictCheck,
   checkConflict,
+  ciHoldNote,
+  ciHolds,
   closePullRequest,
   deletePullBranch,
   listPullRequests,
@@ -199,6 +221,9 @@ import {
 
 const BY: Author = { kind: "agent", id: THREAD_AGENT_ID };
 
+/** What a code review round came back with (see checks/review.ts). */
+type ReviewResult = { status: "passed" | "changes" | "not_reviewed"; findings: ReviewFinding[]; summary?: string; note?: string };
+
 export type ThreadStart = {
   projectId: string;
   threadId: string;
@@ -210,6 +235,8 @@ export type ThreadStart = {
   actor?: string | null;
   /** Set for a visual check's evaluator thread: what it checks for which thread (see checks/loop.ts). */
   check?: VisualCheckRole;
+  /** Set for a code review's reviewer thread: which pull request it reads for which thread (see checks/review.ts). */
+  review?: CodeReviewRole;
 };
 
 /** A connector card the agent posted, and the message that shows it. */
@@ -468,6 +495,7 @@ export class ThreadAgent extends Agent<Env> {
     this.setMeta("brief", input.brief);
     if (input.actor) this.setMeta("start_actor", input.actor);
     if (input.check) this.setMeta("visual_check_role", JSON.stringify(input.check));
+    if (input.review) this.setMeta("code_review_role", JSON.stringify(input.review));
     await this.markDirty();
   }
 
@@ -1316,6 +1344,12 @@ export class ThreadAgent extends Agent<Env> {
         console.error("visual check hand-in", err),
       );
     }
+    const reviewRole = this.codeReviewRole();
+    if (resolved && reviewRole && !reviewRole.submitted) {
+      await this.handInCodeReview(reviewRole, { status: "not_reviewed", findings: [], note: "The reviewer thread finished without handing in a review." }).catch((err) =>
+        console.error("code review hand-in", err),
+      );
+    }
     // Read right before the update: a choice card the coordinator passed on meanwhile is the person's now.
     const asked = (turn?.asked ?? false) || (!!turn?.questioned && !!this.getMeta("pending_question"));
     const failed = row.status === "failed" && !replied;
@@ -2095,6 +2129,231 @@ export class ThreadAgent extends Agent<Env> {
     });
   }
 
+  // ---- CI gate and code review (see github/pulls.ts ciHolds, checks/review.ts) ----
+
+  /** The pull requests whose CI this thread waits on to finish, set when resolve was held for them. */
+  private ciWait(): string[] {
+    return JSON.parse(this.getMeta("ci_wait") ?? "[]") as string[];
+  }
+
+  /**
+   * What resolve answers while one of the thread's open pull requests has CI running or red, or
+   * null. Remembers which ones it waits on, so CI turning green wakes the thread (ciPassed); a commit
+   * whose CI has not shown up yet is looked at again once it had time to (ciRecheck).
+   */
+  private async ciHeld(): Promise<string | null> {
+    const { projectId, threadId } = this.ids();
+    const holds = await ciHolds(this.env, projectId, threadId).catch((err) => {
+      console.warn("CI gate", err);
+      return [];
+    });
+    if (!holds.length) {
+      this.deleteMeta("ci_wait");
+      return null;
+    }
+    this.setMeta("ci_wait", JSON.stringify(holds.map((h) => h.pr)));
+    if (holds.some((h) => h.notStarted)) await this.schedule(CI_START_GRACE_SEC + 30, "ciRecheck", {});
+    return ciHoldNote(holds);
+  }
+
+  /**
+   * CI turned green on the latest commit of one of this thread's pull requests (from the webhook).
+   * With the project's code review on, a reviewer reads the commit and its result wakes the thread;
+   * otherwise the thread wakes once if it was waiting on that CI to finish. Callable over RPC.
+   */
+  async ciPassed(input: CiPassed): Promise<void> {
+    if (!this.getMeta("thread_id")) return;
+    const waiting = this.ciWait();
+    const wasWaiting = waiting.includes(input.pr);
+    if (wasWaiting) this.setMeta("ci_wait", JSON.stringify(waiting.filter((pr) => pr !== input.pr)));
+    const reviewing = await this.startCodeReview(input).catch((err) => {
+      console.error("code review start", err);
+      return false;
+    });
+    if (reviewing || !wasWaiting) return;
+    await this.wake({ kind: "github", event: `${input.event} Nothing else holds the work: finish it (resolve) if nothing is left.` });
+  }
+
+  /** A commit whose CI had not started when resolve was held: wakes the thread when nothing holds it any more. */
+  async ciRecheck(): Promise<void> {
+    const waiting = this.ciWait();
+    // A running turn looks again itself when it resolves.
+    if (!waiting.length || this.runningTask()) return;
+    const { projectId, threadId } = this.ids();
+    const holds = await ciHolds(this.env, projectId, threadId).catch(() => null);
+    if (!holds) return;
+    const held = new Set(holds.map((h) => h.pr));
+    const cleared = waiting.filter((pr) => !held.has(pr));
+    if (!cleared.length) return;
+    this.setMeta("ci_wait", JSON.stringify(waiting.filter((pr) => held.has(pr))));
+    await this.wake({
+      kind: "github",
+      event: `CI has nothing running or failing on the latest commit of ${cleared.join(", ")} (no check run started within ${CI_START_GRACE_SEC / 60} minutes of the push, or they passed). Nothing holds the work on CI any more: finish it (resolve) if nothing is left.`,
+    });
+  }
+
+  /** The code review round this thread's pull request got last, if any. */
+  private codeReview(): CodeReviewState | null {
+    return JSON.parse(this.getMeta("code_review") ?? "null") as CodeReviewState | null;
+  }
+
+  /** What this thread reads, when it is a code review's reviewer. */
+  private codeReviewRole(): CodeReviewRole | null {
+    return JSON.parse(this.getMeta("code_review_role") ?? "null") as CodeReviewRole | null;
+  }
+
+  /**
+   * Starts the next code review round for a commit whose CI just passed, when the project has the
+   * review on. The reviewer works where this thread last worked (its computer, with another CLI when
+   * there is one, or the cloud). True when a round is running for the thread now. One round per
+   * commit, CODE_REVIEW_ROUNDS before a person writes in the thread; a commit pushed while a round
+   * runs waits for that round's result (its fixes are reviewed in the next round).
+   */
+  private async startCodeReview(input: CiPassed): Promise<boolean> {
+    if (this.visualCheckRole() || this.codeReviewRole() || this.getMeta("closed") === "1") return false;
+    const { projectId, threadId } = this.ids();
+    if (!(await codeReviewOn(this.env, projectId))) return false;
+    const current = this.codeReview();
+    if (current?.status === "running") return true;
+    if (current && current.sha === input.sha && !current.unstarted) return false;
+    const done = reviewRoundsDone(current);
+    if (current && done >= CODE_REVIEW_ROUNDS && !(await this.personWroteSince(current.resultSeq ?? 0))) return false;
+    const [last] = this.sql<TaskRow>`SELECT * FROM tasks ORDER BY created_at DESC LIMIT 1`;
+    if (!last) return false;
+    const spec = JSON.parse(last.spec) as StoredSpec;
+    const cloud = last.backend === "sandbox";
+    if (!cloud && !spec.runnerId) return false;
+    const coderCli = spec.harness === "claude-code" ? "claude" : spec.harness;
+    const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+    const thread = await project.getThread(threadId);
+    if (!thread) return false;
+    const requester = this.getMeta("requester") || null;
+    let choice: EvaluatorChoice;
+    let runner: ThreadRunner;
+    if (cloud) {
+      choice = { cli: cloudReviewerCli(coderCli, await projectCloudCli(this.env, projectId)), model: null, account: null, source: "cloud" };
+      runner = { id: CLOUD_RUNNER, by: "auto", reason: null };
+    } else {
+      const workspace = await workspaceClis(this.env, projectId, { runnerId: spec.runnerId! });
+      const othersAllowed = await runnerHasFeature(this.env, spec.runnerId!, "agent-clis");
+      // The project's evaluator list, else the person's own, else another CLI than the coder's.
+      choice = resolveEvaluator({ ...(await checkModels(this.env, projectId, requester)), clis: workspace?.clis ?? [], coderCli, othersAllowed });
+      runner = { id: spec.runnerId!, by: "auto", reason: null };
+    }
+    const tr = this.getMeta("language") === "tr";
+    const cli = choice.cli;
+    const cliLabel = CLI_NAMES[cli as keyof typeof CLI_NAMES] ?? cli;
+    const reviewer = cloud
+      ? `${cliLabel} (cloud)`
+      : choice.model
+        ? `${cliLabel} (${[choice.model.model, choice.model.effort].filter(Boolean).join(", ")})`
+        : cliLabel;
+    const reason =
+      cli === coderCli
+        ? tr
+          ? "Kod incelemesi: burada başka bir CLI yok"
+          : "Code review: no other CLI here"
+        : choice.source === "project" || choice.source === "account"
+          ? tr
+            ? "Kod incelemesi: değerlendirici ayarı"
+            : "Code review: the evaluator setting"
+          : tr
+            ? "Kod incelemesi: işi yapandan farklı bir CLI"
+            : "Code review: another CLI than the one that wrote the change";
+    const id = current?.id ?? createId("check");
+    const round = done + 1;
+    const card: CodeReviewCard = { round, status: "running", pr: input.pr, url: input.url, sha: input.sha, reviewer, findings: [] };
+    const m = await project.sendMessage({ threadId, authorKind: "agent", authorId: THREAD_AGENT_ID, body: formatReviewCard(card, tr) });
+    if (m.seq === Number(this.getMeta("last_seen_seq") ?? 0) + 1) this.setMeta("last_seen_seq", String(m.seq));
+    const state: CodeReviewState = { id, round, status: "running", pr: input.pr, url: input.url, sha: input.sha, reviewer, reviewerThreadId: null, messageId: m.id };
+    this.setMeta("code_review", JSON.stringify(state));
+    try {
+      const reviewerThread = await project.startCodeReview({
+        notice: reviewNotice(thread.title, round, input.pr),
+        title: reviewTitle(thread.title, round),
+        brief: reviewerBrief({ reviewId: id, round, coderTitle: thread.title, pr: input.pr, url: input.url, branch: input.branch, sha: input.sha, reviewer }),
+        cli: { id: cli, options: [cli], by: "coordinator", reason, ...(choice.account && { account: choice.account }) },
+        runner,
+        model: choice.model,
+        actor: requester,
+        review: { reviewId: id, round, coderThreadId: threadId, pr: input.pr, url: input.url, sha: input.sha, reviewer },
+      });
+      this.setMeta("code_review", JSON.stringify({ ...state, reviewerThreadId: reviewerThread.id } satisfies CodeReviewState));
+    } catch (err) {
+      const note = `The reviewer thread could not start: ${err instanceof Error ? err.message : String(err)}`.slice(0, 600);
+      this.setMeta("code_review", JSON.stringify({ ...state, status: "not_reviewed", unstarted: true } satisfies CodeReviewState));
+      await project.editMessage(m.id, formatReviewCard({ ...card, status: "not_reviewed", note }, tr));
+      return false;
+    }
+    await this.schedule(CODE_REVIEW_TIMEOUT_SEC, "codeReviewTimeout", { id, round });
+    return true;
+  }
+
+  /** submit_code_review: hands the reviewer's findings to the thread that wrote the change. */
+  private async submitCodeReview(role: CodeReviewRole, input: { reviewId: string; findings: ReviewFinding[]; summary?: string; couldNotReview?: string }): Promise<string> {
+    if (input.reviewId !== role.reviewId) return `That is not this thread's review: its id is ${role.reviewId}.`;
+    if (role.submitted) return "This review is already handed in. Tell people the verdict and resolve this thread.";
+    const result: ReviewResult = input.couldNotReview
+      ? { status: "not_reviewed", findings: [], note: input.couldNotReview }
+      : { status: reviewStatus(input.findings), findings: input.findings, ...(input.summary && { summary: input.summary }) };
+    const delivered = await this.handInCodeReview(role, result);
+    if (!delivered) return "The thread that wrote the change no longer waits for this round (it timed out). Tell people the verdict and resolve this thread.";
+    const verdict = result.status === "changes" ? "changes needed" : result.status === "passed" ? "passed" : "not reviewed";
+    return `Handed in: ${verdict}. Myrel showed it on a card in the thread that wrote the change and woke it. Tell people the verdict in one or two sentences and resolve this thread.`;
+  }
+
+  /** Gives a round's result to the thread that wrote the change, once. */
+  private async handInCodeReview(role: CodeReviewRole, result: ReviewResult): Promise<boolean> {
+    this.setMeta("code_review_role", JSON.stringify({ ...role, submitted: true } satisfies CodeReviewRole));
+    // Its row under the reviewed thread shows the verdict, in the check labels both apps know.
+    const label = result.status === "passed" ? "passed" : result.status === "changes" ? "failed" : "not_checked";
+    const { projectId, threadId } = this.ids();
+    await (await getAgentByName(this.env.PROJECT_AGENT, projectId)).updateThread(threadId, { label: `check:${label}` });
+    const coder = await getAgentByName(this.env.THREAD_AGENT, role.coderThreadId);
+    return coder.codeReviewResult({ reviewId: role.reviewId, round: role.round, ...result });
+  }
+
+  /**
+   * A round's result, from its reviewer (or the timeout): the card shows it, and the thread wakes with
+   * what to do. False when this thread no longer waits for that round. Callable over RPC.
+   */
+  async codeReviewResult(input: { reviewId: string; round: number } & ReviewResult): Promise<boolean> {
+    const state = this.codeReview();
+    if (!state || state.id !== input.reviewId || state.round !== input.round || state.status !== "running") return false;
+    const { projectId, threadId } = this.ids();
+    const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+    const card: CodeReviewCard = {
+      round: state.round,
+      status: input.status,
+      pr: state.pr,
+      url: state.url,
+      sha: state.sha,
+      reviewer: state.reviewer,
+      findings: input.findings,
+      ...(input.summary && { summary: input.summary }),
+      ...(input.note && { note: input.note }),
+    };
+    await project.editMessage(state.messageId, formatReviewCard(card, this.getMeta("language") === "tr"));
+    const ctx = await project.getThreadContext(threadId);
+    const resultSeq = ctx?.messages.at(-1)?.seq ?? 0;
+    this.setMeta("code_review", JSON.stringify({ ...state, status: input.status, resultSeq } satisfies CodeReviewState));
+    await this.wake({ kind: "coordinator", note: reviewNote(card) });
+    return true;
+  }
+
+  /** A round that never came back is reported as not reviewed, so the thread is not held up for good. */
+  async codeReviewTimeout(payload: { id: string; round: number }): Promise<void> {
+    const state = this.codeReview();
+    if (!state || state.id !== payload.id || state.round !== payload.round || state.status !== "running") return;
+    await this.codeReviewResult({
+      reviewId: state.id,
+      round: state.round,
+      status: "not_reviewed",
+      findings: [],
+      note: `the reviewer did not hand in a review within ${CODE_REVIEW_TIMEOUT_SEC / 60} minutes`,
+    });
+  }
+
   /** The thread's research (start_research), from the card asking for it until it ends. */
   private research(): ResearchState | null {
     return readResearch(this.researchHost());
@@ -2508,12 +2767,15 @@ export class ThreadAgent extends Agent<Env> {
     const local = this.runningTask()?.backend === "local";
     // An evaluator thread hands in its check; any other thread of a project with the check on asks for one.
     const role = this.visualCheckRole();
+    // A code review's reviewer only hands in its findings.
+    const reviewRole = this.codeReviewRole();
+    const checker = !!role || !!reviewRole;
     // Side by side: each is a query, and every tools/list and call waits for them.
     const [checksOn, ssh, researchOn] = await Promise.all([
-      !role && visualCheckOn(this.env, projectId).catch(() => false),
+      !checker && visualCheckOn(this.env, projectId).catch(() => false),
       local ? this.sshRunTool() : null,
       // Research is paid from a member's own Anthropic key, so it is offered only when one has one.
-      !role && memberHasKey(this.env, projectId, "anthropic").catch(() => false),
+      !checker && memberHasKey(this.env, projectId, "anthropic").catch(() => false),
     ]);
     const reply = async (text: string, needs?: ReplyNeeds, files?: string[]): Promise<Message> => {
       // Checked before anything is sent, so a wrong path fails the call and the agent can fix it.
@@ -2608,6 +2870,10 @@ export class ThreadAgent extends Agent<Env> {
           if (this.visualCheck()?.status === "running") {
             return "Not resolved: a visual check of this work is running, and its result will wake you. End your turn without resolving.";
           }
+          const review = this.codeReview();
+          if (review?.status === "running") {
+            return `Not resolved: a code review of ${review.pr} is running, and its result will wake you. End your turn without resolving.`;
+          }
           const research = this.research();
           if (research) {
             return `Not resolved: the research "${research.title}" ${research.status === "asking" ? "waits for people to start it" : "is running"}, and its end will wake you. End your turn without resolving.`;
@@ -2622,6 +2888,11 @@ export class ThreadAgent extends Agent<Env> {
           }
           if (t.needs || t.published || t.questioned) {
             return "Not resolved: this turn asked the person something or presented work for their feedback, so the thread waits on their answer. End your turn without resolving; it shows as waiting for them.";
+          }
+          // The work is not finished while its pull request's CI runs or is red; green wakes the thread.
+          if (!checker) {
+            const held = await this.ciHeld();
+            if (held) return held;
           }
           save({ resolved: true });
           return null;
@@ -2685,8 +2956,9 @@ export class ThreadAgent extends Agent<Env> {
         },
       }),
       ...(researchOn ? researchTools({ start: (input) => requestResearch(this.researchHost(), input, reply) }) : []),
+      ...codeReviewTools({ submit: reviewRole ? (input) => this.submitCodeReview(reviewRole, input) : undefined }),
       ...visualCheckTools({
-        request: role ? undefined : checksOn ? (input) => this.requestVisualCheck(input) : undefined,
+        request: checker ? undefined : checksOn ? (input) => this.requestVisualCheck(input) : undefined,
         submit: role ? (input) => this.submitVisualCheck(role, input) : undefined,
         links: role ? (id) => this.visualCheckLinks(role, id) : undefined,
       }),

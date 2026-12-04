@@ -150,7 +150,7 @@ export const projectRoutes = new Hono<AppEnv>()
 
     const db = createDb(c.env.DB);
     const current = await readSettings(c.env, id);
-    const { name, icon, color, model, taskTarget, cloudCli, cliModels, visualCheck, checkModels, worktrees, folderQueue, coordinator } = input.data;
+    const { name, icon, color, model, taskTarget, cloudCli, cliModels, visualCheck, codeReview, checkModels, worktrees, folderQueue, coordinator } = input.data;
     // The coordinator works with a CLI only on a computer of the person turning it on, one with this
     // project's folder and that CLI: their own subscription, and every member's message starts it there.
     let storedCoordinator: string | null | undefined;
@@ -196,6 +196,7 @@ export const projectRoutes = new Hono<AppEnv>()
         ...(cloudCli !== undefined && { cloudCli: cloudCli === "opencode" ? null : cloudCli }),
         ...(cliModels !== undefined && { cliModels: mergeCliModels(current.cliModels, cliModels) }),
         ...(visualCheck !== undefined && { visualCheck }),
+        ...(codeReview !== undefined && { codeReview }),
         ...(checkModels !== undefined && { checkModels: Object.keys(checkModels).length ? JSON.stringify(checkModels) : null }),
         ...(worktrees !== undefined && { worktrees }),
         ...(folderQueue !== undefined && { folderQueue }),
@@ -884,6 +885,7 @@ async function readSettings(env: Env, projectId: string): Promise<ProjectSetting
       cloudCli: projects.cloudCli,
       cliModels: projects.cliModels,
       visualCheck: projects.visualCheck,
+      codeReview: projects.codeReview,
       checkModels: projects.checkModels,
       worktrees: projects.worktrees,
       folderQueue: projects.folderQueue,
