@@ -23,6 +23,7 @@ export * from "./skills";
 export * from "./connector-suggestion";
 export * from "./visual-check";
 export * from "./research";
+export * from "./connector-input";
 export * from "./shell";
 export * from "./paste";
 export * from "./queued";

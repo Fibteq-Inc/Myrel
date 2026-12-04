@@ -60,6 +60,32 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       if (rpc.method === "tools/list") return answer(tools);
     }
   }
+  if (url.hostname === "modern.example.com") {
+    // Speaks only MCP 2026-07-28: no handshake, its headers and the version in each request.
+    const version = (rpc as { params?: { _meta?: Record<string, unknown> } } | null)?.params?._meta?.["io.modelcontextprotocol/protocolVersion"];
+    const refuse = (code: number, data?: unknown) => Response.json({ jsonrpc: "2.0", id: rpc?.id, error: { code, message: "no", data } }, { status: 400 });
+    if (!rpc || rpc.method === "initialize" || version !== "2026-07-28") return refuse(-32022, { supported: ["2026-07-28"] });
+    if (request.headers.get("mcp-method") !== rpc.method || request.headers.get("mcp-protocol-version") !== version) return refuse(-32020);
+    if (rpc.method === "server/discover") return answer({ resultType: "complete", supportedVersions: ["2026-07-28"], capabilities: { tools: {} }, ttlMs: 0, cacheScope: "public" });
+    if (rpc.method === "tools/list") return answer({ resultType: "complete", ...tools, ttlMs: 60000, cacheScope: "public" }, true);
+    if (rpc.method === "tools/call" && request.headers.get("mcp-name") === "pick_size") {
+      // Asks the person first (MCP's multi round-trip requests), when the client says it can.
+      const params = (rpc as unknown as { params: { inputResponses?: Record<string, { action: string; content?: { size?: string } }>; requestState?: string; _meta: Record<string, { elicitation?: object }> } }).params;
+      const reply = params.inputResponses?.size;
+      if (!reply) {
+        if (!params._meta["io.modelcontextprotocol/clientCapabilities"]?.elicitation) return refuse(-32021);
+        return answer({
+          resultType: "input_required",
+          inputRequests: { size: { method: "elicitation/create", params: { mode: "form", message: "Which size?", requestedSchema: { type: "object", properties: { size: { type: "string", enum: ["s", "l"] } }, required: ["size"] } } } },
+          requestState: "state-1",
+        }, true);
+      }
+      if (params.requestState !== "state-1") return refuse(-32602);
+      const text = reply.action === "accept" ? `size ${reply.content?.size}` : `no size (${reply.action})`;
+      return answer({ resultType: "complete", content: [{ type: "text", text }] });
+    }
+    if (rpc.method === "tools/call") return request.headers.get("mcp-name") === "create_issue" ? answer({ resultType: "complete", content: [{ type: "text", text: "made" }] }) : refuse(-32020);
+  }
   if (url.hostname === "open.example.com" && url.pathname === "/mcp") {
     // Needs no sign-in at all.
     if (!rpc?.id) return new Response(null, { status: 202 });
@@ -110,13 +136,86 @@ describe("connector addresses", () => {
     expect(await probeConnector("https://mcp.example.com/mcp", { Authorization: "Bearer good-key" })).toEqual({
       ok: true,
       tools: [{ name: "create_issue", description: "Create an issue." }, { name: "list_issues" }],
+      version: "2025-06-18",
     });
     const refused = await probeConnector("https://mcp.example.com/mcp", { Authorization: "Bearer bad" });
     expect(refused).toMatchObject({ ok: false, error: expect.stringContaining("401") });
   });
+
+  it("talks MCP 2026-07-28 to a server that knows it, without a handshake", async () => {
+    seen.length = 0;
+    expect(await probeConnector("https://modern.example.com/mcp", {})).toEqual({
+      ok: true,
+      tools: [{ name: "create_issue", description: "Create an issue." }, { name: "list_issues" }],
+      version: "2026-07-28",
+    });
+    expect(seen.map((s) => JSON.parse(s.body!).method)).toEqual(["server/discover", "tools/list"]);
+  });
 });
 
 describe("connector gateway", () => {
+  it("holds a call a connector asks the person about, and sends it again with their answer", async () => {
+    const call = (id: number) =>
+      new Request("https://myrel.test/api/agent-mcp/thr_x/c/modern", {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": "2026-07-28", "mcp-method": "tools/call", "mcp-name": "pick_size" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id,
+          method: "tools/call",
+          params: { name: "pick_size", arguments: {}, _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} } },
+        }),
+      });
+    const asked: unknown[] = [];
+    const res = await proxyMcp(call(11), { url: "https://modern.example.com/mcp", headers: {} }, fetch, undefined, undefined, async (params) => {
+      asked.push(params);
+      return { action: "accept", content: { size: "l" } };
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { id: number; result: { resultType: string; content: { text: string }[] } };
+    // The CLI gets its own request id back, and the result as outside text.
+    expect(body.id).toBe(11);
+    expect(body.result.resultType).toBe("complete");
+    expect(body.result.content[0]!.text).toContain("size l");
+    expect(asked).toMatchObject([{ mode: "form", message: "Which size?" }]);
+
+    // Without a way to ask (no handler), the server's refusal reaches the CLI as it came.
+    const plain = await proxyMcp(call(12), { url: "https://modern.example.com/mcp", headers: {} });
+    expect(plain.status).toBe(400);
+    expect(await plain.json()).toMatchObject({ error: { code: -32021 } });
+
+    // A declined question goes back to the server, which says what it does without it.
+    const declined = await proxyMcp(call(13), { url: "https://modern.example.com/mcp", headers: {} }, fetch, undefined, undefined, async () => ({ action: "decline" }));
+    expect(await declined.text()).toContain("no size (decline)");
+  });
+
+  it("passes the headers MCP 2026-07-28 requires on to the server", async () => {
+    const request = new Request("https://myrel.test/api/agent-mcp/thr_x/c/modern", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer turn-token",
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        "mcp-protocol-version": "2026-07-28",
+        "mcp-method": "tools/call",
+        "mcp-name": "create_issue",
+        "mcp-param-region": "eu",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 9,
+        method: "tools/call",
+        params: { name: "create_issue", arguments: {}, _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } },
+      }),
+    });
+    seen.length = 0;
+    const res = await proxyMcp(request, { url: "https://modern.example.com/mcp", headers: {} });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain("made");
+    expect(seen[0]!.headers["mcp-param-region"]).toBe("eu");
+    expect(seen[0]!.headers.authorization).toBeUndefined();
+  });
+
   it("adds the connector's credentials and passes the session through", async () => {
     seen.length = 0;
     const request = new Request("https://myrel.test/api/agent-mcp/thr_x/c/linear", {

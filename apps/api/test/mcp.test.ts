@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { handleMcp, tool } from "../src/llm";
+import { handleMcp, mcpStatus, tool } from "../src/llm";
 
 const echo = tool({ name: "echo", description: "Echo text.", input: z.object({ text: z.string().min(1) }), run: ({ text }) => text });
 const info = { name: "myrel", version: "1" };
@@ -50,5 +50,30 @@ describe("handleMcp", () => {
     ]);
     expect(built).toBe(1);
     expect(batch).toMatchObject([{ id: 4, result: { tools: [{ name: "echo" }] } }, { id: 5, result: { content: [{ text: "hi" }] } }]);
+  });
+
+  it("speaks MCP 2026-07-28 without a handshake, and names its versions for one it does not know", async () => {
+    const meta = { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} };
+    const found = (await handleMcp([echo], { ...info, instructions: "Use reply." }, { jsonrpc: "2.0", id: 1, method: "server/discover", params: { _meta: meta } })) as {
+      result: Record<string, unknown>;
+    };
+    expect(found.result).toMatchObject({
+      resultType: "complete",
+      supportedVersions: expect.arrayContaining(["2026-07-28", "2025-06-18"]),
+      capabilities: { tools: {} },
+      _meta: { "io.modelcontextprotocol/serverInfo": { name: "myrel" } },
+      instructions: "Use reply.",
+      ttlMs: 0,
+      cacheScope: "private",
+    });
+    const list = await handleMcp([echo], info, { jsonrpc: "2.0", id: 2, method: "tools/list", params: { _meta: meta } });
+    expect(list).toMatchObject({ result: { resultType: "complete", tools: [{ name: "echo" }], ttlMs: 0, cacheScope: "private" } });
+    const call = await handleMcp([echo], info, { jsonrpc: "2.0", id: 3, method: "tools/call", params: { _meta: meta, name: "echo", arguments: { text: "hi" } } });
+    expect(call).toEqual({ jsonrpc: "2.0", id: 3, result: { resultType: "complete", content: [{ type: "text", text: "hi" }], isError: false } });
+    expect(mcpStatus(call!)).toBe(200);
+
+    const future = await handleMcp([echo], info, { jsonrpc: "2.0", id: 4, method: "tools/list", params: { _meta: { "io.modelcontextprotocol/protocolVersion": "2099-01-01" } } });
+    expect(future).toMatchObject({ error: { code: -32022, data: { requested: "2099-01-01", supported: expect.arrayContaining(["2026-07-28"]) } } });
+    expect(mcpStatus(future!)).toBe(400);
   });
 });

@@ -32,6 +32,7 @@ import { renewExpiringConnectors } from "./connectors/oauth";
 import { personalInProjectRoutes } from "./routes/personal-in-project";
 import { connectorSuggestionRoutes } from "./routes/connector-suggestions";
 import { visualCheckRoutes } from "./routes/visual-checks";
+import { connectorInputRoutes } from "./routes/connector-inputs";
 import { researchRoutes } from "./routes/research";
 import { accountSkillRoutes, projectSkillRoutes } from "./routes/skills";
 import { sshRoutes } from "./routes/ssh";
@@ -39,7 +40,7 @@ import { streamSkillBundle } from "./skills/store";
 import { gatewayError, proxyMcp, signedOutMessage } from "./connectors/gateway";
 import { projectTaskModel } from "./keys";
 import { pruneErrors, reportError } from "./errors";
-import { DEFAULT_PRICES, messagesBaseUrl, modelCallAllowed, parsePrices, proxyModel } from "./llm";
+import { DEFAULT_PRICES, mcpStatus, messagesBaseUrl, modelCallAllowed, parsePrices, proxyModel } from "./llm";
 
 export { HomeAgent } from "./agents/home-agent";
 export { ProjectAgent } from "./agents/project-agent";
@@ -90,7 +91,7 @@ const app = new Hono<AppEnv>()
     const thread = await getAgentByName(c.env.THREAD_AGENT, threadId.data);
     const result = await thread.agentMcp(token, body);
     if (!result.ok) return c.json({ error: "unauthorized" }, 401);
-    return result.answer === null ? c.body(null, 202) : c.json(result.answer);
+    return result.answer === null ? c.body(null, 202) : c.json(result.answer, mcpStatus(result.answer));
   })
   // MCP endpoint of the coordinator while it works with a member's CLI (ProjectSettings.coordinator): the
   // bearer token is the one the project gave that coordinator turn, which opens only its tools.
@@ -104,7 +105,7 @@ const app = new Hono<AppEnv>()
     const project = await getAgentByName(c.env.PROJECT_AGENT, projectId.data);
     const result = await project.coordinatorMcp(token, body);
     if (!result.ok) return c.json({ error: "unauthorized" }, 401);
-    return result.answer === null ? c.body(null, 202) : c.json(result.answer);
+    return result.answer === null ? c.body(null, 202) : c.json(result.answer, mcpStatus(result.answer));
   })
   // MCP endpoint of a person's home coordinator while it works with their CLI: the bearer token is the
   // one its turn got, which opens only that turn's tools.
@@ -118,7 +119,7 @@ const app = new Hono<AppEnv>()
     const home = await getAgentByName(c.env.HOME_AGENT, userId);
     const result = await home.homeMcp(token, body);
     if (!result.ok) return c.json({ error: "unauthorized" }, 401);
-    return result.answer === null ? c.body(null, 202) : c.json(result.answer);
+    return result.answer === null ? c.body(null, 202) : c.json(result.answer, mcpStatus(result.answer));
   })
   // A remote connector (MCP server) of the thread's agent, through Myrel: the turn's token in, the
   // connector's own credentials added here. Streams the server's answer (JSON or SSE) back as is.
@@ -140,6 +141,8 @@ const app = new Hono<AppEnv>()
       () => thread.markExternal(`connector:${target.title}`),
       // A refused token is renewed (or the person asked to sign in again) and the call sent once more.
       (sent, again) => thread.connectorRefused(token, name, sent, again),
+      // A connector's question (MCP 2026-07-28) goes to the person as a card; the call waits for the answer.
+      (params) => thread.connectorInput(token, name, params),
     );
   })
   // The model of a cloud turn's harness, through Myrel: the turn's token in, the project's key added
@@ -207,6 +210,7 @@ const app = new Hono<AppEnv>()
   .route("/projects/:id/personal", personalInProjectRoutes)
   .route("/projects/:id/threads/:threadId/connector-suggestions", connectorSuggestionRoutes)
   .route("/projects/:id/threads/:threadId/visual-checks", visualCheckRoutes)
+  .route("/projects/:id/threads/:threadId/connector-inputs", connectorInputRoutes)
   .route("/projects/:id/research", researchRoutes)
   .route("/projects", projectRoutes)
   // Shares the /projects base, whose auth middleware (in projectRoutes) also covers these routes.

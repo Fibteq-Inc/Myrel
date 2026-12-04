@@ -1692,6 +1692,22 @@ export const tr: Catalog = {
   "routines.eventRuns": { one: "GitHub olaylarında çalışır · 1 kez çalıştı", other: "GitHub olaylarında çalışır · {count} kez çalıştı" },
 
   // Connectors (MCP servers)
+  "connectorInput.title": "{connector} soruyor",
+  "connectorInput.outside": "Bağlayıcının kendi sözleri",
+  "connectorInput.send": "Gönder",
+  "connectorInput.decline": "Reddet",
+  "connectorInput.open": "{host} sayfasını aç",
+  "connectorInput.done": "Orada tamamladım",
+  "connectorInput.linkHint": "{host} sayfasında tamamla. Orada girdiklerin bağlayıcıya gider, Myrel'e hiç uğramaz.",
+  "connectorInput.waiting": "Cevabını bekliyor",
+  "connectorInput.accepted": "Cevaplandı",
+  "connectorInput.declined": "Reddedildi",
+  "connectorInput.expired": "Zamanında cevap gelmedi",
+  "connectorInput.by": "{name}",
+  "connectorInput.yes": "Evet",
+  "connectorInput.no": "Hayır",
+  "connectorInput.optional": "isteğe bağlı",
+  "connectorInput.choose": "Seç…",
   "connectors.title": "Bağlayıcıların",
   "connectors.description":
     "Ajanın başka servislerde çalışmasını sağlayan MCP sunucuları. Her projede kapalı başlar; proje ayarlarından açarsın.",

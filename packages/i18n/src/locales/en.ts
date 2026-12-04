@@ -1700,6 +1700,22 @@ export const en = {
   "routines.eventRuns": { one: "Runs on GitHub events · ran once", other: "Runs on GitHub events · ran {count} times" },
 
   // Connectors (MCP servers)
+  "connectorInput.title": "{connector} asks",
+  "connectorInput.outside": "The connector's own words",
+  "connectorInput.send": "Send",
+  "connectorInput.decline": "Decline",
+  "connectorInput.open": "Open {host}",
+  "connectorInput.done": "I finished there",
+  "connectorInput.linkHint": "Finish on {host}. What you enter there goes to the connector and never passes through Myrel.",
+  "connectorInput.waiting": "Waiting for your answer",
+  "connectorInput.accepted": "Answered",
+  "connectorInput.declined": "Declined",
+  "connectorInput.expired": "No answer came in time",
+  "connectorInput.by": "by {name}",
+  "connectorInput.yes": "Yes",
+  "connectorInput.no": "No",
+  "connectorInput.optional": "optional",
+  "connectorInput.choose": "Choose…",
   "connectors.title": "Your connectors",
   "connectors.description":
     "MCP servers that let the agent work in other services. Off in every project until you turn them on in its settings.",
