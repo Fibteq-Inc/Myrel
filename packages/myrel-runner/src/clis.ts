@@ -3,7 +3,7 @@ import { mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { type CliId, type CliLimits, type CliModel, type LineAgent, type RunnerCli, type TaskModel, unwrapShell } from "@myrel/protocol";
-import type { AcpMcpServer, AcpSubagent, AcpToolCall, AcpTurn, AcpTurnOptions } from "./acp";
+import { type AcpConfigOption, type AcpMcpServer, type AcpSubagent, type AcpToolCall, type AcpTurn, type AcpTurnOptions, acpSessionOptions } from "./acp";
 import type { AppServerTurn, AppServerTurnOptions } from "./app-server";
 import { BRIDGE_VAR, type BridgeRun, ensureBridge } from "./bridge";
 import type { ClaudeStreamTurn } from "./claude-stream";
@@ -109,7 +109,13 @@ export type CliAdapter = {
    * session config for the task's model (already checked with safeModelArg). The prompt (after
    * `input`) and agent()'s mcpServers go in the session (see acp.ts).
    */
-  acp?(access: Access, model?: TaskModel): Pick<AcpTurnOptions, "mode" | "allow" | "serverTools" | "config">;
+  acp?(access: Access, model?: TaskModel): Pick<AcpTurnOptions, "mode" | "allow" | "serverTools" | "config" | "describe" | "subagent">;
+  /**
+   * For an ACP agent whose session takes no other folders: when it asks to read files in the run's
+   * other folders and the skills folder, or to change files in the other folders, that is allowed (see
+   * AcpTurnOptions.folders).
+   */
+  acpFolders?: boolean;
   /**
    * For Codex: run `<bin> app-server` with agent()'s flags and these, instead of args(), when the
    * installed version has one (see hasAppServer). `asks`: steps the sandbox does not allow can be put
@@ -146,7 +152,8 @@ export type CoordinatorRun = { url: string; token: string; dir: string; system: 
  * through a shell, so only plain names pass: the server sends only what the CLI listed anyway.
  */
 export function safeModelArg(value: string | undefined): value is string {
-  return !!value && value.length <= 200 && /^[A-Za-z0-9][\w.:/@+-]*$/.test(value);
+  // "#" names a model's variant (MiniMax Code: "minimax/MiniMax-M3#thinking").
+  return !!value && value.length <= 200 && /^[A-Za-z0-9][\w.:/@+#-]*$/.test(value);
 }
 
 /** A task's model and effort without anything unsafe; undefined when nothing is left. */
@@ -1248,6 +1255,70 @@ const qwen: CliAdapter = {
 };
 
 /**
+ * What MiniMax Code is told below full access. Nobody can answer its approval questions mid-run, so they
+ * are declined; it has no sandbox, so its shell commands are not kept in the folder by anything else.
+ */
+const MINIMAX_LIMITED: Record<Access, string | null> = {
+  read: "(myrel-runner: this run may only read. Do not change files or run commands that change anything: steps that need approval are declined. Answer with Myrel's tools.)",
+  edit: "(myrel-runner: in this run steps that need approval, such as network commands or files outside this folder, are declined. Read and edit the files here, do not run commands that change anything outside this folder, and use Myrel's tools. If a blocked step is essential, say so in a reply: it needs full access on this computer, which the person sets in Myrel > Devices.)",
+  auto: "(myrel-runner: in this run a step MiniMax Code's safety check does not let through is declined. Keep to this folder and Myrel's tools. If a blocked step is essential, say so in a reply: it needs full access on this computer, which the person sets in Myrel > Devices.)",
+  full: null,
+};
+
+/**
+ * MiniMax Code's permission mode for each access, a config option of its ACP session that lasts only
+ * for the process. default ("Ask") asks about reads and writes outside the folder, network and commands
+ * it does not know to be safe (declined here); auto lets its safety check decide; bypassPermissions
+ * asks nothing.
+ */
+const MINIMAX_PERMISSION: Record<Access, string> = { read: "default", edit: "default", auto: "auto", full: "bypassPermissions" };
+
+const minimax: CliAdapter = {
+  id: "minimax",
+  bin: "mcode",
+  // Its ACP server takes MCP servers per session; `mcode exec` reads them only from its own config.
+  args: ({ extra = [] }) => ["acp", ...extra],
+  acp: (access, model) => ({
+    // plan: no edits but its plan file (its shell still runs, hence the note in the prompt).
+    mode: access === "read" ? "plan" : "default",
+    allow: access === "full",
+    // Its MCP tools are mcp__<server>__<tool>: the run's own are allowed if it asks about them.
+    serverTools: (server) => `mcp__${server}__`,
+    config: [
+      { id: "permissionMode", value: MINIMAX_PERMISSION[access] },
+      ...(model?.model ? [{ id: "model", value: model.model }] : []),
+      ...(model?.effort ? [{ id: "thinkingEffort", value: model.effort }] : []),
+    ],
+  }),
+  acpFolders: true,
+  input: (prompt, access) => (MINIMAX_LIMITED[access] ? `${prompt}\n\n${MINIMAX_LIMITED[access]}` : prompt),
+  agent: async (mcp) => ({ args: [], mcpServers: acpServers(mcp) }),
+  line: (line, state) => state.acp?.receive(line),
+  // `mcode --version` prints its bare version.
+  isMine: (version) => /^v?\d+\.\d+/.test(version),
+  // Its models, from its own login and providers, come with a new ACP session (nothing is spent).
+  models: async () => parseMinimaxModels(await acpSessionOptions("mcode", ["acp"])),
+};
+
+/**
+ * MiniMax Code's models, from the model option of a new ACP session: "provider/model", "#variant" where a
+ * model has several, and the thinking efforts each takes ("default" is its own default, left out).
+ */
+export function parseMinimaxModels(options: AcpConfigOption[] | undefined): CliModel[] | undefined {
+  const model = options?.find((o) => o.id === "model" || o.category === "model");
+  if (!Array.isArray(model?.options)) return undefined;
+  const list = model.options.flatMap((o) => {
+    const id = o?.value;
+    if (typeof id !== "string" || !safeModelArg(id)) return [];
+    const meta = (o._meta ?? {}) as { "minimax-code/model"?: { thinking?: { effortOptions?: unknown } } };
+    const levels = meta["minimax-code/model"]?.thinking?.effortOptions;
+    const efforts = (Array.isArray(levels) ? levels : []).filter((e): e is string => typeof e === "string" && e !== "default" && safeModelArg(e) && e.length <= 20);
+    return [{ id, name: typeof o.name === "string" && o.name ? o.name.slice(0, 200) : id, efforts: efforts.slice(0, 10) }];
+  });
+  return list.length ? list.slice(0, 100) : undefined;
+}
+
+/**
  * `kimi provider list --json`: the model aliases the person set up or got with their login, with the
  * thinking levels each takes. The providers next to them (with their keys) are left alone.
  */
@@ -1270,7 +1341,7 @@ export function parseKimiModels(json: string): CliModel[] | undefined {
   }
 }
 
-export const ADAPTERS: Record<CliId, CliAdapter> = { claude, codex, antigravity, opencode, hermes, cursor, muse, kimi, qwen };
+export const ADAPTERS: Record<CliId, CliAdapter> = { claude, codex, antigravity, opencode, hermes, cursor, muse, kimi, qwen, minimax };
 
 /** How long `<bin> --version` may take: a first start on Windows, behind a virus scan, can be slow. */
 const VERSION_TIMEOUT = process.platform === "win32" ? 30_000 : 10_000;

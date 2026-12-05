@@ -107,7 +107,7 @@ flowchart LR
   questions become one card you answer step by step). You can write to it while it works; your
   message reaches the running turn.
 - **Where the work runs.** On your computer through `myrel-runner`, with Claude Code, Codex CLI,
-  Antigravity CLI, OpenCode, Hermes Agent, Cursor CLI, Muse Code, Kimi Code or Qwen Code signed in
+  Antigravity CLI, OpenCode, Hermes Agent, Cursor CLI, Muse Code, Kimi Code, Qwen Code or MiniMax Code signed in
   with your own account; your CLI logins never leave the computer. Or in the cloud: OpenCode,
   Claude Code or Codex in the thread's own Linux container. Each thread can pick its computer, CLI,
   model and effort.

@@ -1,4 +1,8 @@
+import { spawn } from "node:child_process";
+import { tmpdir } from "node:os";
+import { isAbsolute, relative, resolve } from "node:path";
 import type { ParseState } from "./clis";
+import { childEnv } from "./config";
 import { endAgent, startAgent, step } from "./subagents";
 
 /**
@@ -40,6 +44,12 @@ export type AcpTurnOptions = {
   config?: Array<{ id: string; value: string }>;
   /** Other folders the session may work in, for an agent that takes them. */
   dirs?: string[];
+  /**
+   * Folders the agent may read (read) or also change (write) when it asks: a request whose files all lie
+   * in them is allowed at any access, for an agent whose session takes no other folders (MiniMax Code),
+   * so it can still use the skills folder and the project's other folders.
+   */
+  folders?: { read: string[]; write: string[] };
   /** The line for a tool call, when the agent's own title says too little (Qwen Code's CodeMode). */
   describe?: (call: AcpToolCall) => string | undefined;
   /** The subagent a tool call starts, if it is the agent's subagent tool. */
@@ -227,9 +237,9 @@ export class AcpTurn {
   /** The agent's own requests: permissions are decided by the run's access; nothing else is offered. */
   private answer(m: Message) {
     if (m.method === "session/request_permission") {
-      const params = (m.params ?? {}) as { options?: unknown; toolCall?: { title?: unknown; _meta?: unknown } };
+      const params = (m.params ?? {}) as { options?: unknown; toolCall?: AcpPermissionCall };
       const options = (params.options ?? []) as Array<{ optionId?: unknown; kind?: unknown }>;
-      const allow = this.opts.allow || this.ownTool(params.toolCall);
+      const allow = this.opts.allow || this.ownTool(params.toolCall) || this.inFolders(params.toolCall);
       const pick = options.find((o) => o.kind === (allow ? "allow_once" : "reject_once"));
       const outcome = pick ? { outcome: "selected", optionId: pick.optionId } : { outcome: "cancelled" };
       return this.send({ jsonrpc: "2.0", id: m.id, result: { outcome } });
@@ -248,6 +258,14 @@ export class AcpTurn {
     const meta = (toolCall._meta ?? {}) as Record<string, unknown>;
     const names = [toolCall.title, meta.toolName, ...Object.values(meta).map((v) => (v as { toolName?: unknown } | null)?.toolName)];
     return names.some((name) => typeof name === "string" && mcpServers.some((s) => name.startsWith(serverTools(s.name))));
+  }
+
+  /** Whether a permission request only reads (or, where allowed, changes) files inside the run's folders. */
+  private inFolders(toolCall: AcpPermissionCall | undefined): boolean {
+    const { folders } = this.opts;
+    if (!folders || !toolCall || !Array.isArray(toolCall.locations) || !toolCall.locations.length) return false;
+    const dirs = toolCall.kind === "read" || toolCall.kind === "search" ? [...folders.read, ...folders.write] : toolCall.kind === "edit" ? folders.write : [];
+    return toolCall.locations.every((l) => typeof l?.path === "string" && dirs.some((d) => inside(d, l.path as string)));
   }
 
   private call(method: string, params: unknown, then: (result: unknown) => void) {
@@ -276,6 +294,71 @@ export class AcpTurn {
   private send(m: Message) {
     this.io.write(`${JSON.stringify(m)}\n`);
   }
+}
+
+/** A tool call as a permission request names it. */
+type AcpPermissionCall = { title?: unknown; kind?: unknown; locations?: Array<{ path?: unknown }>; _meta?: unknown };
+
+/** Whether `path` is `dir` or lies inside it. */
+function inside(dir: string, path: string): boolean {
+  if (!isAbsolute(path)) return false;
+  const rel = relative(resolve(dir), resolve(path));
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+/** A session config option as session/new lists it, with the choices it offers. */
+export type AcpConfigOption = { id?: unknown; category?: unknown; options?: Array<{ value?: unknown; name?: unknown; _meta?: unknown }> };
+
+/**
+ * The config options an ACP agent offers a new session (its models, among others), read by opening a
+ * session with no MCP servers in the temporary folder and closing it before any prompt: nothing is
+ * spent. Undefined when the agent does not answer within `timeout`.
+ */
+export function acpSessionOptions(bin: string, args: string[], timeout = 30_000): Promise<AcpConfigOption[] | undefined> {
+  return new Promise((done) => {
+    let settled = false;
+    const child = spawn(bin, args, { cwd: tmpdir(), env: childEnv(), stdio: ["pipe", "pipe", "ignore"], shell: process.platform === "win32", windowsHide: true });
+    const finish = (options: AcpConfigOption[] | undefined) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.stdin.end();
+      setTimeout(() => child.kill(), 2_000).unref();
+      done(options);
+    };
+    const timer = setTimeout(() => finish(undefined), timeout);
+    const send = (m: Message) => child.stdin.write(`${JSON.stringify(m)}\n`);
+    child.on("error", () => finish(undefined));
+    child.on("exit", () => finish(undefined));
+    child.stdin.on("error", () => {});
+    let buffer = "";
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      buffer += chunk;
+      for (let end = buffer.indexOf("\n"); end >= 0; end = buffer.indexOf("\n")) {
+        const line = buffer.slice(0, end);
+        buffer = buffer.slice(end + 1);
+        let m: Message;
+        try {
+          m = JSON.parse(line) as Message;
+        } catch {
+          continue;
+        }
+        if (m.id === 1) {
+          if (m.error) return finish(undefined);
+          send({ jsonrpc: "2.0", id: 2, method: "session/new", params: { cwd: tmpdir(), mcpServers: [] } });
+        } else if (m.id === 2) {
+          const result = (m.result ?? {}) as { sessionId?: unknown; configOptions?: unknown };
+          const options = Array.isArray(result.configOptions) ? (result.configOptions as AcpConfigOption[]) : undefined;
+          if (typeof result.sessionId === "string") send({ jsonrpc: "2.0", id: 3, method: "session/close", params: { sessionId: result.sessionId } });
+          finish(m.error ? undefined : options);
+        } else if (m.method && m.id !== undefined) {
+          send({ jsonrpc: "2.0", id: m.id, error: { code: -32601, message: `${m.method} is not offered by myrel-runner` } });
+        }
+      }
+    });
+    send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } } });
+  });
 }
 
 /** A tool call's line: its title, with its main argument when the title is only the tool's name. */

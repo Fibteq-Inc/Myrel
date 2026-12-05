@@ -1,7 +1,7 @@
 {
   "name": "@fibteq/myrel-runner",
-  "version": "0.46.0",
-  "description": "Connects your computer to Myrel so projects can work in your local folders with your own Claude Code, Codex, Antigravity CLI, OpenCode, Hermes Agent, Cursor CLI, Muse Code, Kimi Code or Qwen Code.",
+  "version": "0.48.0",
+  "description": "Connects your computer to Myrel so projects can work in your local folders with your own Claude Code, Codex, Antigravity CLI, OpenCode, Hermes Agent, Cursor CLI, Muse Code, Kimi Code, Qwen Code or MiniMax Code.",
   "license": "AGPL-3.0-only",
   "author": "Fibteq",
   "homepage": "https://github.com/Fibteq-Inc/Myrel/tree/main/packages/myrel-runner#readme",
@@ -22,6 +22,7 @@
     "muse-code",
     "kimi-code",
     "qwen-code",
+    "minimax-code",
     "agent",
     "runner"
   ],
