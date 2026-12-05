@@ -3,7 +3,11 @@ import {
   type AgentStart,
   type TaskGithub,
   type TaskModel,
+  type CliAccount,
   type CliId,
+  type ClaudeLoginStart,
+  type ClaudeSettingsFile,
+  type ClaudeSettingsInput,
   type CliUsage,
   RUNNER_PROTOCOL_VERSION,
   type RunnerDirListing,
@@ -272,6 +276,10 @@ export class RunnerAgent extends Agent<Env> {
         await this.saveInfo({ update: frame.update ?? undefined });
         return;
       case "dirs":
+      case "claude.login":
+      case "claude.account":
+      case "claude.cancelled":
+      case "claude.settings":
       case "task.steered":
       case "ssh.key":
       case "ssh.keylist":
@@ -499,6 +507,49 @@ export class RunnerAgent extends Agent<Env> {
     return { ok: true, settings: answer.settings };
   }
 
+  /** Starts Claude Code's browser sign-in for a new account. Only its OAuth URL leaves the computer. */
+  async startClaudeLogin(name: string): Promise<RunnerResult<{ login: ClaudeLoginStart }>> {
+    const answer = await this.ask({ type: "claude.add", name }, "claude-manage", 30_000);
+    if (answer.ok === false) return answer;
+    if (answer.type !== "claude.login") return { ok: false, reason: "Unexpected answer from the computer." };
+    const { type: _t, requestId: _r, ...login } = answer;
+    return { ok: true, login };
+  }
+
+  /** Gives Claude Code the sign-in code; the account is saved only after its login verifies. */
+  async completeClaudeLogin(loginId: string, code: string): Promise<RunnerResult<{ account: CliAccount }>> {
+    const answer = await this.ask({ type: "claude.login", loginId, code }, "claude-manage", 90_000);
+    if (answer.ok === false) return answer;
+    if (answer.type !== "claude.account") return { ok: false, reason: "Unexpected answer from the computer." };
+    return { ok: true, account: answer.account };
+  }
+
+  /** Cancels an unfinished Claude Code sign-in. */
+  async cancelClaudeLogin(loginId: string): Promise<RunnerResult<object>> {
+    const answer = await this.ask({ type: "claude.cancel", loginId }, "claude-manage");
+    if (answer.ok === false) return answer;
+    if (answer.type !== "claude.cancelled") return { ok: false, reason: "Unexpected answer from the computer." };
+    return { ok: true };
+  }
+
+  /** Reads a Claude Code login's settings.json with secret values left on the computer. */
+  async readClaudeSettings(account?: string): Promise<RunnerResult<{ file: ClaudeSettingsFile }>> {
+    const answer = await this.ask({ type: "claude.settings.read", ...(account && { account }) }, "claude-manage");
+    if (answer.ok === false) return answer;
+    if (answer.type !== "claude.settings") return { ok: false, reason: "Unexpected answer from the computer." };
+    const { type: _t, requestId: _r, ...file } = answer;
+    return { ok: true, file };
+  }
+
+  /** Writes an edited settings.json; its placeholders become the originals again on the computer. */
+  async writeClaudeSettings(input: ClaudeSettingsInput): Promise<RunnerResult<{ file: ClaudeSettingsFile }>> {
+    const answer = await this.ask({ type: "claude.settings.write", ...input }, "claude-manage");
+    if (answer.ok === false) return answer;
+    if (answer.type !== "claude.settings") return { ok: false, reason: "Unexpected answer from the computer." };
+    const { type: _t, requestId: _r, ...file } = answer;
+    return { ok: true, file };
+  }
+
   /** Asks the computer to update myrel-runner to `version`. Callable over RPC. */
   async requestUpdate(version: string, now: boolean): Promise<RunnerResult<{ update: RunnerUpdateState }>> {
     const answer = await this.ask({ type: "runner.update", version, now }, "update");
@@ -585,7 +636,9 @@ export class RunnerAgent extends Agent<Env> {
                   ? "Update myrel-runner on this computer to use SSH from Myrel (npx myrel-runner@latest update)."
                   : feature === "mkdir"
                     ? "Update myrel-runner on this computer to make new folders from here (npx myrel-runner@latest update)."
-                    : "Update myrel-runner on this computer to add folders from here (npx myrel-runner@latest update).",
+                    : feature === "claude-manage"
+                      ? "Update myrel-runner on this computer to manage Claude Code accounts and settings from here (npx myrel-runner@latest update)."
+                      : "Update myrel-runner on this computer to add folders from here (npx myrel-runner@latest update).",
       };
     }
     const requestId = crypto.randomUUID();

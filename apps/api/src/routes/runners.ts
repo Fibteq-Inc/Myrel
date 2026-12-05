@@ -1,6 +1,10 @@
 import { createDb, schema } from "@myrel/db";
 import {
   createId,
+  ClaudeAccountInput,
+  ClaudeLoginInput,
+  ClaudeSettingsInput,
+  CliAccountId,
   isNewerRunner,
   PairRunnerInput,
   type PairRunnerResult,
@@ -212,6 +216,61 @@ export const runnerRoutes = new Hono<AppEnv>()
     const projects = new Set([...affected, ...others].map((r) => r.projectId));
     await Promise.all([...projects].map((projectId) => notifyProject(c.env, projectId)));
     return c.json({ folders: result.folders });
+  })
+  // Starts Claude Code's own browser sign-in for another account. Only the OAuth URL is returned.
+  .post("/:id/claude/accounts", async (c) => {
+    const id = c.req.param("id");
+    const input = ClaudeAccountInput.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return c.json({ error: "invalid_input", issues: input.error.issues }, 400);
+    if (!(await ownsRunner(c.env, id, c.get("user").id))) return c.json({ error: "not_found" }, 404);
+    const agent = await getAgentByName(c.env.RUNNER_AGENT, id);
+    const result = await agent.startClaudeLogin(input.data.name);
+    if (!result.ok) return c.json({ error: "runner_failed", message: result.reason }, 409);
+    return c.json(result.login, 201);
+  })
+  // Gives the sign-in code to Claude Code on the computer; no login or token reaches this API.
+  .post("/:id/claude/login", async (c) => {
+    const id = c.req.param("id");
+    const input = ClaudeLoginInput.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return c.json({ error: "invalid_input", issues: input.error.issues }, 400);
+    if (!(await ownsRunner(c.env, id, c.get("user").id))) return c.json({ error: "not_found" }, 404);
+    const agent = await getAgentByName(c.env.RUNNER_AGENT, id);
+    const result = await agent.completeClaudeLogin(input.data.loginId, input.data.code);
+    if (!result.ok) return c.json({ error: "runner_failed", message: result.reason }, 409);
+    return c.json({ account: result.account });
+  })
+  // Cancels the waiting sign-in process without adding its account.
+  .delete("/:id/claude/login", async (c) => {
+    const id = c.req.param("id");
+    const input = ClaudeLoginInput.pick({ loginId: true }).safeParse({ loginId: c.req.query("loginId") });
+    if (!input.success) return c.json({ error: "invalid_input", issues: input.error.issues }, 400);
+    if (!(await ownsRunner(c.env, id, c.get("user").id))) return c.json({ error: "not_found" }, 404);
+    const agent = await getAgentByName(c.env.RUNNER_AGENT, id);
+    const result = await agent.cancelClaudeLogin(input.data.loginId);
+    if (!result.ok) return c.json({ error: "runner_failed", message: result.reason }, 409);
+    return c.json({ ok: true });
+  })
+  // Reads one login's settings.json with every secret value replaced by a random placeholder.
+  .get("/:id/claude/settings", async (c) => {
+    const id = c.req.param("id");
+    const account = CliAccountId.optional().safeParse(c.req.query("account") || undefined);
+    if (!account.success) return c.json({ error: "invalid_input", issues: account.error.issues }, 400);
+    if (!(await ownsRunner(c.env, id, c.get("user").id))) return c.json({ error: "not_found" }, 404);
+    const agent = await getAgentByName(c.env.RUNNER_AGENT, id);
+    const result = await agent.readClaudeSettings(account.data);
+    if (!result.ok) return c.json({ error: "runner_failed", message: result.reason }, 409);
+    return c.json(result.file);
+  })
+  // Writes the edited JSON; the runner restores placeholders from its in-memory read session.
+  .put("/:id/claude/settings", async (c) => {
+    const id = c.req.param("id");
+    const input = ClaudeSettingsInput.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return c.json({ error: "invalid_input", issues: input.error.issues }, 400);
+    if (!(await ownsRunner(c.env, id, c.get("user").id))) return c.json({ error: "not_found" }, 404);
+    const agent = await getAgentByName(c.env.RUNNER_AGENT, id);
+    const result = await agent.writeClaudeSettings(input.data);
+    if (!result.ok) return c.json({ error: "runner_failed", message: result.reason }, 409);
+    return c.json(result.file);
   })
   // Unpairs a computer: its token stops working and projects lose that folder.
   .delete("/:id", async (c) => {

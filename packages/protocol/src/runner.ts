@@ -187,6 +187,8 @@ export type RunnerCli = z.infer<typeof RunnerCli>;
  * "coordinator": runs task.start's `coordinator` turns (ProjectSettings.coordinator): the CLI with none of
  * its built-in tools, in an empty folder of its own, with only Myrel's coordinator tools.
  * "mkdir": makes a new folder inside the one being browsed in the folder picker ("dir.create").
+ * "claude-manage": adds a Claude Code login through its own browser sign-in and edits each login's
+ * settings.json with its secret values kept on the computer ("claude.add", "claude.settings.read/write").
  */
 export const RunnerFeature = z.enum([
   "folders",
@@ -211,6 +213,7 @@ export const RunnerFeature = z.enum([
   "shared-folder",
   "coordinator",
   "mkdir",
+  "claude-manage",
 ]);
 
 /**
@@ -449,6 +452,53 @@ export const TaskGithub = TaskGithubToken.extend({
 });
 export type TaskGithub = z.infer<typeof TaskGithub>;
 
+/** Largest Claude settings document the Devices editor reads or writes. */
+export const MAX_CLAUDE_SETTINGS_CHARS = 512_000;
+
+/** Starts a Claude Code account's own browser sign-in from Devices. */
+export const ClaudeAccountInput = z.object({ name: z.string().trim().min(1).max(80) });
+export type ClaudeAccountInput = z.infer<typeof ClaudeAccountInput>;
+
+/** The sign-in Claude Code started on the computer. The URL carries no login or token. */
+export const ClaudeLoginStart = z.object({
+  loginId: z.string().uuid(),
+  account: CliAccount,
+  // Checked here too, not only on the runner: web and desktop open this link as given.
+  authorizeUrl: z
+    .string()
+    .url()
+    .max(4000)
+    .refine((value) => {
+      const url = new URL(value);
+      return url.protocol === "https:" && url.hostname === "claude.ai" && url.pathname === "/oauth/authorize";
+    }, "Not Claude's sign-in page"),
+});
+export type ClaudeLoginStart = z.infer<typeof ClaudeLoginStart>;
+
+/** The code Claude Code shows after its browser sign-in; sent only to that computer's runner. */
+export const ClaudeLoginInput = z.object({ loginId: z.string().uuid(), code: z.string().trim().min(1).max(4096) });
+export type ClaudeLoginInput = z.infer<typeof ClaudeLoginInput>;
+
+/**
+ * A Claude Code settings.json for editing. Secret string values are random placeholders whose real
+ * values stay in the runner's memory; `revision` detects a file changed elsewhere since it was read. It is
+ * keyed with a secret that never leaves the runner, so it cannot be used to guess hidden values.
+ */
+export const ClaudeSettingsFile = z.object({
+  editorId: z.string().uuid(),
+  revision: z.string().regex(/^[a-f0-9]{64}$/),
+  content: z.string().max(MAX_CLAUDE_SETTINGS_CHARS),
+});
+export type ClaudeSettingsFile = z.infer<typeof ClaudeSettingsFile>;
+
+/** Writes the edited document, restoring its placeholders on the computer. */
+export const ClaudeSettingsInput = z.object({
+  account: CliAccountId.optional(),
+  editorId: z.string().uuid(),
+  content: z.string().max(MAX_CLAUDE_SETTINGS_CHARS),
+});
+export type ClaudeSettingsInput = z.infer<typeof ClaudeSettingsInput>;
+
 /** Frames the runner sends. */
 export const RunnerToServer = z.discriminatedUnion("type", [
   RunnerInfo.extend({
@@ -496,6 +546,14 @@ export const RunnerToServer = z.discriminatedUnion("type", [
   RunnerFile.extend({ type: z.literal("file"), requestId: RunnerRequestId }),
   /** Answers "settings.set" with the settings now saved (feature "settings"). */
   z.object({ type: z.literal("settings"), requestId: RunnerRequestId, settings: RunnerSettings }),
+  /** Answers "claude.add": Claude Code's sign-in is waiting for the person (feature "claude-manage"). */
+  ClaudeLoginStart.extend({ type: z.literal("claude.login"), requestId: RunnerRequestId }),
+  /** Answers "claude.login" once the account is signed in and saved. */
+  z.object({ type: z.literal("claude.account"), requestId: RunnerRequestId, account: CliAccount }),
+  /** Answers "claude.cancel"; the unfinished login is gone and its account was not added. */
+  z.object({ type: z.literal("claude.cancelled"), requestId: RunnerRequestId, loginId: z.string().uuid() }),
+  /** Answers "claude.settings.read/write" with a redacted document and a fresh editor session. */
+  ClaudeSettingsFile.extend({ type: z.literal("claude.settings"), requestId: RunnerRequestId }),
   /** Answers "runner.update": the update has started (feature "update"). */
   z.object({ type: z.literal("update.accepted"), requestId: RunnerRequestId, update: RunnerUpdateState }),
   /** How an update goes on; null once there is nothing to show any more. */
@@ -623,6 +681,16 @@ export const ServerToRunner = z.discriminatedUnion("type", [
   }),
   /** Change some of the runner's settings (feature "settings"). Answered with "settings". */
   z.object({ type: z.literal("settings.set"), requestId: RunnerRequestId, settings: RunnerSettingsInput }),
+  /** Add a Claude Code account with its own browser sign-in (feature "claude-manage"). */
+  ClaudeAccountInput.extend({ type: z.literal("claude.add"), requestId: RunnerRequestId }),
+  /** Give Claude Code the browser sign-in's code. Answered with "claude.account". */
+  ClaudeLoginInput.extend({ type: z.literal("claude.login"), requestId: RunnerRequestId }),
+  /** Cancel an unfinished sign-in. Answered with "claude.cancelled". */
+  z.object({ type: z.literal("claude.cancel"), requestId: RunnerRequestId, loginId: z.string().uuid() }),
+  /** Read one login's settings.json with its secrets replaced by placeholders. */
+  z.object({ type: z.literal("claude.settings.read"), requestId: RunnerRequestId, account: CliAccountId.optional() }),
+  /** Write the edited settings.json, restoring its placeholders from the read session. */
+  ClaudeSettingsInput.extend({ type: z.literal("claude.settings.write"), requestId: RunnerRequestId }),
   /**
    * Update to `version` (feature "update", `updates` "service"): after the running tasks finish, or
    * right away when `now` (Myrel continues the tasks it stops). Answered with "update.accepted".
