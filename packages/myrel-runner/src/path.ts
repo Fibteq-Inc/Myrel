@@ -9,7 +9,8 @@ import { delimiter, dirname, join } from "node:path";
  * Explorer had at login, so a CLI installed later, or one whose folder a shell profile adds (fnm,
  * a PowerShell profile), is not found; the PATH saved in the registry is read again each time.
  * Elsewhere the background service keeps the PATH it was installed with, so the folder an installer
- * adds in a shell profile afterwards (opencode's ~/.opencode/bin in ~/.bashrc) is missing the same way.
+ * adds in a shell profile afterwards (opencode's ~/.opencode/bin, MiniMax Code's ~/.minimax-code/bin in
+ * ~/.bashrc) is missing the same way.
  */
 export async function refreshPath(): Promise<void> {
   const extra = [dirname(process.execPath), ...(process.platform === "win32" ? [...(await registryPath()), ...windowsBins()] : unixBins())];
@@ -73,6 +74,7 @@ function windowsBins(): string[] {
     join(home, ".bun", "bin"),
     join(home, ".local", "bin"),
     join(home, "scoop", "shims"),
+    join(home, ".minimax-code", "bin"),
     join(local, "Microsoft", "WinGet", "Links"),
     join(local, "Volta", "bin"),
   ].filter((p) => existsSync(p));
@@ -83,6 +85,8 @@ export function unixBins(home = homedir()): string[] {
   return [
     join(home, ".local", "bin"),
     join(home, ".opencode", "bin"),
+    // MiniMax Code's installer (MCODE_INSTALL_DIR when set elsewhere).
+    process.env.MCODE_INSTALL_DIR ? join(process.env.MCODE_INSTALL_DIR, "bin") : join(home, ".minimax-code", "bin"),
     join(home, ".bun", "bin"),
     join(home, ".npm-global", "bin"),
     process.env.PNPM_HOME ?? join(home, process.platform === "darwin" ? "Library/pnpm" : ".local/share/pnpm"),
