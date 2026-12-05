@@ -115,7 +115,7 @@ export type CliAdapter = {
    * session config for the task's model (already checked with safeModelArg). The prompt (after
    * `input`) and agent()'s mcpServers go in the session (see acp.ts).
    */
-  acp?(access: Access, model?: TaskModel): Pick<AcpTurnOptions, "mode" | "allow" | "serverTools" | "config" | "describe" | "subagent">;
+  acp?(access: Access, model?: TaskModel): Pick<AcpTurnOptions, "mode" | "allow" | "serverTools" | "config" | "describe" | "subagent" | "delegation">;
   /**
    * For an ACP agent whose session takes no other folders: when it asks to read files in the run's
    * other folders and the skills folder, or to change files in the other folders, that is allowed (see
@@ -1283,6 +1283,17 @@ const MINIMAX_LIMITED: Record<Access, string | null> = {
  */
 const MINIMAX_PERMISSION: Record<Access, string> = { read: "default", edit: "default", auto: "auto", full: "bypassPermissions" };
 
+/**
+ * MiniMax Code's subagent tool. `task` starts one in a session of its own, in the background unless told
+ * otherwise, so its steps are not among the turn's own updates (see AcpTurnOptions.delegation).
+ */
+export function minimaxSubagent(call: AcpToolCall): AcpSubagent | undefined {
+  if (call.title !== "task") return undefined;
+  const input = call.rawInput ?? {};
+  const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+  return { label: text(input.agent_name) || "Task", purpose: text(input.description), background: input.run_in_background !== false };
+}
+
 const minimax: CliAdapter = {
   id: "minimax",
   bin: "mcode",
@@ -1299,6 +1310,8 @@ const minimax: CliAdapter = {
       ...(model?.model ? [{ id: "model", value: model.model }] : []),
       ...(model?.effort ? [{ id: "thinkingEffort", value: model.effort }] : []),
     ],
+    subagent: minimaxSubagent,
+    delegation: true,
   }),
   acpFolders: true,
   input: (prompt, access) => (MINIMAX_LIMITED[access] ? `${prompt}\n\n${MINIMAX_LIMITED[access]}` : prompt),
