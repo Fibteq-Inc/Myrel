@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { Decision } from "./decision";
 import { MAX_ATTACHMENTS } from "./knowledge";
-import { Attachment, MessageId, MessageStats, ProjectId, ThreadId, ThreadNeeds, Timestamp } from "./models";
+import { Attachment, MessageId, MessageStats, ProjectId, PullRequest, ThreadId, ThreadNeeds, Timestamp } from "./models";
 import { FilePath } from "./paths";
 import { CliAccountId, RunnerId } from "./runner";
 import { CoordinatorCli } from "./settings";
@@ -267,3 +267,51 @@ export const HomeForwardSend = z.object({
   text: z.string().trim().min(1).max(MAX_FORWARD_TEXT).optional(),
 });
 export type HomeForwardSend = z.infer<typeof HomeForwardSend>;
+
+/** How many of a thread's newest messages its home preview carries. */
+export const HOME_PEEK_MESSAGES = 6;
+/** At most this many characters of each of those messages. */
+export const HOME_PEEK_TEXT = 800;
+
+/** One of a thread's newest messages, as its home preview shows it (cards and plan notes left out). */
+export const HomePeekMessage = z.object({
+  id: MessageId,
+  authorKind: z.enum(["user", "agent", "system"]),
+  /** A person's name; null for Myrel (agents and system lines). */
+  author: z.string().nullable(),
+  /** Markdown, cut at HOME_PEEK_TEXT. */
+  text: z.string(),
+  createdAt: Timestamp,
+});
+export type HomePeekMessage = z.infer<typeof HomePeekMessage>;
+
+/**
+ * One thread as the home page previews it, read from its project when the person rests on its row or
+ * opens its quick window. state: as a LiveThread's, plus idle (open, nobody's turn) and done (resolved).
+ */
+export const HomeThreadPeek = z.object({
+  projectId: ProjectId,
+  threadId: ThreadId,
+  title: z.string(),
+  state: z.enum(["working", "queued", "waiting", "failed", "idle", "done"]),
+  needs: ThreadNeeds.nullable(),
+  /** The agent's plan: its steps, top-level and nested. */
+  plan: z
+    .object({
+      title: z.string(),
+      steps: z.array(z.object({ state: z.enum(["done", "active", "todo", "skipped", "failed"]), text: z.string(), depth: z.number().int() })),
+    })
+    .nullable(),
+  /** Its newest messages, oldest first. */
+  messages: z.array(HomePeekMessage),
+  /** Its cards still waiting for people, oldest first. */
+  cards: z.array(HomeCard),
+  /** Its newest pull request, if any. */
+  pullRequest: PullRequest.pick({ number: true, title: true, state: true, checks: true, url: true }).nullable(),
+  updatedAt: Timestamp,
+});
+export type HomeThreadPeek = z.infer<typeof HomeThreadPeek>;
+
+/** The person's message to one thread, written from its quick window on the home page. */
+export const HomeThreadPost = z.object({ body: z.string().trim().min(1).max(MAX_HOME_MESSAGE) });
+export type HomeThreadPost = z.infer<typeof HomeThreadPost>;

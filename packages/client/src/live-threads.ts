@@ -1,4 +1,4 @@
-import type { LiveThread, Notification, Project } from "@myrel/protocol";
+import type { HomeThreadPeek, LiveThread, Notification, Project } from "@myrel/protocol";
 
 export type LiveThreadRow = { project: Project; thread: LiveThread };
 
@@ -56,4 +56,32 @@ export function closedThreads(notifications: Notification[], projects: Project[]
     if (rows.length === CLOSED_THREADS) break;
   }
   return rows;
+}
+
+/** How long the pointer rests on a row before its preview opens (and its details are asked for). */
+export const PEEK_HOVER_MS = 350;
+/** A thread's preview details are asked for again after this long. */
+export const PEEK_STALE_MS = 30_000;
+/** While a thread's quick window is open, it is asked again this often. */
+export const PEEK_POLL_MS = 5_000;
+
+type PeekStep = NonNullable<HomeThreadPeek["plan"]>["steps"][number];
+
+/**
+ * A plan's top-level steps for a small preview, at most `max`: the finished ones before the step at
+ * work fold into a count (`done`), the ones past what fits into another (`more`).
+ */
+export function peekPlan(plan: HomeThreadPeek["plan"], max = 5): { done: number; steps: PeekStep[]; more: number } {
+  const steps = (plan?.steps ?? []).filter((s) => s.depth === 0 && s.state !== "skipped");
+  if (steps.length <= max) return { done: 0, steps, more: 0 };
+  const at = steps.findIndex((s) => s.state !== "done");
+  // Everything finished: the last ones show.
+  const from = at < 0 ? steps.length - max + 1 : Math.max(0, Math.min(at - 1, steps.length - max + 1));
+  const shown = steps.slice(from, from + max - 1);
+  return { done: from, steps: shown, more: steps.length - from - shown.length };
+}
+
+/** The agent's newest message in a preview, if any. */
+export function peekReply(peek: HomeThreadPeek | undefined): HomeThreadPeek["messages"][number] | undefined {
+  return peek?.messages.findLast((m) => m.authorKind === "agent" && m.text);
 }

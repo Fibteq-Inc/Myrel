@@ -1,8 +1,9 @@
-import { HomeAgentInput, type HomeCard, HomeCardPick, HomeForwardSend, HomePost, HomeSummarySettings, MessageId, SEARCH_MAX, SEARCH_MIN } from "@myrel/protocol";
+import { HomeAgentInput, type HomeCard, HomeCardPick, HomeForwardSend, HomePost, HomeSummarySettings, type HomeThreadPeek, HomeThreadPost, MessageId, SEARCH_MAX, SEARCH_MIN } from "@myrel/protocol";
 import { getAgentByName } from "agents";
 import { Hono } from "hono";
 import { homeSettings, saveHomeAgent, saveHomeSummary } from "../home/settings";
 import { type AppEnv, requireUser } from "../middleware";
+import { blockedIds } from "../moderation";
 import { findMembership, memberProjects } from "./projects";
 
 /** An IANA time zone this runtime knows, so the hourly check can tell the person's local hour. */
@@ -109,6 +110,30 @@ export const homeRoutes = new Hono<AppEnv>()
     const { projectId, ...pick } = input.data;
     const done = await (await getAgentByName(c.env.PROJECT_AGENT, projectId)).pickFromHome(userId, pick);
     if (!done.ok) return c.json({ error: "cannot_pick", message: done.error }, 409);
+    return c.json({ ok: true });
+  })
+  // One thread as the home page previews it (on hover, and in its quick window). Wakes only its project.
+  .get("/threads/:projectId/:threadId", async (c) => {
+    const projectId = c.req.param("projectId");
+    const userId = c.get("user").id;
+    const [project, blocked] = await Promise.all([findMembership(c.env, projectId, userId), blockedIds(c.env, userId)]);
+    if (!project) return c.json({ error: "not_found" }, 404);
+    const peek = await (await getAgentByName(c.env.PROJECT_AGENT, projectId)).homePeek(c.req.param("threadId"), [...blocked]);
+    if (!peek) return c.json({ error: "not_found" }, 404);
+    const cards = peek.cards.map((card): HomeCard => ({ ...card, projectId, projectName: project.name }));
+    return c.json({ ...peek, projectId, cards } satisfies HomeThreadPeek);
+  })
+  // The person's message to a thread from its quick window: theirs, as if written in the thread. Unlike a
+  // tagged message in the home chat, it leaves nothing in the home chat and no answer comes back there.
+  .post("/threads/:projectId/:threadId/messages", async (c) => {
+    const input = HomeThreadPost.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return c.json({ error: "invalid_input", issues: input.error.issues }, 400);
+    const projectId = c.req.param("projectId");
+    const userId = c.get("user").id;
+    if (!(await findMembership(c.env, projectId, userId))) return c.json({ error: "not_found" }, 404);
+    const agent = await getAgentByName(c.env.PROJECT_AGENT, projectId);
+    const sent = await agent.postFromHome(userId, input.data.body, c.req.param("threadId"), [], false);
+    if ("error" in sent) return c.json({ error: "not_found", message: sent.error }, 404);
     return c.json({ ok: true });
   })
   .get("/settings", async (c) => c.json(await homeSettings(c.env, c.get("user").id)))

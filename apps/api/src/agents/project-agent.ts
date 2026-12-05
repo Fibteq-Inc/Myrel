@@ -68,6 +68,10 @@ import {
   type ThreadModel,
   type ThreadCloseReason,
   checklistStep,
+  HOME_PEEK_MESSAGES,
+  HOME_PEEK_TEXT,
+  type HomeThreadPeek,
+  parseChecklist,
   type LiveThread,
   type HomeTrack,
   type HomeTrackThread,
@@ -864,28 +868,88 @@ export class ProjectAgent extends Agent<Env> {
 
   /** Cards still waiting for people in open threads and the project chat, oldest first. Callable over RPC. */
   homeCards(): ProjectOpenCard[] {
-    const found: ProjectOpenCard[] = [];
-    const scan = (threadId: string | null, threadTitle: string | null) => {
-      const all = (
-        threadId === null
-          ? this.sql<MessageRow>`SELECT * FROM messages WHERE thread_id IS NULL ORDER BY seq`
-          : this.sql<MessageRow>`SELECT * FROM messages WHERE thread_id = ${threadId} ORDER BY seq`
-      ).map((r) => this.toMessage(r));
-      for (const { messageId, card } of openCardsOf(decisionState(all).answers)) {
-        const message = all.find((m) => m.id === messageId);
-        const decisions = message ? decisionsIn(message.body) : [];
-        const decision = decisions[card];
-        if (!message || !decision) continue;
-        const text = withoutDecisions(message.body);
-        const context = text.length > HOME_CARD_CONTEXT ? `${text.slice(0, HOME_CARD_CONTEXT - 1)}…` : text;
-        found.push({ threadId, threadTitle, messageId, card, decision, total: decisions.length, context, createdAt: message.createdAt });
-      }
-    };
-    scan(null, null);
+    const found = this.openCardsIn(null, null);
     for (const t of this.listThreads()) {
-      if (!t.resolved && (t.summary?.waiting ?? 0) > 0) scan(t.id, t.title);
+      if (!t.resolved && (t.summary?.waiting ?? 0) > 0) found.push(...this.openCardsIn(t.id, t.title));
     }
     return found;
+  }
+
+  /** The cards still waiting for people in the project chat (threadId null) or one thread, oldest first. */
+  private openCardsIn(threadId: string | null, threadTitle: string | null): ProjectOpenCard[] {
+    const found: ProjectOpenCard[] = [];
+    const all = (
+      threadId === null
+        ? this.sql<MessageRow>`SELECT * FROM messages WHERE thread_id IS NULL ORDER BY seq`
+        : this.sql<MessageRow>`SELECT * FROM messages WHERE thread_id = ${threadId} ORDER BY seq`
+    ).map((r) => this.toMessage(r));
+    for (const { messageId, card } of openCardsOf(decisionState(all).answers)) {
+      const message = all.find((m) => m.id === messageId);
+      const decisions = message ? decisionsIn(message.body) : [];
+      const decision = decisions[card];
+      if (!message || !decision) continue;
+      const text = withoutDecisions(message.body);
+      const context = text.length > HOME_CARD_CONTEXT ? `${text.slice(0, HOME_CARD_CONTEXT - 1)}…` : text;
+      found.push({ threadId, threadTitle, messageId, card, decision, total: decisions.length, context, createdAt: message.createdAt });
+    }
+    return found;
+  }
+
+  /** Where an open thread is for the home page: a person's turn, at work, queued, or null (nobody's turn). */
+  private liveState(row: { id: string; status: ThreadRow["status"]; needs: ThreadRow["needs"] }, cards: number): LiveThread["state"] | null {
+    if (threadWaitsOnPerson({ ...row, resolved: false, waiting: cards })) return row.status === "failed" ? "failed" : "waiting";
+    return this.active.has(row.id) ? "working" : row.status === "working" ? "queued" : null;
+  }
+
+  /**
+   * One thread as a member's home page previews it (on hover, and in its quick window): where it is, its
+   * plan, its newest messages, its open cards and its newest pull request. Reads only the newest messages
+   * unless a card waits. `hidden`: people the viewer blocked, whose messages are left out. The caller
+   * checks membership and adds the project's name to the cards. Callable over RPC.
+   */
+  async homePeek(threadId: string, hidden: string[] = []): Promise<Omit<HomeThreadPeek, "projectId" | "cards"> & { cards: ProjectOpenCard[] } | null> {
+    const thread = this.getThread(threadId);
+    if (!thread) return null;
+    const { names } = await this.directory();
+    const waiting = thread.summary?.waiting ?? 0;
+    const state = thread.resolved ? "done" : (this.liveState(thread, waiting) ?? "idle");
+    const rows = this.sql<MessageRow>`
+      SELECT * FROM (SELECT * FROM messages WHERE thread_id = ${threadId} ORDER BY seq DESC LIMIT ${HOME_PEEK_MESSAGES * 3}) ORDER BY seq`;
+    const messages = rows
+      .map((r) => this.toMessage(r))
+      .filter((m) => !isPlanMessage(m.body) && !this.blankAfterCards(m) && !(m.authorKind === "user" && hidden.includes(m.authorId)))
+      .slice(-HOME_PEEK_MESSAGES)
+      .map((m) => {
+        const text = withoutDecisions(m.body).trim();
+        return {
+          id: m.id,
+          authorKind: m.authorKind,
+          author: m.authorKind === "user" ? (names[m.authorId] ?? null) : null,
+          text: text.length > HOME_PEEK_TEXT ? `${text.slice(0, HOME_PEEK_TEXT - 1)}…` : text,
+          createdAt: m.createdAt,
+        };
+      });
+    const checklist = thread.statusText ? parseChecklist(thread.statusText) : null;
+    const plan = checklist && checklist.items.length > 0 ? { title: checklist.title, steps: checklist.items } : null;
+    const pulls = (await listPullRequests(this.env.DB, this.name).catch(() => [] as PullRequest[])).filter((p) => p.threadId === threadId);
+    // The newest one still open, else the newest one.
+    const pull = [...pulls].sort((a, b) => b.number - a.number).find((p) => p.state === "open") ?? pulls.sort((a, b) => b.number - a.number)[0];
+    return {
+      threadId,
+      title: thread.title,
+      state,
+      needs: thread.needs,
+      plan,
+      messages,
+      cards: waiting > 0 ? this.openCardsIn(threadId, thread.title) : [],
+      pullRequest: pull ? { number: pull.number, title: pull.title, state: pull.state, checks: pull.checks, url: pull.url } : null,
+      updatedAt: thread.updatedAt,
+    };
+  }
+
+  /** A message that is nothing but cards: its cards show apart, so it has no line of its own in a preview. */
+  private blankAfterCards(m: Message): boolean {
+    return decisionsIn(m.body).length > 0 && !withoutDecisions(m.body).trim();
   }
 
   /**
@@ -927,14 +991,15 @@ export class ProjectAgent extends Agent<Env> {
    * A member's message from their home page, tagged with this project (threadId null: the project chat)
    * or one of its threads: theirs, marked as sent from home, taken like any other there. A finished
    * thread picks up again. `paths` are files already in the project, sent with it. The first answer to
-   * it goes back to their home chat (answerHome). An error when the thread or a file is gone. Callable
-   * over RPC.
+   * it goes back to their home chat (answerHome), unless `relay` is false (written from a thread's quick
+   * window, which is not in the home chat). An error when the thread or a file is gone. Callable over RPC.
    */
   async postFromHome(
     userId: string,
     body: string,
     threadId: string | null,
     paths: string[] = [],
+    relay = true,
   ): Promise<{ message: Message; threadTitle: string | null } | { error: string }> {
     const thread = threadId ? this.getThread(threadId) : null;
     if (threadId && !thread) return { error: "That thread is gone." };
@@ -946,9 +1011,11 @@ export class ProjectAgent extends Agent<Env> {
     }
     const message = this.sendMessage({ threadId, authorKind: "user", authorId: userId, body, attachments, via: "home" });
     // Kept before the agent wakes, so its answer cannot come first.
-    const waits = this.homeWaits().filter((w) => !(w.userId === userId && w.threadId === threadId));
-    waits.push({ userId, threadId, afterSeq: message.seq, at: message.createdAt, messageId: message.id });
-    this.ctx.storage.kv.put(HOME_WAITS_KEY, waits.slice(-HOME_WAITS_MAX));
+    if (relay) {
+      const waits = this.homeWaits().filter((w) => !(w.userId === userId && w.threadId === threadId));
+      waits.push({ userId, threadId, afterSeq: message.seq, at: message.createdAt, messageId: message.id });
+      this.ctx.storage.kv.put(HOME_WAITS_KEY, waits.slice(-HOME_WAITS_MAX));
+    }
     if (threadId) await this.threadMessageArrived(message, userId);
     else await this.notifyCoordinator({ kind: "message", messageId: message.id });
     return { message, threadTitle: thread?.title ?? null };
@@ -1684,9 +1751,8 @@ export class ProjectAgent extends Agent<Env> {
       SELECT id, title, status, needs, status_text, updated_at, parent_id FROM threads WHERE resolved = 0 ORDER BY created_at`) {
       if (row.status === "working") working.add(row.id);
       const cards = this.threadSummary(row.id).waiting;
-      const waits = threadWaitsOnPerson({ ...row, resolved: false, waiting: cards });
-      if (waits) waiting++;
-      const state = waits ? (row.status === "failed" ? "failed" : "waiting") : this.active.has(row.id) ? "working" : row.status === "working" ? "queued" : null;
+      const state = this.liveState(row, cards);
+      if (state === "waiting" || state === "failed") waiting++;
       // A visual check's evaluator shows under the thread it checks, not as work of its own on the home page.
       if (state && !row.parent_id) live.push(toLiveThread(row, state, cards));
     }

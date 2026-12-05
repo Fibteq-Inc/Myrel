@@ -1,6 +1,7 @@
 import {
   ApiClient,
   currentServer,
+  PEEK_STALE_MS,
   type Platform,
   probeServer,
   saveServer,
@@ -81,6 +82,9 @@ export const providersQuery = queryOptions({ queryKey: ["providers"], queryFn: (
 export const keysQuery = queryOptions({ queryKey: ["keys"], queryFn: () => api.listKeys() });
 export const homeChatQuery = queryOptions({ queryKey: ["home"], queryFn: () => api.homeChat() });
 export const homeCardsQuery = queryOptions({ queryKey: ["home", "cards"], queryFn: () => api.homeCards() });
+/** One thread as the home page previews it; kept for PEEK_STALE_MS so resting on a row again asks nothing. */
+export const homeThreadQuery = (projectId: string, threadId: string) =>
+  queryOptions({ queryKey: ["home", "thread", projectId, threadId], queryFn: () => api.homeThread(projectId, threadId), staleTime: PEEK_STALE_MS });
 export const homeSettingsQuery = queryOptions({ queryKey: ["home", "settings"], queryFn: () => api.homeSettings() });
 export const myInvitesQuery = queryOptions({ queryKey: ["invites"], queryFn: () => api.listMyInvites() });
 export const adminSettingsQuery = queryOptions({ queryKey: ["admin-settings"], queryFn: () => api.getAdminSettings() });
