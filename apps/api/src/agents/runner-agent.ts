@@ -28,6 +28,7 @@ import {
   type SshResult,
   type SshTarget,
 } from "@myrel/protocol";
+import type { RunnerEvent } from "@myrel/runner-core";
 import { Agent, type Connection, type ConnectionContext, getAgentByName } from "agents";
 import { eq } from "drizzle-orm";
 import { notifyRunnerProjects, parseInfo, RUNNER_ID_HEADER } from "../runners";
@@ -695,11 +696,13 @@ export class RunnerAgent extends Agent<Env> {
     }
     const detail = ok || cancelled ? undefined : result.trim().split("\n")[0]?.slice(0, 300) || undefined;
     const thread = await getAgentByName(this.env.THREAD_AGENT, task.thread_id);
-    await thread.taskEvents(task.id, [
-      { type: "text", text: result },
-      ok ? { type: "phase", phase: "agent", state: "done" } : { type: "phase", phase: "agent", state: "failed", ...(detail && { detail }) },
-      cancelled ? { type: "done", ok: false, error: "Cancelled." } : { type: "done", ok },
-    ]);
+    // A stopped turn did not fail: no "agent failed" line in its terminal, the same as a stopped cloud turn.
+    const phase: RunnerEvent = ok
+      ? { type: "phase", phase: "agent", state: "done" }
+      : cancelled
+        ? { type: "phase", phase: "agent", state: "skipped" }
+        : { type: "phase", phase: "agent", state: "failed", ...(detail && { detail }) };
+    await thread.taskEvents(task.id, [{ type: "text", text: result }, phase, cancelled ? { type: "done", ok: false, error: "Cancelled." } : { type: "done", ok }]);
     this.sql`UPDATE tasks SET status = ${ok ? "done" : "failed"} WHERE id = ${task.id}`;
   }
 }

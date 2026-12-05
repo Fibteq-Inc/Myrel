@@ -28,6 +28,13 @@ export const IDLE_MS = 60 * 60 * 1000;
 const PROGRESS_EVERY_MS = 1000;
 /** The wait before starting Claude Code once more when it could not connect to Myrel's tools. */
 const MCP_RETRY_MS = 5000;
+/**
+ * How long a CLI whose turn is over (ParseState.turnOver) may take to exit before the runner ends it.
+ * Claude Code stays open after its final answer while commands it started in the background run (a dev
+ * server for a browser check), which kept the thread working with its answer unseen until someone
+ * pressed Stop. Ending it stops those commands too, the same way Claude Code's own exit would.
+ */
+export const EXIT_GRACE_MS = 15_000;
 
 export type TaskRunnerOptions = {
   config: () => RunnerConfig;
@@ -48,6 +55,8 @@ export type TaskRunnerOptions = {
   version?: string;
   /** For tests: the wait before trying again when Claude Code started without Myrel's tools. Default MCP_RETRY_MS. */
   mcpRetryMs?: number;
+  /** For tests: how long a CLI whose turn is over may stay open. Default EXIT_GRACE_MS. */
+  exitGraceMs?: number;
 };
 
 /** Runs tasks the server sends, one CLI process per task, in shared folders only. */
@@ -335,6 +344,9 @@ export class TaskRunner {
     let sentLimits: CliLimits | undefined;
     let savedSession: string | undefined;
     let stoppedForMcp = false;
+    // Its turn over, the CLI did not exit: ended by the runner, as finished (see EXIT_GRACE_MS).
+    let lingering: NodeJS.Timeout | undefined;
+    let lingered = false;
     const reportLimits = (limits: CliLimits | undefined) => {
       if (!limits || limits === sentLimits) return;
       sentLimits = limits;
@@ -382,6 +394,17 @@ export class TaskRunner {
         return;
       }
       reportLimits(state.limits);
+      if (state.turnOver && !lingering && !lingered) {
+        lingering = setTimeout(() => {
+          lingered = true;
+          log(`  ${adapter.bin} answered but did not exit (commands it started in the background still run); ending it`);
+          child.kill("SIGTERM");
+          setTimeout(() => child.exitCode === null && child.signalCode === null && child.kill("SIGKILL"), 5000).unref();
+        }, this.opts.exitGraceMs ?? EXIT_GRACE_MS);
+      } else if (!state.turnOver && lingering) {
+        clearTimeout(lingering);
+        lingering = undefined;
+      }
       // Saved as soon as the CLI names it, not only at the end: a run stopped midway (the runner
       // restarting for an update) is then continued in the same session instead of a new one.
       if (state.sessionId && state.sessionId !== savedSession && keepsSession) {
@@ -426,6 +449,7 @@ export class TaskRunner {
         if (done) return;
         done = true;
         clearTimeout(idle);
+        clearTimeout(lingering);
         void cleanup();
         this.running.delete(task.taskId);
         this.turns.delete(task.taskId);
@@ -467,6 +491,7 @@ export class TaskRunner {
         if (startingAgain || done) return;
         startingAgain = true;
         clearTimeout(idle);
+        clearTimeout(lingering);
         // New messages wait for the next run, which gets them with its first call to Myrel.
         this.turns.delete(task.taskId);
         const why = await this.mcpProbe(task);
@@ -489,7 +514,8 @@ export class TaskRunner {
         if (buffered.trim()) adapter.line(buffered.trim(), state);
         adapter.end?.(stdout, state);
         reportLimits(state.limits ?? (await adapter.limits?.(state).catch(() => undefined)));
-        const ok = (code === 0 || (code === 1 && !!state.completed)) && !state.failed && !idled;
+        clearTimeout(lingering);
+        const ok = (code === 0 || (code === 1 && !!state.completed) || lingered) && !state.failed && !idled;
         if (resume && !ok && !idled && !state.usage && !state.progress && !this.cancelled.has(task.taskId)) {
           done = true;
           clearTimeout(idle);
