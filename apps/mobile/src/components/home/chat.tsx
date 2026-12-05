@@ -980,9 +980,11 @@ function TrackThreadRow({ projectId, thread }: { projectId: string; thread: Home
     ) : (
       <CircleCheck size={14} color={colors.ok} />
     );
+  // A thread at work says how far its plan is; the step itself is in the ongoing list and the thread's
+  // sheet, where it has room. Here a long step pushed the title to nothing and the pull request out of the card.
   const label =
     thread.state === "working"
-      ? [thread.step ?? t("status.working"), thread.progress].filter(Boolean).join(" ")
+      ? (thread.progress ?? t("status.working"))
       : thread.state === "queued"
         ? t("projects.liveQueued")
         : thread.state === "failed"
@@ -1004,7 +1006,7 @@ function TrackThreadRow({ projectId, thread }: { projectId: string; thread: Home
       <Text style={[styles.trackText, { flex: 1, color: colors.fg, fontWeight: "500" }]} numberOfLines={1}>
         {thread.title}
       </Text>
-      <Text style={[styles.small, { flexShrink: 0 }, waiting && { color: colors.warn }, thread.state === "failed" && { color: colors.bad }]} numberOfLines={1}>
+      <Text style={[styles.small, { flexShrink: 1, maxWidth: "50%" }, waiting && { color: colors.warn }, thread.state === "failed" && { color: colors.bad }]} numberOfLines={1}>
         {label}
       </Text>
       {thread.pullRequest && (
