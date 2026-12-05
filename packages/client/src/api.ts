@@ -60,6 +60,10 @@ import type {
   PullRequest,
   PutMemoryInput,
   PairRunnerResult,
+  CliAccount,
+  ClaudeLoginStart,
+  ClaudeSettingsFile,
+  ClaudeSettingsInput,
   Runner,
   RunnerDirListing,
   RunnerFolder,
@@ -931,6 +935,37 @@ export class ApiClient {
   async updateRunnerVersion(id: string, now = false) {
     return (await this.request<{ runner: Runner }>(`/api/runners/${encodeURIComponent(id)}/update`, { method: "POST", body: { now } }))
       .runner;
+  }
+
+  /** Starts Claude Code's own browser sign-in for another account on this computer. */
+  startClaudeLogin(id: string, name: string) {
+    return this.request<ClaudeLoginStart>(`/api/runners/${encodeURIComponent(id)}/claude/accounts`, { method: "POST", body: { name } });
+  }
+
+  /** Finishes that sign-in with the code Claude Code showed. */
+  async completeClaudeLogin(id: string, loginId: string, code: string) {
+    return (
+      await this.request<{ account: CliAccount }>(`/api/runners/${encodeURIComponent(id)}/claude/login`, {
+        method: "POST",
+        body: { loginId, code },
+      })
+    ).account;
+  }
+
+  cancelClaudeLogin(id: string, loginId: string) {
+    return this.request<{ ok: true }>(`/api/runners/${encodeURIComponent(id)}/claude/login?loginId=${encodeURIComponent(loginId)}`, {
+      method: "DELETE",
+    });
+  }
+
+  /** A login's settings.json, with secret values replaced by placeholders kept on the computer. */
+  readClaudeSettings(id: string, account?: string) {
+    const query = account ? `?account=${encodeURIComponent(account)}` : "";
+    return this.request<ClaudeSettingsFile>(`/api/runners/${encodeURIComponent(id)}/claude/settings${query}`);
+  }
+
+  writeClaudeSettings(id: string, input: ClaudeSettingsInput) {
+    return this.request<ClaudeSettingsFile>(`/api/runners/${encodeURIComponent(id)}/claude/settings`, { method: "PUT", body: input });
   }
 
   /** A short-lived code for `myrel-runner pair`. */
