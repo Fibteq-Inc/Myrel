@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { lstat, mkdir, mkdtemp, readFile, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -71,6 +72,49 @@ describe("Claude settings for Devices", () => {
     expect(raw.headers.Authorization).toBe("Bearer test-bearer-secret");
     expect(raw.hooks.command).toContain("embedded-secret");
     expect((await stat(path())).mode & 0o777).toBe(0o600);
+  });
+
+  it("hides env values by default and secrets under names or shapes no key list foresees", async () => {
+    // Fake values are split so the secret scanner does not read them as real credentials.
+    const original = {
+      env: {
+        ANTHROPIC_BASE_URL: "https://api.fireworks.ai/inference",
+        ANTHROPIC_DEFAULT_SONNET_MODEL: "some-model",
+        CLAUDE_CODE_MAX_OUTPUT_TOKENS: "32000",
+        ENABLE_TOOL_SEARCH: "true",
+        CLAUDE_CODE_OAUTH_TOKEN: "oauth-hidden",
+        ANTHROPIC_CUSTOM_HEADERS: "X-Custom-Auth: custom-hidden",
+        OTEL_EXPORTER_OTLP_HEADERS: "x-honeycomb-team=otel-hidden",
+        GH_PAT: "ghp_" + "pat0hidden0pat0hidden0",
+        DB_PWD: "pwd-hidden",
+        SENTRY_DSN: "https://dsn-hidden@sentry.example/1",
+        REDIS_URL: "redis://:redis-hidden@host:6379",
+        SOMETHING_ELSE: "plain-hidden",
+      },
+      pin: { password: 1234 },
+      statusLine: { command: "curl https://example.test/s?access_token=" + "query-hidden" },
+      hooks: { command: "curl -H 'X-Auth-Token: " + "hook-hidden' https://example.test" },
+      webhookUrl: "https://hooks.slack" + ".com/services/T0/B0/slack-hidden",
+      permissions: { allow: ["Bash(git commit --author=me)", "Bash(npm run auth:test)"] },
+    };
+    await writeFile(path(), JSON.stringify(original));
+    const settings = new ClaudeSettings();
+    const file = await settings.read(config());
+    expect(file.content).not.toMatch(/hidden/);
+    expect(file.content).not.toContain("1234");
+    for (const shown of ["https://api.fireworks.ai/inference", "some-model", "32000", "Bash(git commit --author=me)", "Bash(npm run auth:test)"]) {
+      expect(file.content).toContain(shown);
+    }
+
+    await settings.write(config(), { editorId: file.editorId, content: file.content });
+    expect(JSON.parse(await readFile(path(), "utf8"))).toEqual(original);
+  });
+
+  it("keys the revision so the web cannot check guesses of a hidden value", async () => {
+    await writeFile(path(), JSON.stringify({ env: { DB_PWD: "guessable" } }));
+    const file = await new ClaudeSettings().read(config());
+    const plain = createHash("sha256").update(await readFile(path(), "utf8")).digest("hex");
+    expect(file.revision).not.toBe(plain);
   });
 
   it("keeps secrets with their own placeholders when array entries move, and removes a deleted one", async () => {

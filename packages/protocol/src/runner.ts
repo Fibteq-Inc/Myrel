@@ -463,7 +463,15 @@ export type ClaudeAccountInput = z.infer<typeof ClaudeAccountInput>;
 export const ClaudeLoginStart = z.object({
   loginId: z.string().uuid(),
   account: CliAccount,
-  authorizeUrl: z.string().url().max(4000),
+  // Checked here too, not only on the runner: web and desktop open this link as given.
+  authorizeUrl: z
+    .string()
+    .url()
+    .max(4000)
+    .refine((value) => {
+      const url = new URL(value);
+      return url.protocol === "https:" && url.hostname === "claude.ai" && url.pathname === "/oauth/authorize";
+    }, "Not Claude's sign-in page"),
 });
 export type ClaudeLoginStart = z.infer<typeof ClaudeLoginStart>;
 
@@ -473,7 +481,8 @@ export type ClaudeLoginInput = z.infer<typeof ClaudeLoginInput>;
 
 /**
  * A Claude Code settings.json for editing. Secret string values are random placeholders whose real
- * values stay in the runner's memory; `revision` detects a file changed elsewhere since it was read.
+ * values stay in the runner's memory; `revision` detects a file changed elsewhere since it was read. It is
+ * keyed with a secret that never leaves the runner, so it cannot be used to guess hidden values.
  */
 export const ClaudeSettingsFile = z.object({
   editorId: z.string().uuid(),

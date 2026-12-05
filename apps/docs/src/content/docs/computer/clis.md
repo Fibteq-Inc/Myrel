@@ -67,7 +67,7 @@ A thread that switches accounts starts a new Claude Code session, with the threa
 
 With runner 0.47.0 or newer, **Devices › CLIs** also has **Add account**. It starts Claude Code's own browser sign-in on that computer; after you sign in, paste the code Claude shows into Myrel. The login itself stays in the account's folder on the computer.
 
-Each account's **settings.json** button opens an editor there too. Secret values show as random placeholders: keep one to preserve its value, replace it to set a new value, or remove it. The runner restores the original values while saving and refuses to overwrite a file that changed after you opened it. Myrel's server does not store the settings file. Turning off remote changes with `myrel-runner settings remote off` also turns off these controls.
+Each account's **settings.json** button opens an editor there too. Secret values show as random placeholders: keep one to preserve its value, replace it to set a new value, or remove it. In `env`, every variable is hidden this way except model names, base URLs, timeouts, token limits and `ENABLE_`/`DISABLE_`/`CLAUDE_CODE_` switches. Hooks, `permissions` and `apiKeyHelper` in this file run commands on the computer, so editing it from Myrel is as powerful as the **full** access level. The runner restores the original values while saving and refuses to overwrite a file that changed after you opened it. Myrel's server does not store the settings file. Turning off remote changes with `myrel-runner settings remote off` also turns off these controls.
 
 ## GLM with OpenCode
 
