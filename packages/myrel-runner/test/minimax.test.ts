@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { RunnerToServer } from "@myrel/protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AcpTurn, type AcpTurnOptions, acpSessionOptions } from "../src/acp";
-import { ADAPTERS, detectClis, type ParseState, parseMinimaxModels, safeModelArg } from "../src/clis";
+import { ADAPTERS, detectClis, minimaxSubagent, type ParseState, parseMinimaxModels, safeModelArg } from "../src/clis";
 import { type RunnerConfig, SessionStore } from "../src/config";
 import { TaskRunner } from "../src/tasks";
 
@@ -65,6 +65,9 @@ describe("MiniMax Code arguments", () => {
       { id: "thinkingEffort", value: "high" },
     ]);
     expect(minimax.acpFolders).toBe(true);
+    // Its subagents run in sessions of their own, which it reports through its delegation extension.
+    expect(minimax.acp!("edit").subagent).toBe(minimaxSubagent);
+    expect(minimax.acp!("edit").delegation).toBe(true);
   });
 
   it("tells MiniMax Code below full access that what needs approval is declined", () => {
@@ -234,5 +237,124 @@ describe("ACP turn with the run's folders", () => {
       JSON.stringify({ jsonrpc: "2.0", id: 1, method: "session/request_permission", params: { sessionId: "s1", options, toolCall: { kind: "read", locations: [{ path: "/docs/a.md" }] } } }),
     );
     expect(sent.at(-1)).toMatchObject({ id: 1, result: { outcome: { optionId: "deny" } } });
+  });
+});
+
+describe("MiniMax Code's subagents in the terminal", () => {
+  /** A turn with MiniMax Code's options, already prompting; `update` feeds one session/update. */
+  function prompting() {
+    const sent: Array<Record<string, unknown>> = [];
+    const state: ParseState = {};
+    const t = new AcpTurn({ write: (line) => sent.push(JSON.parse(line)), end: () => {} }, { cwd: "/w", prompt: "hi", mcpServers: [], ...minimax.acp!("full"), delegationPollMs: 10 }, state);
+    const reply = (result: unknown) => t.receive(JSON.stringify({ jsonrpc: "2.0", id: sent.at(-1)!.id, result }));
+    t.start();
+    reply({ protocolVersion: 1 });
+    reply({ sessionId: "s1" });
+    reply({});
+    reply({});
+    let reads = 0;
+    const update = (u: Record<string, unknown>) => t.receive(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1", update: u } }));
+    const delegation = (members: Array<Record<string, unknown>>) =>
+      t.receive(JSON.stringify({ jsonrpc: "2.0", method: "mcode/session/delegation_update", params: { sessionId: "s1", snapshot: { schemaVersion: 1, rootSessionId: "s1", members } } }));
+    /** Answers the next read of the subagent's transcript with `updates`. */
+    const transcript = async (updates: unknown[]) => {
+      const asked = () => sent.filter((m) => m.method === "mcode/session/delegation/transcript");
+      await expect.poll(() => asked().length).toBeGreaterThan(reads);
+      reads++;
+      t.receive(JSON.stringify({ jsonrpc: "2.0", id: asked().at(-1)!.id, result: { targetSessionId: "mvs_sub", updates, hasMore: false } }));
+    };
+    const end = () => t.receive(JSON.stringify({ jsonrpc: "2.0", id: sent.find((m) => m.method === "session/prompt")!.id, result: { stopReason: "end_turn" } }));
+    return { t, sent, state, update, delegation, transcript, end };
+  }
+  const member = (status: string, age = 0) => ({
+    sessionId: "mvs_sub",
+    parentSessionId: "s1",
+    agentName: "explore",
+    task: "Read a.txt",
+    status,
+    createdAtMs: Date.now(),
+    updatedAtMs: Date.now() + age,
+  });
+  const started = { sessionUpdate: "tool_call", toolCallId: "call_1", status: "pending", title: "task", rawInput: { description: "Read a.txt", prompt: "read it", agent_name: "explore" } };
+  const background = {
+    sessionUpdate: "tool_call_update",
+    toolCallId: "call_1",
+    status: "completed",
+    rawOutput: { content: [{ type: "text", text: '<task_background task_id="bg_1" session_id="mvs_sub" active_child_tasks="1">\nStarted background task bg_1' }] },
+  };
+  const prompt = { sessionUpdate: "user_message_chunk", messageId: "m1", content: { type: "text", text: "read it" } };
+  const read = { sessionUpdate: "tool_call", toolCallId: "sub_1", title: "read", status: "completed", rawInput: { path: "a.txt" } };
+  const answer = { sessionUpdate: "agent_message_chunk", messageId: "m2", content: { type: "text", text: "It says x." } };
+
+  it("names a subagent's tool, in the background unless told otherwise", () => {
+    expect(minimaxSubagent({ title: "task", rawInput: { description: "Look around", agent_name: "explore" } })).toEqual({ label: "explore", purpose: "Look around", background: true });
+    expect(minimaxSubagent({ title: "task", rawInput: { description: "Look around", run_in_background: false } })).toEqual({ label: "Task", purpose: "Look around", background: false });
+    // The other task tools work on a subagent that is already running.
+    expect(minimaxSubagent({ title: "task_append", rawInput: { task_id: "bg_1" } })).toBeUndefined();
+  });
+
+  it("asks for the agent's extension, so it reports the sessions its subagents run in", () => {
+    const { sent } = prompting();
+    expect(sent[0]).toMatchObject({ method: "initialize", params: { clientCapabilities: { _meta: { "minimax-code/extensions": { version: 1, notifications: true } } } } });
+  });
+
+  it("shows the steps of a subagent that runs in the background, and ends it when its session is finished", async () => {
+    const { state, update, delegation, transcript, end } = prompting();
+    update(started);
+    expect(state.agentNotes).toEqual([{ text: "Read a.txt", agent: { id: "call_1", label: "explore", state: "started" } }]);
+    // The call ends at once: the subagent goes on in a session of its own.
+    update(background);
+    expect(state.agentNotes).toHaveLength(1);
+    delegation([member("running")]);
+    await transcript([prompt, read]);
+    expect(state.progress).toBe("read: a.txt");
+    expect(state.progressAgent).toEqual({ id: "call_1", label: "explore" });
+    // The same step is not shown again on the next read; its message is a line of its own.
+    await transcript([prompt, read, answer]);
+    expect(state.agentNotes?.at(-1)).toMatchObject({ text: "It says x.", agent: { id: "call_1", label: "explore" } });
+    expect(state.agentNotes).toHaveLength(2);
+    delegation([member("completed", 5000)]);
+    await transcript([prompt, read, answer]);
+    expect(state.agentNotes).toHaveLength(3);
+    expect(state.agentNotes?.at(-1)).toMatchObject({ text: "It says x.", agent: { id: "call_1", label: "explore", state: "done" } });
+    end();
+    expect(state.result).toBe("");
+  });
+
+  it("reads a subagent's steps while it runs in the foreground, and ends it with the call's answer", async () => {
+    const { state, update, delegation, transcript } = prompting();
+    update({ ...started, status: "in_progress", rawInput: { description: "Read a.txt", agent_name: "explore", run_in_background: false } });
+    // Its session is not named until the call ends, so the agent's report of its sessions names it.
+    delegation([member("running")]);
+    await transcript([prompt, read]);
+    expect(state.progress).toBe("read: a.txt");
+    update({ sessionUpdate: "tool_call_update", toolCallId: "call_1", status: "completed", rawOutput: { content: [{ type: "text", text: "It says x." }] } });
+    expect(state.agentNotes?.at(-1)).toMatchObject({ text: "It says x.", agent: { id: "call_1", label: "explore", state: "done" } });
+  });
+
+  it("ends a subagent that is still running when the turn ends", () => {
+    const { state, update, delegation, end } = prompting();
+    update(started);
+    update(background);
+    delegation([member("running")]);
+    end();
+    expect(state.agentNotes).toHaveLength(2);
+    expect(state.agentNotes?.at(-1)).toMatchObject({ text: "", agent: { id: "call_1", label: "explore", state: "done" } });
+  });
+
+  it("stops reading when the agent does not answer a transcript request", async () => {
+    const { t, sent, state, update, delegation, end } = prompting();
+    update(started);
+    update(background);
+    delegation([member("running")]);
+    const asked = () => sent.filter((m) => m.method === "mcode/session/delegation/transcript");
+    await expect.poll(() => asked().length).toBe(1);
+    t.receive(JSON.stringify({ jsonrpc: "2.0", id: asked()[0]!.id, error: { code: -32601, message: "not offered" } }));
+    await new Promise((done) => setTimeout(done, 60));
+    expect(asked()).toHaveLength(1);
+    expect(state.agentNotes).toHaveLength(1);
+    // It still ends with the turn.
+    end();
+    expect(state.agentNotes).toHaveLength(2);
   });
 });

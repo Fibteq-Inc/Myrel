@@ -54,9 +54,34 @@ export type AcpTurnOptions = {
   describe?: (call: AcpToolCall) => string | undefined;
   /** The subagent a tool call starts, if it is the agent's subagent tool. */
   subagent?: (call: AcpToolCall) => AcpSubagent | undefined;
+  /**
+   * For an agent that runs each subagent in a session of its own and reports those sessions through
+   * an extension of its own (MiniMax Code's "mcode/session/delegation"): a subagent's steps are read
+   * from its session's transcript while it runs, and one started in the background ends when its
+   * session is finished, not with its tool call.
+   */
+  delegation?: boolean;
+  /** How often a running subagent's transcript is read, in ms. */
+  delegationPollMs?: number;
 };
 
 type Message = { jsonrpc?: string; id?: number | string; method?: string; params?: unknown; result?: unknown; error?: { code?: number; message?: string } };
+
+/** A subagent that runs in a session of its own (MiniMax Code): its steps come from that session's transcript. */
+type Delegated = {
+  /** The id of the tool call that started it. */
+  id: string;
+  label: string;
+  /** Its session, once it is known. */
+  sessionId?: string;
+  /** Whether its session was seen running, and the state it ended in. */
+  ran: boolean;
+  ended?: string;
+  /** What was shown already, by a key that stays the same on every read. */
+  seen: Set<string>;
+  /** Its last message: the answer it ends with. */
+  answer: string;
+};
 
 export class AcpTurn {
   private nextId = 0;
@@ -72,6 +97,16 @@ export class AcpTurn {
   private latest?: string;
   /** Subagent tool calls whose subagent runs on after the call returned; it ends with its own notice. */
   private readonly background = new Set<string>();
+  /** Subagents that run in sessions of their own, by the id of the tool call that started them. */
+  private readonly delegated = new Map<string, Delegated>();
+  /** The timer reading those sessions' transcripts, while any of them is open. */
+  private delegationTimer?: ReturnType<typeof setInterval>;
+  /** Whether a read of the transcripts is waiting for its answers. */
+  private delegationReading = false;
+  /** Set when the agent does not answer a transcript request: its subagents' steps are not to be had. */
+  private delegationOff = false;
+  /** When this turn began, to tell the subagent sessions it started from older ones. */
+  private readonly startedAt = Date.now();
   /** A message ended by a notice after the last step, kept as the answer if no text follows it. */
   private message?: string;
 
@@ -82,7 +117,10 @@ export class AcpTurn {
   ) {}
 
   start(): void {
-    this.call("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } }, (init) => {
+    const clientCapabilities = { fs: { readTextFile: false, writeTextFile: false }, terminal: false };
+    // The extension lets the agent report the sessions its subagents run in.
+    const capabilities = this.opts.delegation ? { ...clientCapabilities, _meta: { "minimax-code/extensions": { version: 1, notifications: true } } } : clientCapabilities;
+    this.call("initialize", { protocolVersion: 1, clientCapabilities: capabilities }, (init) => {
       const { cwd, mcpServers, resume, dirs = [] } = this.opts;
       const caps = (init as { agentCapabilities?: { sessionCapabilities?: Record<string, unknown> } } | undefined)?.agentCapabilities?.sessionCapabilities;
       const extra = dirs.length && caps?.additionalDirectories ? { additionalDirectories: dirs } : {};
@@ -110,6 +148,7 @@ export class AcpTurn {
     }
     if (m.method && m.id !== undefined) return this.answer(m);
     if (m.method === "session/update") return this.update(((m.params as { update?: unknown })?.update ?? {}) as Record<string, unknown>);
+    if (m.method === "mcode/session/delegation_update") return this.delegation((m.params as { snapshot?: unknown } | undefined)?.snapshot);
     if (typeof m.id === "number") {
       const handler = this.pending.get(m.id);
       this.pending.delete(m.id);
@@ -220,6 +259,7 @@ export class AcpTurn {
       const ended = call.status === "completed" || call.status === "failed";
       // Its purpose may come only with a later update (Qwen Code 0.x); it starts once it is known or the call ends.
       if (call.rawInput || ended) startAgent(this.state, id, sub.label, sub.purpose, { background: sub.background });
+      if (this.opts.delegation) return this.delegate(id, call, u, sub, ended);
       if (!ended || this.background.has(id)) return;
       const answer = toolText(u.content);
       // A subagent launched in the background ends with its own notice, not with the call.
@@ -232,6 +272,104 @@ export class AcpTurn {
     if (id !== this.latest || (!isNew && !u.title && !u.rawInput)) return;
     const line = this.opts.describe?.(call) ?? describe(call);
     if (line) step(this.state, line.slice(0, 2000));
+  }
+
+  /**
+   * A subagent that runs in a session of its own. Started in the background, its tool call ends at once
+   * and its steps come from its session's transcript until that session is finished; run in the
+   * foreground, the transcript is read while it runs and the call ends with its answer.
+   */
+  private delegate(id: string, call: AcpToolCall, u: Record<string, unknown>, sub: AcpSubagent, ended: boolean) {
+    const d = this.delegated.get(id) ?? { id, label: sub.label, ran: false, seen: new Set<string>(), answer: "" };
+    this.delegated.set(id, d);
+    if (!ended) return this.readDelegated();
+    const output = textOf((u.rawOutput as { content?: unknown } | undefined)?.content) || toolText(u.content);
+    const sessionId = /session_id="([\w-]+)"/.exec(output)?.[1];
+    if (sessionId) d.sessionId = sessionId;
+    if (call.status !== "failed" && sub.background) {
+      this.background.add(id);
+      return this.readDelegated();
+    }
+    endAgent(this.state, id, call.status === "completed", output);
+    this.delegated.delete(id);
+  }
+
+  /** What the agent reports of the subagent sessions under this one: which run, and which are finished. */
+  private delegation(snapshot: unknown) {
+    const members = (snapshot as { members?: unknown } | undefined)?.members;
+    if (!Array.isArray(members)) return;
+    const unbound = [...this.delegated.values()].filter((d) => !d.sessionId);
+    for (const m of members as Array<Record<string, unknown>>) {
+      const sessionId = typeof m.sessionId === "string" ? m.sessionId : "";
+      // Only the ones this session started itself in this turn; a subagent's own subagents are its steps.
+      if (!sessionId || m.parentSessionId !== this.state.sessionId) continue;
+      let d = [...this.delegated.values()].find((x) => x.sessionId === sessionId);
+      if (!d) {
+        if (typeof m.createdAtMs !== "number" || m.createdAtMs < this.startedAt) continue;
+        d = unbound.shift();
+        if (!d) continue;
+        d.sessionId = sessionId;
+      }
+      const status = typeof m.status === "string" ? m.status : "";
+      if (status === "running" || status === "waiting") d.ran = true;
+      // A session counts as "completed" for a moment when it is created: one that never ran is not finished.
+      else if (status && (d.ran || (typeof m.updatedAtMs === "number" && typeof m.createdAtMs === "number" && m.updatedAtMs > m.createdAtMs))) d.ended = status;
+    }
+  }
+
+  /** Reads the transcripts of the subagents that run in sessions of their own, every so often while any is open. */
+  private readDelegated() {
+    if (this.finished || this.delegationReading || this.delegationOff) return;
+    if (!this.delegated.size) {
+      if (this.delegationTimer) clearInterval(this.delegationTimer);
+      this.delegationTimer = undefined;
+      return;
+    }
+    this.delegationTimer ??= setInterval(() => this.readDelegated(), this.opts.delegationPollMs ?? 1500).unref();
+    const open = [...this.delegated.values()].filter((d) => d.sessionId);
+    if (!open.length) return;
+    this.delegationReading = true;
+    let left = open.length;
+    for (const d of open) {
+      this.request("mcode/session/delegation/transcript", { sessionId: this.state.sessionId, targetSessionId: d.sessionId, limit: 50 }, (m) => {
+        if (--left === 0) this.delegationReading = false;
+        if (m.error) {
+          // An agent without the extension: its subagents end with their tool call or with the turn.
+          this.delegationOff = true;
+          if (this.delegationTimer) clearInterval(this.delegationTimer);
+          this.delegationTimer = undefined;
+          return;
+        }
+        if (!this.delegated.has(d.id)) return;
+        this.transcript(d, (m.result as { updates?: unknown } | undefined)?.updates);
+        if (!d.ended) return;
+        endAgent(this.state, d.id, d.ended === "completed", d.answer);
+        this.delegated.delete(d.id);
+        this.background.delete(d.id);
+      });
+    }
+  }
+
+  /** What a subagent's session shows: its steps and messages, each once however often the transcript is read. */
+  private transcript(d: Delegated, updates: unknown) {
+    if (!Array.isArray(updates)) return;
+    for (const u of updates as Array<Record<string, unknown>>) {
+      if (u.sessionUpdate === "tool_call" || u.sessionUpdate === "tool_call_update") {
+        const callId = typeof u.toolCallId === "string" ? u.toolCallId : "";
+        const key = `call:${callId}:${String(u.status ?? "")}`;
+        if (!callId || d.seen.has(key)) continue;
+        d.seen.add(key);
+        const line = describe({ title: typeof u.title === "string" ? u.title : undefined, rawInput: u.rawInput as Record<string, unknown> | undefined });
+        if (line) step(this.state, (u.status === "failed" ? `${line} (failed)` : line).slice(0, 2000), d.id);
+      } else if (u.sessionUpdate === "agent_message_chunk") {
+        const text = (u.content as { text?: unknown } | undefined)?.text;
+        const key = `message:${String(u.messageId ?? "")}:${String(text)}`;
+        if (typeof text !== "string" || !text.trim() || d.seen.has(key)) continue;
+        d.seen.add(key);
+        d.answer = text.trim();
+        (this.state.agentNotes ??= []).push({ text: d.answer.slice(0, 2000), agent: { id: d.id, label: d.label } });
+      }
+    }
   }
 
   /** The agent's own requests: permissions are decided by the run's access; nothing else is offered. */
@@ -288,6 +426,11 @@ export class AcpTurn {
   private finish() {
     if (this.finished) return;
     this.finished = true;
+    if (this.delegationTimer) clearInterval(this.delegationTimer);
+    this.delegationTimer = undefined;
+    // A subagent still running in its own session when the turn ends is shown as finished, with what it said last.
+    for (const d of this.delegated.values()) endAgent(this.state, d.id, d.ended !== "failed" && d.ended !== "error", d.answer);
+    this.delegated.clear();
     this.io.end();
   }
 
@@ -377,6 +520,15 @@ function toolText(content: unknown): string {
   if (!Array.isArray(content)) return "";
   return content
     .map((c: { content?: { type?: unknown; text?: unknown } }) => (c?.content?.type === "text" && typeof c.content.text === "string" ? c.content.text : ""))
+    .filter(Boolean)
+    .join("\n");
+}
+
+/** The text of a tool call's output, which MiniMax Code puts in `rawOutput.content`. */
+function textOf(content: unknown): string {
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((c: { type?: unknown; text?: unknown }) => (c?.type === "text" && typeof c.text === "string" ? c.text : ""))
     .filter(Boolean)
     .join("\n");
 }
