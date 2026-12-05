@@ -1,14 +1,11 @@
 import { contextParts, type HomeCardGroup } from "@myrel/client";
 import { useT } from "@myrel/i18n/react";
-import type { HomeCard, Project } from "@myrel/protocol";
-import { Link, useRouter } from "@tanstack/react-router";
-import { ArrowUpRight, PenLine } from "lucide-react";
+import type { HomeCard } from "@myrel/protocol";
+import { useRouter } from "@tanstack/react-router";
 import { useId, useMemo, useState } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { cn, useRelativeTime } from "../lib/ui";
 import { AnsweredLine, QuestionCard } from "./chat/decision-card";
-import { ProjectBadge } from "./project-badge";
 
 /**
  * The home coordinator's Markdown. Its links lead into the person's projects (/projects/…), opened here
@@ -49,26 +46,13 @@ export function HomeMarkdown({ body }: { body: string }) {
 }
 
 /**
- * The questions of one message waiting on the person, as the thread shows them: where they come from
- * (project › thread) on top, why the agent asks (its text, commands included), then the current
- * question with its options, answered in turn. A tap answers that question alone; it shows as sent at
- * once, the next one comes up, and the card leaves the list once the projects say nothing waits.
- * The person's own words are written in the thread, so the card links there for them. `bare`: inside the
- * thread's own quick window, which says where it is and has a box for their own words, so neither shows.
+ * The questions of one message waiting on the person, as a thread's quick window shows them: why the
+ * agent asks (its text, commands included), then the current question with its options, answered in
+ * turn. A tap answers that question alone; it shows as sent at once, the next one comes up, and the
+ * card leaves the list once the projects say nothing waits. The window says where it is and has a box
+ * for the person's own words, so neither shows here.
  */
-export function HomeCardView({
-  group,
-  project,
-  onPick,
-  bare = false,
-}: {
-  group: HomeCardGroup;
-  project: Project | undefined;
-  onPick: (card: HomeCard, label: string) => Promise<unknown>;
-  bare?: boolean;
-}) {
-  const t = useT();
-  const relativeTime = useRelativeTime();
+export function HomeCardView({ group, onPick }: { group: HomeCardGroup; onPick: (card: HomeCard, label: string) => Promise<unknown> }) {
   const titleId = useId();
   // Answers sent from here, by question, before the list is asked again.
   const [sent, setSent] = useState<Record<number, string>>({});
@@ -88,32 +72,9 @@ export function HomeCardView({
   const answered = group.cards.flatMap((c) =>
     sent[c.card] === undefined ? [] : [<AnsweredLine key={c.card} decision={c.decision} answer={sent[c.card]!} />],
   );
-  const place = first.threadId
-    ? ({ to: "/projects/$projectId/threads/$threadId", params: { projectId: first.projectId, threadId: first.threadId } } as const)
-    : ({ to: "/projects/$projectId", params: { projectId: first.projectId } } as const);
-  const danger = !!current?.decision.danger;
-  const head = bare ? null : (
-    <div className={cn("flex min-w-0 items-center gap-2 border-b px-3.5 py-2 text-[12.5px]", danger ? "border-bad-line bg-bad-soft/40" : "border-line bg-panel")}>
-      {project && <ProjectBadge name={project.name} icon={project.icon} color={project.color} size={18} />}
-      <span className="min-w-0 max-w-[45%] flex-none truncate font-semibold text-fg">{first.projectName}</span>
-      <span className="flex-none text-subtle" aria-hidden="true">
-        ›
-      </span>
-      <Link {...place} title={first.threadTitle ?? undefined} className="min-w-0 truncate text-muted hover:text-link hover:underline">
-        {first.threadTitle ?? t("home.cards.inChat")}
-      </Link>
-      <time dateTime={first.createdAt} className="ml-auto flex-none pl-2 text-xs text-subtle">
-        {relativeTime(first.createdAt)}
-      </time>
-      <Link {...place} aria-label={first.threadTitle ?? t("home.cards.inChat")} className="flex-none rounded text-muted hover:text-fg">
-        <ArrowUpRight size={14} aria-hidden="true" />
-      </Link>
-    </div>
-  );
   if (!current) {
     return (
       <li className="flex flex-col overflow-hidden rounded-xl border border-line bg-raised">
-        {head}
         <div className="flex flex-col gap-2.5 px-3.5 py-3">{answered}</div>
       </li>
     );
@@ -125,7 +86,6 @@ export function HomeCardView({
         key={current.card}
         decision={current.decision}
         titleId={titleId}
-        head={head ?? undefined}
         waiting={false}
         lead={<CardContext context={first.context} />}
         steps={{
@@ -135,14 +95,6 @@ export function HomeCardView({
         }}
         answered={answered.length > 0 ? answered : undefined}
         onPick={(label) => choose(current, label)}
-        own={
-          current.decision.fromAgent && !bare ? (
-            <Link {...place} className="flex items-center gap-1.5 self-start text-[13px] text-link hover:underline">
-              <PenLine size={13} aria-hidden="true" />
-              {first.threadId ? t("home.cards.ownThread") : t("home.cards.ownChat")}
-            </Link>
-          ) : undefined
-        }
       />
     </li>
   );

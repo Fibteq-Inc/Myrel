@@ -176,7 +176,8 @@ function PeekCard({
           <p className="line-clamp-2 text-fg">{question.decision.question}</p>
         </div>
       )}
-      {reply && !question && (
+      {/* The agent's own words stay beside the question: they are why it asks. */}
+      {reply && (
         <div className="border-l-2 border-edge pl-2.5 [&_p]:line-clamp-3">
           <CardContext context={reply.text} />
         </div>
@@ -407,9 +408,10 @@ export function ThreadQuickWindow({ row, projects, onClose }: { row: LiveThreadR
           </div>
         )}
         {peek && peek.cards.length > 0 && (
-          <ul className="flex flex-col gap-2.5">
+          // On a phone it is pushed to the bottom when the messages above leave room, so a card sits by the box it is answered from.
+          <ul className="flex flex-col gap-2.5 max-sm:mt-auto">
             {homeCardGroups(peek.cards).map((group) => (
-              <HomeCardView key={group.key} group={group} project={thisProject} bare onPick={(card, label) => pick.mutateAsync({ card, label })} />
+              <HomeCardView key={group.key} group={group} onPick={(card, label) => pick.mutateAsync({ card, label })} />
             ))}
           </ul>
         )}
