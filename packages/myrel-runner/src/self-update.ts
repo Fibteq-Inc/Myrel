@@ -21,11 +21,16 @@ export function settingsOf(config: RunnerConfig): RunnerSettings {
   };
 }
 
-/** Applies settings changed in Myrel. Refused when the person turned that off on this computer. */
-export function applySettings(config: RunnerConfig, input: RunnerSettingsInput): void {
+/** Refuses a remote change when the person turned that off on this computer. */
+export function assertRemote(config: RunnerConfig): void {
   if (config.remoteSettings === false) {
     throw new Error("Changing settings from Myrel is turned off on this computer. Turn it on there with `myrel-runner settings remote on`.");
   }
+}
+
+/** Applies settings changed in Myrel. Refused when the person turned that off on this computer. */
+export function applySettings(config: RunnerConfig, input: RunnerSettingsInput): void {
+  assertRemote(config);
   if (input.access) config.access = input.access;
   if (input.worktrees !== undefined) config.worktrees = input.worktrees;
   if (input.autoUpdate !== undefined) config.autoUpdate = input.autoUpdate;

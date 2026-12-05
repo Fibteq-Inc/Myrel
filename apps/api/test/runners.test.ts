@@ -413,6 +413,75 @@ describe("local workspace", () => {
     newer.ws.close();
   });
 
+  it("manages Claude Code accounts and redacted settings through the runner", async () => {
+    const user = await signUp();
+    const { runner, token } = await pair(user);
+    const side = await connectRunner(token, ["claude-manage"]);
+    const loginId = "11111111-1111-4111-8111-111111111111";
+    const editorId = "22222222-2222-4222-8222-222222222222";
+    const revision = "a".repeat(64);
+    let written: Extract<ServerToRunner, { type: "claude.settings.write" }> | undefined;
+    side.ws.addEventListener("message", (e) => {
+      const frame = JSON.parse(e.data as string) as ServerToRunner;
+      if (frame.type === "claude.add") {
+        side.send({
+          type: "claude.login",
+          requestId: frame.requestId,
+          loginId,
+          account: { id: "work", name: frame.name },
+          authorizeUrl: "https://claude.ai/oauth/authorize?test-state",
+        });
+      }
+      if (frame.type === "claude.login") {
+        expect(frame.code).toBe("test-code");
+        side.send({ type: "claude.account", requestId: frame.requestId, account: { id: "work", name: "Work" } });
+      }
+      if (frame.type === "claude.cancel") side.send({ type: "claude.cancelled", requestId: frame.requestId, loginId: frame.loginId });
+      if (frame.type === "claude.settings.read") {
+        side.send({ type: "claude.settings", requestId: frame.requestId, editorId, revision, content: '{"token":"__MYREL_HIDDEN_test__"}' });
+      }
+      if (frame.type === "claude.settings.write") {
+        written = frame;
+        side.send({ type: "claude.settings", requestId: frame.requestId, editorId, revision, content: frame.content });
+      }
+    });
+    await until(() => side.frames.find((f) => f.type === "welcome"), "welcome");
+
+    const start = await api(`/api/runners/${runner.id}/claude/accounts`, { method: "POST", token: user, body: JSON.stringify({ name: "Work" }) });
+    expect(start.status).toBe(201);
+    expect(await start.json()).toEqual({
+      loginId,
+      account: { id: "work", name: "Work" },
+      authorizeUrl: "https://claude.ai/oauth/authorize?test-state",
+    });
+    const complete = await api(`/api/runners/${runner.id}/claude/login`, {
+      method: "POST",
+      token: user,
+      body: JSON.stringify({ loginId, code: "test-code" }),
+    });
+    expect(complete.status).toBe(200);
+    expect(await complete.json()).toEqual({ account: { id: "work", name: "Work" } });
+
+    const read = await api(`/api/runners/${runner.id}/claude/settings?account=work`, { token: user });
+    expect(read.status).toBe(200);
+    expect(await read.json()).toEqual({ editorId, revision, content: '{"token":"__MYREL_HIDDEN_test__"}' });
+    const write = await api(`/api/runners/${runner.id}/claude/settings`, {
+      method: "PUT",
+      token: user,
+      body: JSON.stringify({ account: "work", editorId, content: '{"token":"__MYREL_HIDDEN_test__","model":"opus"}' }),
+    });
+    expect(write.status).toBe(200);
+    expect(written).toMatchObject({ account: "work", editorId, content: '{"token":"__MYREL_HIDDEN_test__","model":"opus"}' });
+    expect((await api(`/api/runners/${runner.id}/claude/login?loginId=${loginId}`, { method: "DELETE", token: user })).status).toBe(200);
+
+    // Only the computer's owner can manage it, and malformed input never reaches the runner.
+    const stranger = await signUp();
+    expect((await api(`/api/runners/${runner.id}/claude/settings`, { token: stranger })).status).toBe(404);
+    expect((await api(`/api/runners/${runner.id}/claude/accounts`, { method: "POST", token: user, body: JSON.stringify({ name: "" }) })).status).toBe(400);
+    expect((await api(`/api/runners/${runner.id}/claude/settings`, { method: "PUT", token: user, body: JSON.stringify({ editorId }) })).status).toBe(400);
+    side.ws.close();
+  });
+
   it("lets the person's Claude Code be the thread's agent, talking through Myrel's tools over MCP", { timeout: 20_000 }, async () => {
     const user = await signUp();
     const { runner, token } = await pair(user);
