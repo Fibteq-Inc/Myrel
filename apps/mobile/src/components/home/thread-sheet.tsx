@@ -1,9 +1,9 @@
 import { homeCardGroups, type LiveThreadRow, PEEK_POLL_MS } from "@myrel/client";
 import { useT } from "@myrel/i18n/react";
-import { type HomeCard, type HomeThreadPeek, MAX_HOME_MESSAGE, type Project } from "@myrel/protocol";
+import { type HomeCard, type HomeThreadPeek, type LiveThread, MAX_HOME_MESSAGE, type Project } from "@myrel/protocol";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type Href, useRouter } from "expo-router";
-import { ArrowUp, ArrowUpRight, Check, CircleAlert, CircleCheck, CircleDashed, CirclePause, GitPullRequest, X } from "lucide-react-native";
+import { ArrowUp, ArrowUpRight, Check, CircleAlert, CircleCheck, CircleDashed, CirclePause, GitPullRequest, MessageSquareReply, X } from "lucide-react-native";
 import { type ComponentRef, useRef, useState } from "react";
 import { KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -15,7 +15,8 @@ import { StopButton } from "../stop-button";
 import { errorMessage, Spinner, useRelativeTime } from "../ui";
 import { HomeCardView } from "./card";
 
-type PeekState = HomeThreadPeek["state"];
+/** idle: open and nobody's turn, which is a thread that replied (the ongoing list's own "replied"). */
+type PeekState = HomeThreadPeek["state"] | LiveThread["state"];
 
 /**
  * A thread's sheet on the home screen, opened by tapping it in the ongoing list (the web's quick window):
@@ -194,7 +195,8 @@ function stateText(t: ReturnType<typeof useT>, state: PeekState, needs: HomeThre
     case "working":
       return t("status.working");
     case "idle":
-      return t("home.peek.idle");
+    case "replied":
+      return t("status.replied");
     case "done":
       return t("home.peek.done");
     case "waiting":
@@ -208,8 +210,10 @@ function StateIcon({ state, colors }: { state: PeekState; colors: Colors }) {
     case "working":
       return <Spinner size={13} color={colors.accent} />;
     case "queued":
-    case "idle":
       return <CircleDashed size={13} color={colors.subtle} />;
+    case "idle":
+    case "replied":
+      return <MessageSquareReply size={13} color={colors.subtle} />;
     case "waiting":
       return <CirclePause size={13} color={colors.warn} />;
     case "failed":

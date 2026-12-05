@@ -225,6 +225,7 @@ const THREAD_DOT: Record<LiveThread["state"], string> = {
   queued: "bg-subtle",
   waiting: "bg-warn",
   failed: "bg-bad",
+  replied: "bg-ok",
 };
 
 function SidebarThread({ projectId, thread, active }: { projectId: string; thread: LiveThread; active: boolean }) {

@@ -73,6 +73,7 @@ import {
   type HomeThreadPeek,
   parseChecklist,
   type LiveThread,
+  REPLIED_LIVE_DAYS,
   type HomeTrack,
   type HomeTrackThread,
   type ThreadNeeds,
@@ -330,9 +331,15 @@ function toLiveThread(
   return { id: row.id, title: row.title.slice(0, 120), state, needs: row.needs ?? null, cards, step: step?.slice(0, 80) ?? null, progress, updatedAt: row.updated_at };
 }
 
+/** Each group capped: waiting on a person and at work in their order, the replied ones newest first. */
 function capLiveThreads(live: LiveThread[]): LiveThread[] {
   const waits = (t: LiveThread) => t.state === "waiting" || t.state === "failed";
-  return [...live.filter(waits).slice(0, MAX_LIVE_THREADS), ...live.filter((t) => !waits(t)).slice(0, MAX_LIVE_THREADS)];
+  const replied = live.filter((t) => t.state === "replied").sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  return [
+    ...live.filter(waits).slice(0, MAX_LIVE_THREADS),
+    ...live.filter((t) => !waits(t) && t.state !== "replied").slice(0, MAX_LIVE_THREADS),
+    ...replied.slice(0, MAX_LIVE_THREADS),
+  ];
 }
 
 /**
@@ -896,7 +903,7 @@ export class ProjectAgent extends Agent<Env> {
   }
 
   /** Where an open thread is for the home page: a person's turn, at work, queued, or null (nobody's turn). */
-  private liveState(row: { id: string; status: ThreadRow["status"]; needs: ThreadRow["needs"] }, cards: number): LiveThread["state"] | null {
+  private liveState(row: { id: string; status: ThreadRow["status"]; needs: ThreadRow["needs"] }, cards: number): Exclude<LiveThread["state"], "replied"> | null {
     if (threadWaitsOnPerson({ ...row, resolved: false, waiting: cards })) return row.status === "failed" ? "failed" : "waiting";
     return this.active.has(row.id) ? "working" : row.status === "working" ? "queued" : null;
   }
@@ -1747,11 +1754,13 @@ export class ProjectAgent extends Agent<Env> {
     for (const threadId of this.active.keys()) working.add(threadId ?? "coordinator");
     let waiting = 0;
     const live: LiveThread[] = [];
+    const repliedSince = new Date(Date.now() - REPLIED_LIVE_DAYS * 24 * 60 * 60 * 1000).toISOString();
     for (const row of this.sql<Pick<ThreadRow, "id" | "title" | "status" | "needs" | "status_text" | "updated_at" | "parent_id">>`
       SELECT id, title, status, needs, status_text, updated_at, parent_id FROM threads WHERE resolved = 0 ORDER BY created_at`) {
       if (row.status === "working") working.add(row.id);
       const cards = this.threadSummary(row.id).waiting;
-      const state = this.liveState(row, cards);
+      // One that answered and asks nothing is not done until it is closed, so it stays listed for a while.
+      const state = this.liveState(row, cards) ?? (row.status === "review_ready" && row.updated_at >= repliedSince ? "replied" : null);
       if (state === "waiting" || state === "failed") waiting++;
       // A visual check's evaluator shows under the thread it checks, not as work of its own on the home page.
       if (state && !row.parent_id) live.push(toLiveThread(row, state, cards));

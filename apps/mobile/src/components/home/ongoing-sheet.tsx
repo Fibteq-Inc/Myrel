@@ -3,7 +3,7 @@ import { useT } from "@myrel/i18n/react";
 import type { LiveThread, Project } from "@myrel/protocol";
 import { useQuery } from "@tanstack/react-query";
 import { type Href, useRouter } from "expo-router";
-import { ArrowUpRight, ChevronLeft, CircleAlert, CircleCheck, CircleDashed, CirclePause, History } from "lucide-react-native";
+import { ArrowUpRight, ChevronLeft, CircleAlert, CircleCheck, CircleDashed, CirclePause, History, MessageSquareReply } from "lucide-react-native";
 import { useMemo, useState } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -15,7 +15,7 @@ import { WaitingBadge } from "../thread-status";
 
 /**
  * What the home screen's status line opens, from the bottom: the threads waiting for the person, then
- * those at work, across their projects (the web's ongoing panel). Tapping one opens its sheet (ThreadSheet);
+ * those at work, then those that replied and are not closed yet, across their projects (the web's ongoing panel). Tapping one opens its sheet (ThreadSheet);
  * the arrow opens the thread.
  */
 export function OngoingSheet({
@@ -38,8 +38,8 @@ export function OngoingSheet({
   const insets = useSafeAreaInsets();
   const closed = useClosedThreads(projects);
   const [closedView, setClosedView] = useState(closedFirst);
-  const { waiting, working } = liveThreadGroups(projects);
-  const live = waiting.length + working.length > 0;
+  const { waiting, working, replied } = liveThreadGroups(projects);
+  const live = waiting.length + working.length + replied.length > 0;
   return (
     <Modal visible transparent animationType="slide" onRequestClose={onClose}>
       <Pressable style={styles.backdrop} accessibilityLabel={t("common.close")} onPress={onClose} />
@@ -78,6 +78,7 @@ export function OngoingSheet({
               {!live && <Text style={styles.empty}>{t("projects.liveEmpty")}</Text>}
               <Group title={t("status.reviewReady")} warn rows={waiting} selected={selected} onPick={onPick} onClose={onClose} />
               <Group title={t("status.working")} rows={working} selected={selected} onPick={onPick} onClose={onClose} />
+              <Group title={t("status.replied")} rows={replied} selected={selected} onPick={onPick} onClose={onClose} />
             </ScrollView>
             {closed.length > 0 && (
               <View style={styles.foot}>
@@ -223,12 +224,16 @@ function StateIcon({ state, colors }: { state: LiveThread["state"]; colors: Colo
       return <CirclePause size={15} color={colors.warn} />;
     case "failed":
       return <CircleAlert size={15} color={colors.bad} />;
+    case "replied":
+      return <MessageSquareReply size={15} color={colors.subtle} />;
   }
 }
 
-/** What the thread is up to: the plan's step at work, what it asks when waiting. */
+/** What the thread is up to: the plan's step at work, what it asks when waiting, when it replied. */
 function StateLabel({ thread, colors }: { thread: LiveThread; colors: Colors }) {
   const t = useT();
+  const relativeTime = useRelativeTime();
+  if (thread.state === "replied") return <Text>{`${t("status.replied")} · ${relativeTime(thread.updatedAt)}`}</Text>;
   if (thread.state === "failed") return <Text style={{ color: colors.bad }}>{t("status.failed")}</Text>;
   if (thread.state === "queued") return <Text>{t("projects.liveQueued")}</Text>;
   if (thread.state === "waiting") {

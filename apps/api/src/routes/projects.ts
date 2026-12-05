@@ -21,6 +21,7 @@ import {
   CloudCli,
   ProjectColor,
   LiveThread,
+  REPLIED_LIVE_DAYS,
   ProjectIcon,
   TaskTarget,
   UpdateProjectSettingsInput,
@@ -847,6 +848,16 @@ function parseLiveThreads(json: string | null): LiveThread[] | undefined {
   }
 }
 
+/**
+ * The stored list as the apps get it: threads waiting or at work in `live`, the replied ones apart (see
+ * Project.replied), without those whose last change is now older than REPLIED_LIVE_DAYS.
+ */
+function splitLiveThreads(all: LiveThread[] | undefined): Pick<Project, "live" | "replied"> {
+  if (!all) return {};
+  const since = new Date(Date.now() - REPLIED_LIVE_DAYS * 24 * 60 * 60 * 1000).toISOString();
+  return { live: all.filter((t) => t.state !== "replied"), replied: all.filter((t) => t.state === "replied" && t.updatedAt >= since) };
+}
+
 function toProject(row: {
   id: string;
   name: string;
@@ -868,7 +879,7 @@ function toProject(row: {
     createdAt: row.createdAt.toISOString(),
     pinned: pinnedAt !== null,
     activity: { working: activeCount, waiting: waitingCount },
-    live: parseLiveThreads(liveThreads),
+    ...splitLiveThreads(parseLiveThreads(liveThreads)),
     lastActivityAt: (lastActivityAt ?? row.createdAt).toISOString(),
   };
 }

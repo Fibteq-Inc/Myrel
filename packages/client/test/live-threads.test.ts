@@ -2,7 +2,7 @@ import type { HomeThreadPeek, LiveThread, Notification, Project } from "@myrel/p
 import { describe, expect, it } from "vitest";
 import { closedThreads, liveThreadGroups, peekPlan, peekReply, recentThreads } from "../src/live-threads";
 
-const thread = (id: string, state: LiveThread["state"]): LiveThread => ({
+const thread = (id: string, state: LiveThread["state"], updatedAt = "2026-11-04T10:00:00.000Z"): LiveThread => ({
   id,
   title: id,
   state,
@@ -10,9 +10,9 @@ const thread = (id: string, state: LiveThread["state"]): LiveThread => ({
   cards: 0,
   step: null,
   progress: null,
-  updatedAt: "2026-11-04T10:00:00.000Z",
+  updatedAt,
 });
-const project = (id: string, live?: LiveThread[]): Project => ({ id, name: id, role: "owner", createdAt: "2026-11-01T10:00:00.000Z", live });
+const project = (id: string, live?: LiveThread[], replied?: LiveThread[]): Project => ({ id, name: id, role: "owner", createdAt: "2026-11-01T10:00:00.000Z", live, replied });
 
 describe("liveThreadGroups", () => {
   it("splits by who is up and keeps the project list's order", () => {
@@ -25,6 +25,16 @@ describe("liveThreadGroups", () => {
     expect(waiting.map((r) => r.thread.id)).toEqual(["b", "d"]);
     expect(working.map((r) => r.thread.id)).toEqual(["a", "c"]);
     expect(waiting[1]?.project.id).toBe("next");
+  });
+
+  it("lists threads that replied apart, newest first across projects", () => {
+    const { working, replied } = liveThreadGroups([
+      project("a", [thread("w", "working")], [thread("old", "replied", "2026-11-02T10:00:00.000Z")]),
+      project("b", undefined, [thread("new", "replied", "2026-11-04T10:00:00.000Z")]),
+    ]);
+    expect(working.map((r) => r.thread.id)).toEqual(["w"]);
+    expect(replied.map((r) => r.thread.id)).toEqual(["new", "old"]);
+    expect(replied[0]?.project.id).toBe("b");
   });
 });
 
@@ -55,9 +65,9 @@ describe("recentThreads", () => {
     expect(titles([news("a", "decision"), news("a", "ready"), news("b", "failed")], [project("p")])).toEqual([]);
   });
 
-  it("leaves out threads in progress, other projects and news with no thread", () => {
-    const projects = [project("p", [thread("live", "working")])];
-    expect(titles([news("live", "ready"), news("x", "done", "gone"), news(null, "done"), news("a", "done")], projects)).toEqual(["a"]);
+  it("leaves out threads in progress or replied, other projects and news with no thread", () => {
+    const projects = [project("p", [thread("live", "working")], [thread("open", "replied")])];
+    expect(titles([news("live", "ready"), news("open", "ready"), news("x", "done", "gone"), news(null, "done"), news("a", "done")], projects)).toEqual(["a"]);
   });
 
   it("stops at five", () => {

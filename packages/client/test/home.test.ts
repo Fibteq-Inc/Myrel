@@ -52,14 +52,14 @@ describe("home labels", () => {
     expect(homePlace({ projectName: "Myrel", threadTitle: "Ödeme" })).toBe("Myrel › Ödeme");
     expect(homePlace({ projectName: "Myrel", threadTitle: null })).toBe("Myrel");
   });
-  it("counts live work and waiting cards", () => {
-    const live = (state: "working" | "waiting") => ({ id: "thr_x", title: "x", state, needs: null, cards: 0, step: null, progress: null, updatedAt: at(0) });
+  it("counts live work, waiting cards and replied threads", () => {
+    const live = (state: "working" | "waiting" | "replied") => ({ id: "thr_x", title: "x", state, needs: null, cards: 0, step: null, progress: null, updatedAt: at(0) });
     expect(
       homeActivity([
-        project("a", { live: [live("working"), live("waiting")], activity: { working: 2, waiting: 1 } }),
-        project("b", { activity: { working: 1, waiting: 0 } }),
+        project("a", { live: [live("working"), live("waiting")], replied: [live("replied")], activity: { working: 2, waiting: 1 } }),
+        project("b", { activity: { working: 1, waiting: 0 }, replied: [live("replied"), live("replied")] }),
       ]),
-    ).toEqual({ working: 2, waiting: 1 });
+    ).toEqual({ working: 2, waiting: 1, replied: 3 });
   });
 });
 

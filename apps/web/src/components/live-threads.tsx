@@ -19,26 +19,28 @@ type PickProps = {
 };
 
 /**
- * Threads across the person's projects that wait on them or are at work: the home page's ongoing panel,
+ * Threads across the person's projects that wait on them or are at work, then those that replied and are not
+ * closed yet: the home page's ongoing panel,
  * and what its status line opens on narrower screens. Resting on one previews it; picking one opens its
  * quick window; the arrow opens the thread.
  */
 export function LiveThreadList({ projects, ...pick }: { projects: Project[] } & PickProps) {
   const t = useT();
-  const { waiting, working } = liveThreadGroups(projects);
-  if (waiting.length + working.length === 0) return <p className="px-2.5 py-2 text-[13px] text-subtle">{t("projects.liveEmpty")}</p>;
+  const { waiting, working, replied } = liveThreadGroups(projects);
+  if (waiting.length + working.length + replied.length === 0) return <p className="px-2.5 py-2 text-[13px] text-subtle">{t("projects.liveEmpty")}</p>;
   return (
     <div className="flex flex-col gap-1">
       <Group title={t("status.reviewReady")} tone="text-warn" rows={waiting} {...pick} />
       <Group title={t("status.working")} tone="text-subtle" rows={working} {...pick} />
+      <Group title={t("status.replied")} tone="text-subtle" rows={replied} {...pick} />
     </div>
   );
 }
 
 /** How many threads the list holds, for the panel's heading. */
 export function liveThreadCount(projects: Project[]): number {
-  const { waiting, working } = liveThreadGroups(projects);
-  return waiting.length + working.length;
+  const { waiting, working, replied } = liveThreadGroups(projects);
+  return waiting.length + working.length + replied.length;
 }
 
 function Group({ title, tone, rows, ...pick }: { title: string; tone: string; rows: LiveThreadRow[] } & PickProps) {
@@ -98,9 +100,18 @@ function Row({ row, selected, onPick }: { row: LiveThreadRow } & PickProps) {
   );
 }
 
-/** What the row's thread is up to: the plan's step at work, what it asks when waiting. */
+/** What the row's thread is up to: the plan's step at work, what it asks when waiting, when it replied. */
 function StateLabel({ thread }: { thread: LiveThread }) {
   const t = useT();
+  const relativeTime = useRelativeTime();
+  if (thread.state === "replied") {
+    return (
+      <span className="truncate">
+        {t("status.replied")} ·{" "}
+        <time dateTime={thread.updatedAt}>{relativeTime(thread.updatedAt)}</time>
+      </span>
+    );
+  }
   if (thread.state === "failed") return <span className="truncate text-bad">{t("status.failed")}</span>;
   if (thread.state === "queued") return <span className="truncate">{t("projects.liveQueued")}</span>;
   if (thread.state === "waiting") {
