@@ -19,6 +19,9 @@ export type AcpMcpServer =
 /** A tool call as the agent reports it, its updates merged in. */
 export type AcpToolCall = { title?: string; kind?: string; status?: string; rawInput?: Record<string, unknown>; _meta?: unknown };
 
+/** What a turn used, as Myrel counts it: all input, cached part included, and output with reasoning. */
+export type AcpUsage = { inputTokens: number; outputTokens: number; cachedInputTokens?: number };
+
 /** A subagent a tool call starts: its name, what it is for, and whether it runs on after the call returns. */
 export type AcpSubagent = { label: string; purpose: string; background: boolean };
 
@@ -63,6 +66,11 @@ export type AcpTurnOptions = {
   delegation?: boolean;
   /** How often a running subagent's transcript is read, in ms. */
   delegationPollMs?: number;
+  /**
+   * How the agent's turn usage is counted, for one that leaves cached tokens out of its input
+   * (MiniMax Code). By default its input is what it calls input, and its reasoning counts as output.
+   */
+  usage?: (usage: Record<string, unknown>) => AcpUsage;
 };
 
 type Message = { jsonrpc?: string; id?: number | string; method?: string; params?: unknown; result?: unknown; error?: { code?: number; message?: string } };
@@ -164,8 +172,7 @@ export class AcpTurn {
       this.call("session/prompt", { sessionId, prompt: [{ type: "text", text: this.opts.prompt }] }, (r) => {
         const { stopReason, usage } = (r ?? {}) as { stopReason?: unknown; usage?: Record<string, unknown> };
         // Qwen Code 1.x sends all zeros: that is no usage, not a free turn.
-        const n = (v: unknown) => (typeof v === "number" && v > 0 ? Math.round(v) : 0);
-        const used = usage && { inputTokens: n(usage.inputTokens), outputTokens: n(usage.outputTokens) + n(usage.thoughtTokens) };
+        const used = usage && (this.opts.usage ?? turnUsage)(usage);
         if (used && used.inputTokens + used.outputTokens > 0) this.state.usage = used;
         this.state.failed = stopReason === "refusal" || stopReason === "cancelled";
         this.state.result = (this.state.draft ?? "").trim() || this.message || "";
@@ -513,6 +520,12 @@ function describe(call: AcpToolCall): string | undefined {
   );
   if (title && /^[\w.-]+$/.test(title) && detail) return `${title}: ${detail.trim().split("\n")[0]}`;
   return title;
+}
+
+/** A turn's usage as the agent reports it: its reasoning tokens count as output. */
+function turnUsage(usage: Record<string, unknown>): AcpUsage {
+  const n = (v: unknown) => (typeof v === "number" && v > 0 ? Math.round(v) : 0);
+  return { inputTokens: n(usage.inputTokens), outputTokens: n(usage.outputTokens) + n(usage.thoughtTokens) };
 }
 
 /** The text of a tool call's content blocks. */
