@@ -10,6 +10,8 @@ import {
   ServerToRunner,
 } from "@myrel/protocol";
 import { helloAccounts, limitsKey } from "./accounts";
+import { cancelClaudeLogin, completeClaudeLogin, type PendingClaudeLogin, startClaudeLogin } from "./claude-login";
+import { ClaudeSettings } from "./claude-settings";
 import { ADAPTERS, detectClis } from "./clis";
 import { detectBrowser } from "./browser";
 import { sandboxProblem, sandboxState } from "./sandbox";
@@ -19,7 +21,7 @@ import { createDir, listDirs, shareableFolder } from "./folders";
 import { loadLimits, readCodexLimits, saveLimits } from "./limits";
 import { saveInterrupted, takeInterrupted, writeRunning } from "./restart";
 import { forgetKey, listKeys, makeKey, runSsh, scanHostKeys, testSsh } from "./ssh";
-import { applySettings, settingsOf, updateMode } from "./self-update";
+import { applySettings, assertRemote, settingsOf, updateMode } from "./self-update";
 import { relaunchService, upgradeService } from "./service";
 import { StatsSampler } from "./stats";
 import { TaskRunner } from "./tasks";
@@ -133,6 +135,10 @@ export async function startRunner(opts: StartOptions = {}): Promise<RunnerHandle
     if (clis.some((c) => c.id === "codex")) void readCodexLimits().then((l) => setLimits("codex", l), () => {});
   };
   const tasks = new TaskRunner({ config: () => config, sessions: new SessionStore(), log, onLimits: setLimits, onChange: writeRunning, version: RUNNER_VERSION });
+  const claudeSettings = new ClaudeSettings();
+  const claudeLoginAbort = new AbortController();
+  let pendingClaudeLogin: PendingClaudeLogin | undefined;
+  let claudeLoginStarting = false;
   // What the previous runner was doing when it stopped (an update, a restart): the server continues it.
   const interrupted = takeInterrupted();
   if (interrupted.length) log(`${interrupted.length} task(s) stopped when the runner restarted; Myrel continues them.`);
@@ -222,6 +228,7 @@ export async function startRunner(opts: StartOptions = {}): Promise<RunnerHandle
         "shared-folder",
         "coordinator",
         "mkdir",
+        "claude-manage",
         ...(updates === "service" ? (["update"] as const) : []),
         ...(statsOn() ? (["stats"] as const) : []),
       ],
@@ -304,6 +311,8 @@ export async function startRunner(opts: StartOptions = {}): Promise<RunnerHandle
     clearInterval(autoUpdating);
     clearTimeout(firstCheck);
     clearTimeout(confirmTimer);
+    claudeLoginAbort.abort();
+    if (pendingClaudeLogin) cancelClaudeLogin(pendingClaudeLogin);
     unwatchFile(configPath(), onConfigChange);
     saveInterrupted(tasks.stopAll());
     socket?.close(1000);
@@ -349,6 +358,56 @@ export async function startRunner(opts: StartOptions = {}): Promise<RunnerHandle
       }
       log(`Updating to myrel-runner ${frame.version} (from Myrel)${frame.now ? "" : " once the running tasks finish"}`);
       return send({ type: "update.accepted", requestId, update: updater.request(frame.version, frame.now) });
+    }
+    if (frame.type === "claude.cancel") {
+      if (pendingClaudeLogin?.loginId === frame.loginId) {
+        cancelClaudeLogin(pendingClaudeLogin);
+        pendingClaudeLogin = undefined;
+      }
+      return send({ type: "claude.cancelled", requestId, loginId: frame.loginId });
+    }
+    if (frame.type === "claude.add" || frame.type === "claude.login" || frame.type === "claude.settings.read" || frame.type === "claude.settings.write") {
+      config = await loadConfig();
+      assertRemote(config);
+      if (frame.type === "claude.add") {
+        if (pendingClaudeLogin?.settled) pendingClaudeLogin = undefined;
+        if (pendingClaudeLogin || claudeLoginStarting) throw new Error("Another Claude Code sign-in is already waiting. Finish or cancel it first.");
+        claudeLoginStarting = true;
+        try {
+          const pending = await startClaudeLogin(config, frame.name, claudeLoginAbort.signal);
+          if (stopped) {
+            cancelClaudeLogin(pending);
+            throw new Error("The runner stopped before the sign-in started.");
+          }
+          pendingClaudeLogin = pending;
+          return send({
+            type: "claude.login",
+            requestId,
+            loginId: pending.loginId,
+            account: { id: pending.account.id, name: pending.account.name },
+            authorizeUrl: pending.authorizeUrl,
+          });
+        } finally {
+          claudeLoginStarting = false;
+        }
+      }
+      if (frame.type === "claude.login") {
+        const pending = pendingClaudeLogin;
+        if (!pending || pending.loginId !== frame.loginId) throw new Error("This Claude Code sign-in is no longer waiting. Start it again.");
+        try {
+          const account = await completeClaudeLogin(config, pending, frame.code);
+          config = await loadConfig();
+          log(`Added the Claude Code account "${account.name}" (from Myrel)`);
+          hello();
+          return send({ type: "claude.account", requestId, account });
+        } finally {
+          if (pendingClaudeLogin === pending) pendingClaudeLogin = undefined;
+        }
+      }
+      const file = frame.type === "claude.settings.read"
+        ? await claudeSettings.read(config, frame.account)
+        : await claudeSettings.write(config, frame);
+      return send({ type: "claude.settings", requestId, ...file });
     }
     config = await loadConfig();
     if (frame.type === "settings.set") {

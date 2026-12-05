@@ -133,6 +133,12 @@ kept apart from your own login's, so a thread that switches accounts starts a ne
 history). A new folder has none of your `~/.claude` settings, hooks or plugins. Use accounts that are all yours:
 Claude's consumer terms do not allow sharing a login with someone else. Needs runner 0.34.0 or newer.
 
+With runner 0.47.0 or newer, **Myrel > Devices > CLIs** can do this too: **Add account** starts Claude Code's
+browser sign-in and asks for the code it shows, without the login reaching Myrel. Each account's **settings.json**
+button opens an editor on the same page. Secret values arrive as random placeholders and are restored on the
+computer when saved; replacing one sets a new value, and removing one removes it. The server never stores the file.
+Remote changes still respect `myrel-runner settings remote off`.
+
 ### What the CLI may do
 
 `myrel-runner start --access <level>`, or for the background runner `myrel-runner service install --access <level>` or

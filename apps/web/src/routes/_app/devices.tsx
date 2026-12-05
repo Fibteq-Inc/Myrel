@@ -2,9 +2,10 @@ import type { MessageKey } from "@myrel/i18n";
 import { useT } from "@myrel/i18n/react";
 import type { Runner, RunnerPairingCode } from "@myrel/protocol";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useBlocker } from "@tanstack/react-router";
 import { ChevronLeft, Folder, FolderPlus, MonitorSmartphone, Plus, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
+import { ClaudeAccounts } from "../../components/claude-accounts";
 import { FolderPicker, folderPickerBlocker } from "../../components/folder-picker";
 import { NavToggle } from "../../components/shell/shell";
 import { RunnerSettingsPanel, RunnerUpdate, updating } from "../../components/runner-settings";
@@ -46,6 +47,7 @@ const TABS: { id: Tab; label: MessageKey }[] = [
  */
 function DevicesPage() {
   const t = useT();
+  const confirm = useConfirm();
   const queryClient = useQueryClient();
   const [pairing, setPairing] = useState<RunnerPairingCode | null>(null);
   const [pairedBefore, setPairedBefore] = useState<Set<string>>(new Set());
@@ -53,6 +55,7 @@ function DevicesPage() {
   // Narrow screens show the list or one computer, not both.
   const [detailOpen, setDetailOpen] = useState(false);
   const [tab, setTab] = useState<Tab>("overview");
+  const [settingsDirty, setSettingsDirty] = useState(false);
   // While the pairing steps are open, watch for the new computer to appear; during an update, for how it goes.
   const { data, isPending } = useQuery({
     ...runnerListQuery,
@@ -63,12 +66,39 @@ function DevicesPage() {
   const newRunner = pairing ? runners.find((r) => !pairedBefore.has(r.id)) : undefined;
   const selected = runners.find((r) => r.id === selectedId) ?? runners[0];
 
+  const confirmDiscard = async () =>
+    !settingsDirty ||
+    confirm({
+      title: t("claudeAccounts.discardTitle"),
+      body: t("claudeAccounts.discardBody"),
+      action: t("claudeAccounts.discard"),
+      danger: true,
+    });
+  useBlocker({
+    shouldBlockFn: async () => {
+      if (!settingsDirty) return false;
+      const discard = await confirmDiscard();
+      if (discard) setSettingsDirty(false);
+      return !discard;
+    },
+    enableBeforeUnload: () => settingsDirty,
+  });
+  const changeTab = async (next: Tab) => {
+    if (next === tab) return;
+    if (tab === "clis" && !(await confirmDiscard())) return;
+    setSettingsDirty(false);
+    setTab(next);
+  };
+
   // A computer that just paired is the one to add folders to.
   useEffect(() => {
-    if (newRunner) {
+    if (!newRunner) return;
+    void confirmDiscard().then((discard) => {
+      if (!discard) return;
+      setSettingsDirty(false);
       setSelectedId(newRunner.id);
       setTab("folders");
-    }
+    });
   }, [newRunner?.id]);
 
   const createCode = useMutation({
@@ -79,7 +109,9 @@ function DevicesPage() {
     },
   });
 
-  const pick = (id: string) => {
+  const pick = async (id: string) => {
+    if (id !== selected?.id && !(await confirmDiscard())) return;
+    setSettingsDirty(false);
     setSelectedId(id);
     setDetailOpen(true);
   };
@@ -154,10 +186,12 @@ function DevicesPage() {
                 runner={selected}
                 latest={latest}
                 tab={tab}
-                onTab={setTab}
+                onTab={(next) => void changeTab(next)}
+                onSettingsDirty={setSettingsDirty}
                 className={detailOpen ? "flex" : "hidden md:flex"}
                 onBack={() => setDetailOpen(false)}
                 onRemoved={() => {
+                  setSettingsDirty(false);
                   setSelectedId(null);
                   setDetailOpen(false);
                   setTab("overview");
@@ -214,6 +248,7 @@ function RunnerDetail({
   latest,
   tab,
   onTab,
+  onSettingsDirty,
   className,
   onBack,
   onRemoved,
@@ -222,6 +257,7 @@ function RunnerDetail({
   latest: string | null;
   tab: Tab;
   onTab: (tab: Tab) => void;
+  onSettingsDirty: (dirty: boolean) => void;
   className: string;
   onBack: () => void;
   onRemoved: () => void;
@@ -274,7 +310,12 @@ function RunnerDetail({
       </div>
       <div role="tabpanel" id="runner-tabpanel" aria-labelledby={`runner-tab-${tab}`} className="flex flex-col gap-5 p-4">
         {tab === "overview" && <Overview runner={runner} />}
-        {tab === "clis" && <CliList runner={runner} />}
+        {tab === "clis" && (
+          <>
+            <CliList runner={runner} />
+            <ClaudeAccounts runner={runner} onSettingsDirty={onSettingsDirty} />
+          </>
+        )}
         {tab === "folders" && <Folders runner={runner} />}
         {tab === "settings" && (
           <>
