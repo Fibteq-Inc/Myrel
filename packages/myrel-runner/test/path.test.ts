@@ -69,6 +69,16 @@ describe("CLI detection", () => {
     expect(unixBins(home)).toContain(bin);
   });
 
+  it("finds MiniMax Code in the folder its installer puts it in", async () => {
+    const bin = join(home, ".minimax-code", "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "mcode"), "#!/bin/sh\necho '0.8.3'\n");
+    chmodSync(join(bin, "mcode"), 0o755);
+    process.env.PATH = "/usr/bin:/bin";
+    expect((await detectClis()).find((c) => c.id === "minimax")).toEqual({ id: "minimax", version: "0.8.3" });
+    expect(unixBins(home)).toContain(bin);
+  });
+
   it("leaves out install folders that do not exist", () => {
     expect(unixBins(home).filter((p) => p.startsWith(home))).toEqual([]);
   });
