@@ -49,6 +49,7 @@ export function CoordinatorSection({
   onChange,
   disabled,
   serverModel,
+  bare = false,
 }: {
   projectId: string;
   saved: CoordinatorSettings;
@@ -57,6 +58,8 @@ export function CoordinatorSection({
   disabled: boolean;
   /** The provider and model it uses on the server ("Fireworks · …"), set under Server and cloud. */
   serverModel: string;
+  /** Without its own title, inside a line of the Models tab that opens to change it. */
+  bare?: boolean;
 }) {
   const t = useT();
   const { user } = useRouteContext({ from: "/_app" });
@@ -96,8 +99,8 @@ export function CoordinatorSection({
     onChange(next);
   };
 
-  return (
-    <Section title={t("coordinator.title")} description={t("coordinator.description")}>
+  const body = (
+    <>
       <div role="radiogroup" aria-label={t("coordinator.mode")} className="grid gap-2 sm:grid-cols-2">
         <ModeChoice
           checked={value.mode === "model"}
@@ -200,6 +203,12 @@ export function CoordinatorSection({
           )}
         </>
       )}
+    </>
+  );
+  if (bare) return <div className="space-y-4">{body}</div>;
+  return (
+    <Section title={t("coordinator.title")} description={t("coordinator.description")}>
+      {body}
     </Section>
   );
 }

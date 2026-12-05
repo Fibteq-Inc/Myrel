@@ -286,24 +286,10 @@ function ComputerCard({
 
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pb-3 pl-[42px] pr-4 pt-1.5 text-[13px] text-subtle">
         <span>{t("projectFolders.worksWith")}</span>
-        {runner && runner.clis.length > 0 ? (
-          <select
-            aria-label={t("projectFolders.worksWith")}
-            value={workspace.cli}
-            disabled={busy}
-            onChange={(e) => onMain(workspace.path, e.target.value as CliId)}
-            className={SELECT}
-          >
-            {!runner.clis.some((c) => c.id === workspace.cli) && <option value={workspace.cli}>{cliName}</option>}
-            {runner.clis.map((c) => (
-              <option key={c.id} value={c.id}>
-                {CLI_NAMES[c.id] ?? c.id}
-              </option>
-            ))}
-          </select>
-        ) : (
-          <span className="font-medium text-fg">{cliName}</span>
-        )}
+        {/* Changed with its model under Models, where the threads' place and CLI sit together. */}
+        <span className="font-medium text-fg" title={t("projectFolders.cliInModels")}>
+          {cliName}
+        </span>
         <span className={cn("ml-auto whitespace-nowrap text-xs tabular-nums", workspace.stats && memoryLow(workspace.stats) && "text-bad")}>
           {!workspace.online ? t("localFolder.offline") : workspace.stats ? usageSummary(workspace.stats, t, format) : null}
         </span>

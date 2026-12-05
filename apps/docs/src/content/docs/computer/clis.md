@@ -24,6 +24,8 @@ Install the CLI and sign in to it before you pair the computer. CLIs that can't 
 
 When you give a project its folder, you pick its **Coding CLI**. Every task uses it unless you choose otherwise.
 
+To change it later, open **Project settings** → **Models** → **Threads: where and with what**. Each of your computers in the project has a line there, for example **Claude Code · Opus · High**: open it to pick the CLI, its model and effort, and the Claude Code account when the computer has several. The **Cloud** line shows the CLI and model cloud threads use.
+
 ## Pick a CLI for one ask
 
 The CLI button under **Give Myrel a task** shows which CLI the next ask will use.
@@ -38,9 +40,11 @@ The CLI button under **Give Myrel a task** shows which CLI the next ask will use
 
 In a thread, one button under the message box sums up how it works, for example **Claude Code · Opus · High**. It opens **How this thread works**, with everything in one place:
 
+- At the top, what the thread runs with and where each part comes from: **this thread**, **project default** or **CLI's default**.
 - **Works on**: the project's default computer, another of your computers in the project, or **Cloud**.
-- **CLI**: the project's default or one of the CLIs installed there.
-- **Model** and **Effort**: for a CLI that lists its models. **Project default** uses the project's choice for that CLI; effort offers only the levels the model takes.
+- **CLI and model**: the CLIs installed there, the project's default marked. The thread's CLI shows its models right under it; pick one, or the one marked **project default** to follow the project again.
+- **Effort**: only the levels the model takes. **Default** follows the project's choice, shown in brackets.
+- **Make project default** (owners and admins) saves what the thread runs with as the project's default for that computer, so new threads start with it. **Back to defaults** drops the thread's own picks.
 
 The panel stays open while you pick, so you can switch the CLI and then pick its model. Changes apply from the thread's next turn.
 
@@ -60,7 +64,7 @@ npx myrel-runner claude rename default "Personal"
 Then:
 
 - **How this thread works** lists **Claude Code · Personal** and **Claude Code · Work** under **CLI**, each with how much of its 5-hour limit is used.
-- **Project settings › Models › Threads on the computer** sets which account the project's threads use by default.
+- **Project settings › Models**, on your computer's line under **Threads: where and with what**, sets which account the project's threads use by default.
 - **Project settings › Models › Coordinator** sets which account the coordinator uses, when it works with Claude Code on that computer.
 - **Devices** shows each account's limits on its own.
 
@@ -79,10 +83,10 @@ Each account's **settings.json** button opens an editor there too. Secret values
 3. Run `opencode models` and check that it lists `zai-coding-plan/…` models.
 4. Restart the runner so Myrel reads the list again (it also does so every 6 hours).
 
-Then pick **OpenCode** and a model that starts with `zai-coding-plan/` in **How this thread works**, or as the project's default in **Project settings › Models › Threads on the computer**. Models that start with `zai/` use Z.ai's pay-as-you-go API instead.
+Then pick **OpenCode** and a model that starts with `zai-coding-plan/` in **How this thread works**, or as the project's default on your computer's line in **Project settings › Models**. Models that start with `zai/` use Z.ai's pay-as-you-go API instead.
 
 - Sign in with that command rather than setting `ZHIPU_API_KEY` in the runner's environment: commands a thread runs can read that variable.
-- As for every OpenCode thread, shell commands need **Automatic** or **Full access**. With **Automatic**, judging a command is one more call to your plan's model, except for commands that only look at the project's folders and repeats of one it allowed in the same turn. Pick a faster model for it in **Settings** for all your projects, or per project in **Project settings › Models › Threads on the computer** under **Advanced** (runner 0.42.0 or newer).
+- As for every OpenCode thread, shell commands need **Automatic** or **Full access**. With **Automatic**, judging a command is one more call to your plan's model, except for commands that only look at the project's folders and repeats of one it allowed in the same turn. Pick a faster model for it in **Settings** for all your projects, or per project on your computer's line in **Project settings › Models**, under **Advanced** (runner 0.42.0 or newer).
 - Myrel shows no plan limits for it; see your usage on Z.ai.
 - Z.ai's terms allow the plan only in [the tools it supports](https://docs.z.ai/devpack/tool/others), for one person. Don't share your key with others.
 

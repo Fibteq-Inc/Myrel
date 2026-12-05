@@ -211,7 +211,7 @@ function ComputerCard({
   const colors = useColors();
   const styles = useStyles();
   // main/add: picking the main folder or one more; menu: the ⋯ actions; cli: the CLI list.
-  const [open, setOpen] = useState<"main" | "add" | "menu" | "cli" | null>(null);
+  const [open, setOpen] = useState<"main" | "add" | "menu" | null>(null);
   // The folder whose ⋯ actions are open.
   const [folderMenu, setFolderMenu] = useState<string | null>(null);
   const blocker = runner ? folderPickerBlocker(runner, t) : null;
@@ -267,19 +267,8 @@ function ComputerCard({
 
       <View style={styles.cardSub}>
         <Text style={styles.sub}>{t("projectFolders.worksWith")}</Text>
-        {runner && runner.clis.length > 0 ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`${t("projectFolders.worksWith")}: ${cliName}`}
-            disabled={busy}
-            onPress={() => setOpen("cli")}
-            style={styles.chip}
-          >
-            <Text style={styles.chipText}>{cliName}</Text>
-          </Pressable>
-        ) : (
-          <Text style={[styles.sub, { color: colors.fg }]}>{cliName}</Text>
-        )}
+        {/* Changed with its model on the Models page, where the threads' place and CLI sit together. */}
+        <Text style={[styles.sub, { color: colors.fg }]}>{cliName}</Text>
       </View>
       {(!workspace.online || workspace.stats) && (
         <Text style={[styles.usage, styles.cardUsage, workspace.stats && memoryLow(workspace.stats) && { color: colors.bad }]}>
@@ -376,23 +365,6 @@ function ComputerCard({
               }}
             />
           )}
-        </Sheet>
-      )}
-      {open === "cli" && runner && (
-        <Sheet open onClose={() => setOpen(null)} title={t("projectFolders.worksWith")}>
-          {runner.clis.map((c) => (
-            <Option
-              key={c.id}
-              kind="radio"
-              cli={c.id}
-              checked={c.id === workspace.cli}
-              title={CLI_NAMES[c.id] ?? c.id}
-              onPress={() => {
-                setOpen(null);
-                if (c.id !== workspace.cli) onMain(workspace.path, c.id);
-              }}
-            />
-          ))}
         </Sheet>
       )}
       {picking && runner && (

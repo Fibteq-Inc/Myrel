@@ -1,7 +1,7 @@
 import { useT } from "@myrel/i18n/react";
-import { type CliId, cliLogins, effortsFor, REVIEW_CLIS, type RunnerCli } from "@myrel/protocol";
+import { type CliId, type CliModelDefault, cliLogins, effortsFor, REVIEW_CLIS, type RunnerCli } from "@myrel/protocol";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { ScrollView, StyleSheet, Text } from "react-native";
 import { runnersQueryKey, workspaceQueryKey } from "../../lib/queries";
 import { useSession } from "../../lib/session";
@@ -12,142 +12,167 @@ import { Notice, Section, ValueRow } from "../settings-section";
 import { errorMessage } from "../ui";
 import { useProjectSettings } from "./general";
 
-type Listing = RunnerCli & { models: NonNullable<RunnerCli["models"]> };
+export type Listing = RunnerCli & { models: NonNullable<RunnerCli["models"]> };
+
+export const hasModels = (c: RunnerCli): c is Listing => !!c.models?.length;
+
+/** A CLI's project default in one line: its login when another than its own, model and effort. */
+export function cliDefaultSummary(cli: RunnerCli, value: CliModelDefault | undefined, t: ReturnType<typeof useT>): string {
+  const models = cli.models ?? [];
+  const own = value ?? { model: null, effort: null };
+  const efforts = effortsFor(models, own.model);
+  const login = own.account ? (cli.accounts?.find((a) => a.id === own.account)?.name ?? own.account) : null;
+  const model = own.model ? (models.find((m) => m.id === own.model)?.name ?? own.model) : t("modelPicker.cliDefault");
+  return [login, models.length > 0 && model, efforts.length > 0 && own.effort && effortName(own.effort, t)].filter(Boolean).join(" · ");
+}
 
 /**
- * "Threads on the computer" of the Models page: the project's default model and effort for each CLI
- * on its folder's computer, as on the web, one row per CLI; its sheet also holds the login and, under
- * Advanced, the model that approves commands. Only the computer's owner sees them (only their own
- * computers are listed). Each pick saves.
+ * The sheet that changes a CLI's project default: its login (when the computer has several), model,
+ * effort and, under Advanced, the model that approves its commands, which opens a sheet of its own.
+ * `top`: what goes above it, such as the computer's CLI choice. Each pick saves and closes it.
  */
-export function CliModelSettings({ projectId, canManage }: { projectId: string; canManage: boolean }) {
+export function CliDefaultSheet({
+  title,
+  cli,
+  value,
+  onChange,
+  onClose,
+  top,
+}: {
+  title: string;
+  cli: RunnerCli;
+  value: CliModelDefault | undefined;
+  onChange: (next: CliModelDefault) => void;
+  onClose: () => void;
+  top?: ReactNode;
+}) {
   const t = useT();
   const styles = useStyles();
-  const { api, server } = useSession();
-  const { settings, save } = useProjectSettings(projectId);
-  const { data: workspace } = useQuery({ queryKey: workspaceQueryKey(server, projectId), queryFn: () => api.getWorkspace(projectId) });
-  const { data: runners } = useQuery({ queryKey: runnersQueryKey(server), queryFn: () => api.listRunners(), enabled: !!workspace });
-  const [open, setOpen] = useState<CliId | null>(null);
-  const [openReview, setOpenReview] = useState<CliId | null>(null);
-  const runner = workspace && runners?.find((r) => r.id === workspace.runnerId);
-  if (!settings.data || !runner || runner.clis.length === 0) return null;
-  const value = settings.data.cliModels;
-  const listing = runner.clis.filter((c): c is Listing => !!c.models?.length);
+  const [review, setReview] = useState(false);
+  const current = value ?? { model: null, effort: null };
+  const models = cli.models ?? [];
+  const efforts = effortsFor(models, current.model);
+  const save = (next: CliModelDefault) => {
+    onChange(next);
+    onClose();
+  };
+  // An effort the model does not take would be dropped when it runs: clear it here instead.
+  const set = (model: string | null, effort: string | null) =>
+    save({ ...current, model, effort: effort && effortsFor(models, model).includes(effort) ? effort : null });
 
-  const set = (cli: Listing, model: string | null, effort: string | null) => {
-    // An effort the model does not take would be dropped when it runs: clear it here instead.
-    const next = { ...value[cli.id], model, effort: effort && effortsFor(cli.models, model).includes(effort) ? effort : null };
-    save.mutate({ cliModels: { ...value, [cli.id]: next } });
-    setOpen(null);
-  };
-  const setAccount = (cli: Listing, account: string | null) => {
-    save.mutate({ cliModels: { ...value, [cli.id]: { model: null, effort: null, ...value[cli.id], account } } });
-    setOpen(null);
-  };
-  const setReviewModel = (cli: Listing, reviewModel: string | null) => {
-    save.mutate({ cliModels: { ...value, [cli.id]: { model: null, effort: null, ...value[cli.id], reviewModel } } });
-    setOpenReview(null);
-  };
-  const reviewCli = openReview && listing.find((c) => c.id === openReview);
-  const openCli = open && listing.find((c) => c.id === open);
-  const current = openCli ? (value[openCli.id] ?? { model: null, effort: null }) : null;
-
+  if (review && hasModels(cli)) {
+    return (
+      <ReviewModelSheet
+        cli={cli.id}
+        models={cli.models}
+        value={current.reviewModel ?? null}
+        none={t("reviewModel.projectDefault")}
+        onPick={(id) => save({ ...current, reviewModel: id })}
+        onClose={onClose}
+      />
+    );
+  }
   return (
-    <Section title={t("projectSettings.cliModels")} hint={t("projectSettings.cliModelsDescription", { computer: runner.name })}>
-      {listing.length === 0 ? (
-        <Text style={styles.empty}>{t("projectSettings.cliModelsEmpty", { computer: runner.name })}</Text>
-      ) : (
-        listing.map((c) => {
-          const own = value[c.id] ?? { model: null, effort: null };
-          const efforts = effortsFor(c.models, own.model);
-          const modelName = own.model ? (c.models.find((m) => m.id === own.model)?.name ?? own.model) : t("modelPicker.cliDefault");
-          const effort = own.effort ? effortName(own.effort, t) : t("modelPicker.effortDefault");
-          // The login it runs with, when it is another than the CLI's own (`myrel-runner claude add`).
-          const loginLabel = own.account ? (c.accounts?.find((a) => a.id === own.account)?.name ?? own.account) : null;
-          return (
-            <ValueRow
-              key={c.id}
-              label={cliName(c.id)}
-              value={[loginLabel, modelName, efforts.length > 0 && effort].filter(Boolean).join(" · ")}
-              onPress={canManage ? () => setOpen(c.id) : undefined}
+    <Sheet open onClose={onClose} title={title}>
+      {top}
+      {!!cli.accounts?.length && (
+        <>
+          <Text style={styles.part}>{t("projectSettings.cliAccount", { cli: cliName(cli.id) })}</Text>
+          {cliLogins(cli).map((l) => (
+            <Option
+              key={l.account ?? ""}
+              kind="radio"
+              checked={(current.account ?? null) === l.account}
+              title={l.name ?? t("cliPicker.ownLogin")}
+              onPress={() => save({ ...current, account: l.account })}
             />
-          );
-        })
+          ))}
+        </>
       )}
-      {save.error && <Notice tone="bad">{errorMessage(save.error, t("common.error"))}</Notice>}
-
-      {reviewCli && (
-        <ReviewModelSheet
-          cli={reviewCli.id}
-          models={reviewCli.models}
-          value={value[reviewCli.id]?.reviewModel ?? null}
-          none={t("reviewModel.projectDefault")}
-          onPick={(id) => setReviewModel(reviewCli, id)}
-          onClose={() => setOpenReview(null)}
-        />
-      )}
-
-      {openCli && current && (
-        <Sheet open onClose={() => setOpen(null)} title={cliName(openCli.id)}>
-          {!!openCli.accounts?.length && (
-            <>
-              <Text style={styles.part}>{t("projectSettings.cliAccount", { cli: cliName(openCli.id) })}</Text>
-              {cliLogins(openCli).map((l) => (
-                <Option
-                  key={l.account ?? ""}
-                  kind="radio"
-                  checked={(current.account ?? null) === l.account}
-                  title={l.name ?? t("cliPicker.ownLogin")}
-                  onPress={() => setAccount(openCli, l.account)}
-                />
-              ))}
-              <Text style={styles.part}>{t("threadSettings.model")}</Text>
-            </>
-          )}
-          <ScrollView style={{ maxHeight: 280 }}>
-            <Option kind="radio" checked={!current.model} title={t("modelPicker.cliDefault")} onPress={() => set(openCli, null, current.effort)} />
+      {models.length === 0 ? (
+        <Text style={styles.empty}>{t("threadSettings.noModels")}</Text>
+      ) : (
+        <>
+          <Text style={styles.part}>{t("threadSettings.model")}</Text>
+          <ScrollView style={{ maxHeight: 260 }}>
+            <Option kind="radio" checked={!current.model} title={t("modelPicker.cliDefault")} onPress={() => set(null, current.effort)} />
             {/* A default the CLI no longer lists stays visible until someone changes it. */}
-            {current.model && !openCli.models.some((m) => m.id === current.model) && (
-              <Option kind="radio" checked title={current.model} onPress={() => setOpen(null)} />
-            )}
-            {openCli.models.map((m) => (
-              <Option key={m.id} kind="radio" checked={current.model === m.id} title={m.name} onPress={() => set(openCli, m.id, current.effort)} />
+            {current.model && !models.some((m) => m.id === current.model) && <Option kind="radio" checked title={current.model} onPress={onClose} />}
+            {models.map((m) => (
+              <Option key={m.id} kind="radio" checked={current.model === m.id} title={m.name} onPress={() => set(m.id, current.effort)} />
             ))}
           </ScrollView>
           <Text style={styles.part}>{t("modelPicker.effort")}</Text>
-          {effortsFor(openCli.models, current.model).length > 0 ? (
-            [null, ...effortsFor(openCli.models, current.model)].map((e) => (
+          {efforts.length > 0 ? (
+            [null, ...efforts].map((e) => (
               <Option
                 key={e ?? ""}
                 kind="radio"
                 checked={(current.effort ?? null) === e}
                 title={e ? effortName(e, t) : t("modelPicker.effortDefault")}
-                onPress={() => set(openCli, current.model, e)}
+                onPress={() => set(current.model, e)}
               />
             ))
           ) : (
             <Text style={styles.empty}>{t("modelPicker.noEffort")}</Text>
           )}
-          {/* The model that approves commands is rarely changed: under Advanced, in a sheet of its own. */}
-          {(REVIEW_CLIS as readonly CliId[]).includes(openCli.id) && (
-            <>
-              <Text style={styles.part}>{t("projectSettings.advanced")}</Text>
-              <ReviewModelRow
-                cli={openCli.id}
-                hint={t("reviewModel.projectHint")}
-                value={
-                  current.reviewModel
-                    ? (openCli.models.find((m) => m.id === current.reviewModel)?.name ?? current.reviewModel)
-                    : t("reviewModel.projectDefault")
-                }
-                onPress={() => {
-                  setOpen(null);
-                  setOpenReview(openCli.id);
-                }}
-              />
-            </>
-          )}
-        </Sheet>
+        </>
+      )}
+      {/* The model that approves commands is rarely changed: under Advanced, in a sheet of its own. */}
+      {hasModels(cli) && (REVIEW_CLIS as readonly CliId[]).includes(cli.id) && (
+        <>
+          <Text style={styles.part}>{t("projectSettings.advanced")}</Text>
+          <ReviewModelRow
+            cli={cli.id}
+            hint={t("reviewModel.projectHint")}
+            value={current.reviewModel ? (models.find((m) => m.id === current.reviewModel)?.name ?? current.reviewModel) : t("reviewModel.projectDefault")}
+            onPress={() => setReview(true)}
+          />
+        </>
+      )}
+    </Sheet>
+  );
+}
+
+/**
+ * "Other CLIs" under the Models page's Advanced, as on the web: the project's default model and
+ * effort for the CLIs of its default computer that no computer of the project runs by default, used
+ * when a thread picks one of them. Only the computer's owner sees them (only their own computers are
+ * listed). Each pick saves.
+ */
+export function CliModelSettings({ projectId, canManage }: { projectId: string; canManage: boolean }) {
+  const t = useT();
+  const { api, server } = useSession();
+  const { settings, save } = useProjectSettings(projectId);
+  const { data: workspace } = useQuery({ queryKey: workspaceQueryKey(server, projectId), queryFn: () => api.getWorkspace(projectId) });
+  const { data: workspaces = [] } = useQuery({
+    queryKey: [...workspaceQueryKey(server, projectId), "all"],
+    queryFn: () => api.getWorkspaces(projectId),
+    enabled: !!workspace,
+  });
+  const { data: runners } = useQuery({ queryKey: runnersQueryKey(server), queryFn: () => api.listRunners(), enabled: !!workspace });
+  const [open, setOpen] = useState<CliId | null>(null);
+  const runner = workspace && runners?.find((r) => r.id === workspace.runnerId);
+  if (!settings.data || !runner) return null;
+  const value = settings.data.cliModels;
+  const listing = runner.clis.filter(hasModels).filter((c) => !workspaces.some((w) => w.cli === c.id));
+  if (listing.length === 0) return null;
+  const openCli = open && listing.find((c) => c.id === open);
+
+  return (
+    <Section title={t("projectSettings.otherClis", { computer: runner.name })} hint={t("projectSettings.otherClisDescription")}>
+      {listing.map((c) => (
+        <ValueRow key={c.id} label={cliName(c.id)} value={cliDefaultSummary(c, value[c.id], t)} onPress={canManage ? () => setOpen(c.id) : undefined} />
+      ))}
+      {save.error && <Notice tone="bad">{errorMessage(save.error, t("common.error"))}</Notice>}
+      {openCli && (
+        <CliDefaultSheet
+          title={cliName(openCli.id)}
+          cli={openCli}
+          value={value[openCli.id]}
+          onChange={(next) => save.mutate({ cliModels: { ...value, [openCli.id]: next } })}
+          onClose={() => setOpen(null)}
+        />
       )}
     </Section>
   );
