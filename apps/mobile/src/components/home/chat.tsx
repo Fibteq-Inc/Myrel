@@ -7,8 +7,6 @@ import {
   homeAnswerFor,
   homeAnswers,
   homeCardGroups,
-  type HomeCardGroup,
-  contextParts,
   homePlace,
   type LiveThreadRow,
   matchProjects,
@@ -54,7 +52,6 @@ import {
   RotateCw,
   Send,
   Sunrise,
-  PenLine,
   X,
 } from "lucide-react-native";
 import { type ComponentRef, memo, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -65,7 +62,6 @@ import {
   FlatList,
   Keyboard,
   KeyboardAvoidingView,
-  Linking,
   Platform,
   Pressable,
   ScrollView,
@@ -80,12 +76,13 @@ import { pickPhotos } from "../../lib/pick-photos";
 import { platform } from "../../lib/platform";
 import { useSession } from "../../lib/session";
 import { makeStyles, radius, useColors } from "../../theme";
-import { AnsweredLine, CardContextView, QuestionCard } from "../decision-card";
 import { MessageMarkdown } from "../markdown";
 import { Attachments } from "../message";
 import { MessageStatsLine } from "../message-stats";
 import { ProjectBadge } from "../project-badge";
+import { HomeCardView, useHomeLink } from "./card";
 import { OngoingSheet, useClosedThreads } from "./ongoing-sheet";
+import { ThreadSheet } from "./thread-sheet";
 import { FindBar, FindButton, FindRail, type FindSource, useConversationFind, useScrolling } from "../find";
 import { errorMessage, MyrelMark, Spinner, useRelativeTime } from "../ui";
 
@@ -116,7 +113,7 @@ function useOpenPlace() {
  * from what it reads there; work it suggests comes as a forward card they send or let go; a message
  * tagged with @project (or a thread) goes straight there and its answer comes back here. Cards waiting
  * for them sit at the bottom, under one line saying what is at work; that line opens the threads at work
- * or waiting, and tapping one tags the composer with it.
+ * or waiting, and tapping one opens its sheet (what it is doing, its cards, a box to write to it).
  */
 export function HomeChat({ projects }: { projects: Project[] }) {
   const t = useT();
@@ -243,10 +240,11 @@ export function HomeChat({ projects }: { projects: Project[] }) {
   // The ongoing sheet, open on the ongoing threads or on the recently closed ones.
   const [ongoingOpen, setOngoingOpen] = useState<false | "ongoing" | "closed">(false);
   const composerInput = useRef<ComponentRef<typeof TextInput>>(null);
+  // The thread whose sheet is open, picked in the ongoing list.
+  const [peek, setPeek] = useState<LiveThreadRow | null>(null);
   const pickThread = (row: LiveThreadRow) => {
-    setMention({ project: row.project, thread: { id: row.thread.id, title: row.thread.title } });
-    // After the sheet's slide-out, or the keyboard would open under it.
-    setTimeout(() => composerInput.current?.focus(), 350);
+    // After the ongoing sheet's slide-out: iOS shows no second modal while one is still leaving.
+    setTimeout(() => setPeek(row), 350);
   };
 
   // KeyboardAvoidingView measures itself from its parent, so the header above it is made up for (see Conversation).
@@ -355,12 +353,13 @@ export function HomeChat({ projects }: { projects: Project[] }) {
       {ongoingOpen && (
         <OngoingSheet
           projects={projects}
-          selected={mention?.thread?.id ?? null}
+          selected={peek?.thread.id ?? null}
           closedFirst={ongoingOpen === "closed"}
           onPick={pickThread}
           onClose={() => setOngoingOpen(false)}
         />
       )}
+      {peek && <ThreadSheet key={peek.thread.id} row={peek} projects={projects} onClose={() => setPeek(null)} />}
     </NoFileRefs>
   );
 }
@@ -948,18 +947,6 @@ function TrackThreadRow({ projectId, thread }: { projectId: string; thread: Home
   );
 }
 
-/** Links in the home coordinator's answers: into the person's projects (/projects/…), or web, mail and phone links to the OS. */
-function useHomeLink() {
-  const router = useRouter();
-  return useCallback(
-    (href: string) => {
-      const inApp = href.match(/^\/projects\/([^/?#]+)(?:\/threads\/([^/?#]+))?/);
-      if (inApp) router.push((inApp[2] ? `/projects/${inApp[1]}/threads/${inApp[2]}` : `/projects/${inApp[1]}`) as Href);
-      else if (/^(https?|mailto|tel):/i.test(href)) void Linking.openURL(href).catch(() => {});
-    },
-    [router],
-  );
-}
 
 /** Work the home coordinator suggests for a project; nothing goes until the person taps Send, maybe to another project and in their own words. */
 function ForwardCard({
@@ -1150,99 +1137,6 @@ function HomeCards({ projects, cards }: { projects: Project[]; cards: HomeCard[]
       ))}
       {pick.error && <Text style={styles.error}>{errorMessage(pick.error, t("common.error"))}</Text>}
     </View>
-  );
-}
-
-/**
- * The questions of one message waiting on the person, as the thread shows them: project and thread on
- * top, why the agent asks (its text, commands included), then the current question with its options,
- * answered in turn. A tap answers that question alone; it shows as sent at once, the next one comes
- * up, and the card leaves the list once the projects say nothing waits. The person's own words are
- * written in the thread, so the card opens it for them.
- */
-function HomeCardView({
-  group,
-  project,
-  onOpen,
-  onPick,
-}: {
-  group: HomeCardGroup;
-  project: Project | undefined;
-  onOpen: () => void;
-  onPick: (card: HomeCard, label: string) => Promise<unknown>;
-}) {
-  const t = useT();
-  const colors = useColors();
-  const styles = useStyles();
-  const relativeTime = useRelativeTime();
-  // Answers sent from here, by question, before the list is asked again.
-  const [sent, setSent] = useState<Record<number, string>>({});
-  const first = group.cards[0]!;
-  const current = group.cards.find((c) => sent[c.card] === undefined);
-  const parts = useMemo(() => contextParts(first.context).slice(0, 4), [first.context]);
-  const choose = (card: HomeCard, label: string) => {
-    if (sent[card.card] !== undefined) return;
-    setSent((was) => ({ ...was, [card.card]: label }));
-    // A refused answer opens the question again; the error shows under the list.
-    onPick(card, label).catch(() =>
-      setSent((was) => {
-        const { [card.card]: _, ...rest } = was;
-        return rest;
-      }),
-    );
-  };
-  const answered = group.cards.flatMap((c) => (sent[c.card] === undefined ? [] : [<AnsweredLine key={c.card} decision={c.decision} answer={sent[c.card]!} />]));
-  const danger = !!current?.decision.danger;
-  const head = (
-    <Pressable
-      accessibilityRole="link"
-      onPress={onOpen}
-      style={({ pressed }) => [styles.cardHead, danger ? { backgroundColor: colors.badSoft, borderBottomColor: colors.badLine } : null, pressed && { opacity: 0.6 }]}
-    >
-      {project && <ProjectBadge name={project.name} icon={project.icon} color={project.color} size={18} />}
-      <Text style={styles.cardProject} numberOfLines={1}>
-        {first.projectName}
-      </Text>
-      <Text style={styles.small}>›</Text>
-      <Text style={styles.cardThread} numberOfLines={1}>
-        {first.threadTitle ?? t("home.cards.inChat")}
-      </Text>
-      <Text style={[styles.small, { marginLeft: "auto" }]}>{relativeTime(first.createdAt)}</Text>
-      <ArrowUpRight size={14} color={colors.muted} />
-    </Pressable>
-  );
-  if (!current) {
-    return (
-      <View style={[styles.card, { borderColor: colors.line }]}>
-        {head}
-        <View style={{ gap: 10, paddingHorizontal: 14, paddingVertical: 12 }}>{answered}</View>
-      </View>
-    );
-  }
-  const open = new Set(group.cards.filter((c) => sent[c.card] === undefined).map((c) => c.card));
-  return (
-    <QuestionCard
-      key={current.card}
-      decision={current.decision}
-      head={head}
-      waiting={false}
-      lead={<CardContextView parts={parts} />}
-      steps={{
-        current: current.card,
-        questions: Array.from({ length: group.total }, (_, i) => group.cards.find((c) => c.card === i)?.decision.question ?? ""),
-        done: Array.from({ length: group.total }, (_, i) => !open.has(i)),
-      }}
-      answered={answered.length > 0 ? answered : undefined}
-      onPick={(label) => choose(current, label)}
-      own={
-        current.decision.fromAgent ? (
-          <Pressable accessibilityRole="link" onPress={onOpen} hitSlop={6} style={({ pressed }) => [styles.row, pressed && { opacity: 0.6 }]}>
-            <PenLine size={14} color={colors.link} />
-            <Text style={styles.ownLink}>{first.threadId ? t("home.cards.ownThread") : t("home.cards.ownChat")}</Text>
-          </Pressable>
-        ) : undefined
-      }
-    />
   );
 }
 

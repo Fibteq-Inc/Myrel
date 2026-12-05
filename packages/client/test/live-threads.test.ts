@@ -1,6 +1,6 @@
-import type { LiveThread, Notification, Project } from "@myrel/protocol";
+import type { HomeThreadPeek, LiveThread, Notification, Project } from "@myrel/protocol";
 import { describe, expect, it } from "vitest";
-import { closedThreads, liveThreadGroups, recentThreads } from "../src/live-threads";
+import { closedThreads, liveThreadGroups, peekPlan, peekReply, recentThreads } from "../src/live-threads";
 
 const thread = (id: string, state: LiveThread["state"]): LiveThread => ({
   id,
@@ -83,5 +83,38 @@ describe("closedThreads", () => {
 
   it("stops at ten", () => {
     expect(closed("abcdefghijkl".split("").map((id) => news(id, "done")), [project("p")])).toHaveLength(10);
+  });
+});
+
+describe("peekPlan", () => {
+  type Step = NonNullable<HomeThreadPeek["plan"]>["steps"][number];
+  const states: Record<string, Step["state"]> = { d: "done", a: "active", t: "todo", s: "skipped" };
+  const plan = (marks: string): { title: string; steps: Step[] } => ({
+    title: "Plan",
+    steps: [...marks].map((m, i) => ({ state: states[m]!, text: `s${i}`, depth: 0 })),
+  });
+  const texts = (r: ReturnType<typeof peekPlan>) => [r.done, r.steps.map((s) => s.text), r.more];
+
+  it("shows a short plan whole, without skipped or nested steps", () => {
+    const p = plan("dat");
+    p.steps.push({ state: "todo", text: "nested", depth: 1 }, { state: "skipped", text: "skip", depth: 0 });
+    expect(texts(peekPlan(p))).toEqual([0, ["s0", "s1", "s2"], 0]);
+    expect(texts(peekPlan(null))).toEqual([0, [], 0]);
+  });
+
+  it("folds a long plan around the step at work", () => {
+    expect(texts(peekPlan(plan("ddddattt")))).toEqual([3, ["s3", "s4", "s5", "s6"], 1]);
+    expect(texts(peekPlan(plan("attttttt")))).toEqual([0, ["s0", "s1", "s2", "s3"], 4]);
+    expect(texts(peekPlan(plan("dddddddd")))).toEqual([4, ["s4", "s5", "s6", "s7"], 0]);
+    expect(texts(peekPlan(plan("ddddddda")))).toEqual([4, ["s4", "s5", "s6", "s7"], 0]);
+  });
+});
+
+describe("peekReply", () => {
+  it("is the agent's newest message with text", () => {
+    const m = (id: string, authorKind: "user" | "agent", text: string) => ({ id, authorKind, author: null, text, createdAt: "2026-12-05T10:00:00.000Z" });
+    const peek = { messages: [m("a", "agent", "Önce"), m("b", "agent", "Sonra"), m("c", "user", "Tamam")] } as HomeThreadPeek;
+    expect(peekReply(peek)?.id).toBe("b");
+    expect(peekReply(undefined)).toBeUndefined();
   });
 });

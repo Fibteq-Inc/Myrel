@@ -1,4 +1,4 @@
-import { createId, formatDecision, type HomeChat, type HomeSettings, type Message, type Project } from "@myrel/protocol";
+import { createId, formatDecision, type HomeChat, type HomeSettings, type HomeThreadPeek, type Message, type Project } from "@myrel/protocol";
 import { getAgentByName } from "agents";
 import { env } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
@@ -293,6 +293,48 @@ describe("home coordinator", () => {
       expect.objectContaining({ messageId: both.id, card: 0, total: 2, context: "Şunu çalıştıracağım:\n\n```\nrm -rf dist\n```" }),
       expect.objectContaining({ messageId: both.id, card: 1, total: 2 }),
     ]);
+  });
+
+  it("previews a thread for the home page and takes a message to it from its quick window", async () => {
+    const token = await signUp();
+    const project = await newProject(token, "Bahçe");
+    const agent = await getAgentByName(env.PROJECT_AGENT, project.id);
+    const root = await agent.sendMessage({ threadId: null, authorKind: "user", authorId: "someone", body: "Sulamayı otomatik yap." });
+    const thread = await agent.createThread(root.id, "Otomatik sulama");
+    await agent.updateThread(thread.id, { statusText: "Sulama\n✓ Oku\n✱ Yaz\n○ Gönder", status: "review_ready", needs: "decision" });
+    await agent.sendMessage({ threadId: thread.id, authorKind: "agent", authorId: "thread-agent", body: "Vanayı buldum." });
+    const decision = { question: "Hangi saat?", options: [{ label: "Sabah" }, { label: "Akşam" }], fromAgent: true };
+    const asked = await agent.sendMessage({ threadId: thread.id, authorKind: "agent", authorId: "thread-agent", body: formatDecision(decision) });
+
+    const peek = (as = token, threadId = thread.id) => api(`/api/home/threads/${project.id}/${threadId}`, { token: as });
+    const seen = await json<HomeThreadPeek>(peek());
+    expect(seen).toMatchObject({
+      projectId: project.id,
+      threadId: thread.id,
+      title: "Otomatik sulama",
+      state: "waiting",
+      needs: "decision",
+      plan: { title: "Sulama", steps: [{ state: "done", text: "Oku" }, { state: "active", text: "Yaz" }, { state: "todo", text: "Gönder" }] },
+      pullRequest: null,
+    });
+    // A message that is only a card has no line of its own: its card comes apart, with the project's name.
+    expect(seen.messages.map((m) => [m.authorKind, m.text])).toEqual([["agent", "Vanayı buldum."]]);
+    expect(seen.cards).toEqual([expect.objectContaining({ projectId: project.id, projectName: "Bahçe", threadId: thread.id, messageId: asked.id, card: 0 })]);
+    // Only members, only threads that exist.
+    expect((await peek(await signUp("Başkası"))).status).toBe(404);
+    expect((await peek(token, createId("thread"))).status).toBe(404);
+
+    // A message from the quick window is the person's own in the thread, and leaves nothing in the home chat.
+    const write = (body: unknown, as = token) =>
+      api(`/api/home/threads/${project.id}/${thread.id}/messages`, { method: "POST", token: as, body: JSON.stringify(body) });
+    expect((await write({ body: "  " })).status).toBe(400);
+    expect((await write({ body: "Akşam olsun." }, await signUp("Üçüncü"))).status).toBe(404);
+    await json(write({ body: "Akşam olsun." }));
+    const after = await json<HomeThreadPeek>(peek());
+    expect(after.messages.at(-1)).toMatchObject({ authorKind: "user", author: "İsmail", text: "Akşam olsun." });
+    // Its own words answer the open card.
+    expect(after.cards).toEqual([]);
+    expect((await home(token)).messages).toEqual([]);
   });
 
   it("keeps the person's choice of CLI on a computer of theirs", async () => {

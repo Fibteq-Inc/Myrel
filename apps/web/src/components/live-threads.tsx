@@ -3,24 +3,25 @@ import type { LiveThread, Project } from "@myrel/protocol";
 import { useT } from "@myrel/i18n/react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { ArrowUpRight, CircleAlert, CircleCheck, CircleDashed, CirclePause, History, LoaderCircle } from "lucide-react";
+import { ArrowUpRight, CircleCheck, History } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { notificationsQuery } from "../lib/api";
 import { cn, useRelativeTime } from "../lib/ui";
 import { WaitingBadge } from "./chat/thread-status";
 import { ProjectBadge } from "./project-badge";
+import { PeekHover, StateIcon } from "./thread-peek";
 
 type PickProps = {
-  /** The thread the home composer is tagged with, if any: its row shows as chosen. */
+  /** The thread whose quick window is open, if any: its row shows as chosen. */
   selected: string | null;
-  /** Picking a row tags the home composer with its thread. */
+  /** Picking a row opens its thread's quick window. */
   onPick: (row: LiveThreadRow) => void;
 };
 
 /**
  * Threads across the person's projects that wait on them or are at work: the home page's ongoing panel,
- * and what its status line opens on narrower screens. Picking one tags the composer with it; the arrow
- * opens it.
+ * and what its status line opens on narrower screens. Resting on one previews it; picking one opens its
+ * quick window; the arrow opens the thread.
  */
 export function LiveThreadList({ projects, ...pick }: { projects: Project[] } & PickProps) {
   const t = useT();
@@ -63,51 +64,38 @@ function Row({ row, selected, onPick }: { row: LiveThreadRow } & PickProps) {
   const { project, thread } = row;
   const chosen = selected === thread.id;
   return (
-    <div className={cn("group flex items-center rounded-lg", chosen ? "bg-accent-soft ring-1 ring-accent-line" : "hover:bg-hover")}>
-      <button
-        type="button"
-        aria-pressed={chosen}
-        onClick={() => onPick(row)}
-        className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg py-1.5 pl-2.5 text-left outline-none focus-visible:ring-1 focus-visible:ring-accent"
-      >
-        <StateIcon state={thread.state} />
-        <ProjectBadge name={project.name} icon={project.icon} color={project.color} size={22} />
-        <span className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate text-[13px] font-medium text-fg">{thread.title}</span>
-          <span className="flex min-w-0 gap-1.5 text-xs text-subtle">
-            <span className="max-w-[45%] flex-none truncate">{project.name}</span>
-            <span aria-hidden="true">·</span>
-            <StateLabel thread={thread} />
+    <PeekHover row={row}>
+      <div className={cn("group flex items-center rounded-lg", chosen ? "bg-accent-soft ring-1 ring-accent-line" : "hover:bg-hover")}>
+        <button
+          type="button"
+          aria-haspopup="dialog"
+          onClick={() => onPick(row)}
+          className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg py-1.5 pl-2.5 text-left outline-none focus-visible:ring-1 focus-visible:ring-accent"
+        >
+          <StateIcon state={thread.state} />
+          <ProjectBadge name={project.name} icon={project.icon} color={project.color} size={22} />
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span className="truncate text-[13px] font-medium text-fg">{thread.title}</span>
+            <span className="flex min-w-0 gap-1.5 text-xs text-subtle">
+              <span className="max-w-[45%] flex-none truncate">{project.name}</span>
+              <span aria-hidden="true">·</span>
+              <StateLabel thread={thread} />
+            </span>
           </span>
-        </span>
-        <WaitingBadge count={thread.cards} />
-      </button>
-      <Link
-        to="/projects/$projectId/threads/$threadId"
-        params={{ projectId: project.id, threadId: thread.id }}
-        aria-label={t("home.ongoing.open", { thread: thread.title })}
-        title={t("home.ongoing.openShort")}
-        className="mx-1 flex size-7 flex-none items-center justify-center rounded-md text-subtle outline-none hover:bg-selected hover:text-fg focus-visible:ring-1 focus-visible:ring-accent"
-      >
-        <ArrowUpRight size={15} aria-hidden="true" />
-      </Link>
-    </div>
+          <WaitingBadge count={thread.cards} />
+        </button>
+        <Link
+          to="/projects/$projectId/threads/$threadId"
+          params={{ projectId: project.id, threadId: thread.id }}
+          aria-label={t("home.ongoing.open", { thread: thread.title })}
+          title={t("home.ongoing.openShort")}
+          className="mx-1 flex size-7 flex-none items-center justify-center rounded-md text-subtle outline-none hover:bg-selected hover:text-fg focus-visible:ring-1 focus-visible:ring-accent"
+        >
+          <ArrowUpRight size={15} aria-hidden="true" />
+        </Link>
+      </div>
+    </PeekHover>
   );
-}
-
-function StateIcon({ state }: { state: LiveThread["state"] }) {
-  const props = { size: 15, "aria-hidden": true } as const;
-  switch (state) {
-    case "working":
-      // Turns even with reduced motion: it is how a thread at work tells itself apart from a stuck one.
-      return <LoaderCircle {...props} className="flex-none animate-spin text-accent" />;
-    case "queued":
-      return <CircleDashed {...props} className="flex-none text-subtle" />;
-    case "waiting":
-      return <CirclePause {...props} className="flex-none text-warn" />;
-    case "failed":
-      return <CircleAlert {...props} className="flex-none text-bad" />;
-  }
 }
 
 /** What the row's thread is up to: the plan's step at work, what it asks when waiting. */

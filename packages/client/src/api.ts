@@ -106,6 +106,7 @@ import type {
   HomeForwardSend,
   HomePost,
   HomeSettings,
+  HomeThreadPeek,
   HomeSummarySettings,
 } from "@myrel/protocol";
 import type { TokenStore } from "./token-store";
@@ -1241,6 +1242,16 @@ export class ApiClient {
 
   async pickHomeCard(input: HomeCardPick) {
     await this.request("/api/home/cards/pick", { method: "POST", body: input });
+  }
+
+  /** One thread as the home page previews it: its plan, newest messages, open cards and pull request. */
+  homeThread(projectId: string, threadId: string) {
+    return this.request<HomeThreadPeek>(`/api/home/threads/${encodeURIComponent(projectId)}/${encodeURIComponent(threadId)}`);
+  }
+
+  /** The person's message to a thread from its quick window on the home page. */
+  async postHomeThread(projectId: string, threadId: string, body: string) {
+    await this.request(`/api/home/threads/${encodeURIComponent(projectId)}/${encodeURIComponent(threadId)}/messages`, { method: "POST", body: { body } });
   }
 
   homeSettings() {

@@ -15,8 +15,8 @@ import { WaitingBadge } from "../thread-status";
 
 /**
  * What the home screen's status line opens, from the bottom: the threads waiting for the person, then
- * those at work, across their projects (the web's ongoing panel). Tapping one tags the composer with it;
- * the arrow opens it.
+ * those at work, across their projects (the web's ongoing panel). Tapping one opens its sheet (ThreadSheet);
+ * the arrow opens the thread.
  */
 export function OngoingSheet({
   projects,
