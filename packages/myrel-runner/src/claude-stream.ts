@@ -56,6 +56,11 @@ export class ClaudeStreamTurn {
     if (event.type === "result" && (this.stopping || this.echoed >= this.written)) this.end();
   }
 
+  /** True once stdin was ended: the turn is over, or being stopped. */
+  get over(): boolean {
+    return this.ended;
+  }
+
   /** Ends stdin, so Claude Code exits once it is done. */
   end(): void {
     if (this.ended) return;

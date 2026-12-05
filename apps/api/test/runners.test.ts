@@ -993,6 +993,8 @@ describe("local workspace", () => {
     runnerSide.send({ type: "task.done", taskId: start.taskId, ok: false, cancelled: true, result: "Stopped from Myrel." });
     await until(async () => (await threadAgent.getTasks())[0]?.status === "cancelled", "cancelled");
     expect((await threadAgent.getTasks())[0]).toMatchObject({ backend: "local", harness: "claude", title: "Claude Code" });
+    // Stopped, not failed: no "agent failed" line in its terminal.
+    expect((await threadAgent.getTasks())[0]!.log.some((l) => l.stream === "stderr" || l.text.includes("failed"))).toBe(false);
     await until(async () => (await bodies()).some((b) => b.startsWith('The task "Claude Code" was cancelled.')), "the report");
 
     // Cloud: the same project sends the next turn to the sandbox, which this test runtime does not have.

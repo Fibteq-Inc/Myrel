@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { RunnerToServer } from "@myrel/protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ClaudeStreamTurn } from "../src/claude-stream";
-import { ADAPTERS, hasStreamInput } from "../src/clis";
+import { ADAPTERS, hasStreamInput, type ParseState } from "../src/clis";
 import { type RunnerConfig, SessionStore } from "../src/config";
 import { TaskRunner } from "../src/tasks";
 
@@ -80,6 +80,30 @@ describe("Claude Code's streaming input", () => {
     expect(a.t.interrupt()).toBe(false);
   });
 
+  it("marks the turn over at a result that ends stdin, and not while the model works again", () => {
+    const io = { write: () => {}, end: () => {} };
+    const state: ParseState = { claudeStream: new ClaudeStreamTurn(io, "fix the bug") };
+    state.claudeStream!.start();
+    const line = (e: Record<string, unknown>) => ADAPTERS.claude.line(JSON.stringify(e), state);
+    line(echo("fix the bug"));
+    void state.claudeStream!.steer("README too");
+    // A message written meanwhile still gets a turn of its own.
+    line(result);
+    expect(state.turnOver).toBe(false);
+    line(echo("README too"));
+    line(result);
+    expect(state.turnOver).toBe(true);
+    // Claude Code woke the model when a command it left in the background ended.
+    line({ type: "assistant", message: { id: "m2", content: [{ type: "text", text: "the server stopped" }] } });
+    expect(state.turnOver).toBe(false);
+    line(result);
+    expect(state.turnOver).toBe(true);
+    // A prompt on a stdin that ends at once: over at its result.
+    const oneshot: ParseState = {};
+    ADAPTERS.claude.line(JSON.stringify(result), oneshot);
+    expect(oneshot.turnOver).toBe(true);
+  });
+
   it("adds the streaming flags only when asked", () => {
     const plain = ADAPTERS.claude.args({ access: "edit" });
     expect(plain).not.toContain("--input-format");
@@ -93,7 +117,7 @@ describe.skipIf(process.platform === "win32")("TaskRunner with Claude Code's str
    * A stand-in `claude` alone on PATH. With streaming input it echoes each message, waits a little
    * as if a tool ran, then answers with every message it got; an interrupt request ends the turn.
    */
-  async function fakeClaude(streams = true) {
+  async function fakeClaude(streams = true, linger = false) {
     const bin = join(home, "bin");
     await mkdir(bin, { recursive: true });
     const marks = join(home, "marks.txt");
@@ -103,10 +127,13 @@ const args = process.argv.slice(2);
 if (args[0] === "--version") { console.log("${streams ? "2.1.310" : "1.0.0"} (Claude Code)"); process.exit(0); }
 if (args[0] === "--help") { console.log(${streams} ? "--replay-user-messages  Re-emit user messages" : "--print"); process.exit(0); }
 const send = (m) => process.stdout.write(JSON.stringify({ session_id: "sess-1", ...m }) + "\\n");
+// Like Claude Code with a command still running in the background: open after stdin ends, until stopped.
+const exit = () => { if (${linger}) setInterval(() => send({ type: "keep_alive" }), 50); else process.exit(0); };
+process.on("SIGTERM", () => { fs.appendFileSync(${JSON.stringify(marks)}, "sigterm\\n"); process.exit(143); });
 fs.appendFileSync(${JSON.stringify(marks)}, "args " + JSON.stringify(args) + "\\n");
 if (!args.includes("--input-format")) {
   let input = ""; process.stdin.on("data", (c) => (input += c));
-  process.stdin.on("end", () => { send({ type: "result", subtype: "success", result: "oneshot: " + input }); process.exit(0); });
+  process.stdin.on("end", () => { send({ type: "result", subtype: "success", result: "oneshot: " + input }); exit(); });
   return;
 }
 const got = []; let buf = ""; let busy = false; let stopped = false;
@@ -135,7 +162,7 @@ process.stdin.on("data", (c) => {
     if (!busy) turn();
   }
 });
-process.stdin.on("end", () => process.exit(0));
+process.stdin.on("end", exit);
 `;
     await writeFile(join(bin, "claude"), script);
     await chmod(join(bin, "claude"), 0o755);
@@ -152,7 +179,7 @@ process.stdin.on("end", () => process.exit(0));
   function runner(folder: string) {
     const frames: RunnerToServer[] = [];
     const config: RunnerConfig = { folders: [{ path: folder, name: "proj" }], access: "edit", worktrees: false };
-    const tasks = new TaskRunner({ config: () => config, sessions: new SessionStore() });
+    const tasks = new TaskRunner({ config: () => config, sessions: new SessionStore(), exitGraceMs: 300 });
     tasks.setSender((f) => frames.push(f));
     const start = () =>
       tasks.start({ type: "task.start", taskId: "task_01JTEST0000000000000000009", threadId: "thr_01JTEST0000000000000000000", folder, cli: "claude", prompt: "fix the bug" });
@@ -189,6 +216,25 @@ process.stdin.on("end", () => process.exit(0));
     await running;
     expect(r.done()).toMatchObject({ ok: false, cancelled: true });
     expect(await fake.marks()).toContain("interrupt");
+  });
+
+  it("ends a Claude Code that stays open after its answer, as finished, with its answer and session", async () => {
+    const fake = await fakeClaude(true, true);
+    const r = runner(await folder());
+    await r.start();
+    expect(r.done()).toMatchObject({ ok: true });
+    expect(r.done()!.result).toContain("got: fix the bug");
+    expect(r.done()!.cancelled).toBeUndefined();
+    expect(await fake.marks()).toContain("sigterm");
+    expect(await new SessionStore().get("thr_01JTEST0000000000000000000", "claude")).toMatchObject({ id: "sess-1" });
+  });
+
+  it("ends a one-shot Claude Code that stays open after its answer, as finished", async () => {
+    const fake = await fakeClaude(false, true);
+    const r = runner(await folder());
+    await r.start();
+    expect(r.done()).toMatchObject({ ok: true, result: "oneshot: fix the bug" });
+    expect(await fake.marks()).toContain("sigterm");
   });
 
   it("keeps the prompt on a stdin that ends at once where Claude Code has no streaming input, or when MYREL_CLAUDE_ONESHOT=1", async () => {

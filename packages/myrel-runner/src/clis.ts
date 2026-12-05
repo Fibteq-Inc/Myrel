@@ -71,6 +71,12 @@ export type ParseState = {
    * without Myrel's tools its first step fails (approve_access not found), so the run is stopped.
    */
   mcpDown?: string;
+  /**
+   * The CLI gave its final answer and its turn is over, whether or not its process exited yet. Claude
+   * Code stays open after its result while commands it started in the background (a dev server) run,
+   * to tell the model when they end; the runner ends it then (see TaskRunner, EXIT_GRACE_MS).
+   */
+  turnOver?: boolean;
 };
 
 /**
@@ -420,6 +426,8 @@ const claude: CliAdapter = {
       if (typeof myrel?.status === "string" && MCP_DOWN.has(myrel.status)) state.mcpDown = myrel.status;
     }
     if (event.type === "rate_limit_event") state.limits = claudeLimits(event.rate_limit_info, state.limits);
+    // The model at work again (a background command ended and Claude Code woke it): not over yet.
+    if (event.type === "assistant") state.turnOver = false;
     // A subagent's messages name the Agent tool use that started it.
     const parent = typeof event.parent_tool_use_id === "string" && event.parent_tool_use_id ? event.parent_tool_use_id : undefined;
     if (event.type === "assistant") {
@@ -477,6 +485,8 @@ const claude: CliAdapter = {
       }
       state.result = typeof event.result === "string" ? event.result : "";
       state.failed = event.is_error === true || (typeof event.subtype === "string" && event.subtype !== "success");
+      // With streaming input, a message written meanwhile still gets a turn of its own in this process.
+      state.turnOver = !state.claudeStream || state.claudeStream.over;
     }
   },
   models: async () => parseClaudeHelp((await output("claude", ["--help"])) ?? ""),
