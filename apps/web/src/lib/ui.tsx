@@ -1,7 +1,7 @@
 import { cliMark } from "@myrel/client";
 import { relativeTime, type Translate } from "@myrel/i18n";
 import { useI18n } from "@myrel/i18n/react";
-import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode } from "react";
+import { type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, useEffect, useState } from "react";
 
 /** Joins class names, skipping falsy ones. */
 export function cn(...classes: (string | false | null | undefined)[]) {
@@ -172,6 +172,20 @@ export function initials(name: string) {
 export function useRelativeTime() {
   const { t, locale } = useI18n();
   return (iso: string) => relativeTime(t, locale, iso);
+}
+
+/** Whether the viewport is narrower than Tailwind's sm breakpoint (640px): a phone. */
+export function useNarrow() {
+  const [query] = useState(() => (typeof window === "undefined" ? null : (window.matchMedia?.("(max-width: 639px)") ?? null)));
+  const [narrow, setNarrow] = useState(() => !!query?.matches);
+  useEffect(() => {
+    if (!query) return;
+    const onChange = () => setNarrow(query.matches);
+    onChange();
+    query.addEventListener("change", onChange);
+    return () => query.removeEventListener("change", onChange);
+  }, [query]);
+  return narrow;
 }
 
 export function errorMessage(err: unknown, t: Translate) {

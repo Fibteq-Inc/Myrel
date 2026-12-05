@@ -1,6 +1,6 @@
 import type { Project } from "@myrel/protocol";
 import { getAgentByName } from "agents";
-import { env } from "cloudflare:test";
+import { env, runInDurableObject } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 
@@ -111,6 +111,44 @@ describe("project activity", () => {
     await agent.updateThread(b.id, { status: "done", resolved: true });
     await vi.waitFor(async () => expect((await live())?.map((l) => [l.title, l.state])).toEqual([["First", "queued"]]));
     expect((await listed())?.replied).toEqual([]);
+  });
+
+  it("puts a thread that really runs back to work when the project forgot it", async () => {
+    const signUp = await api("/api/auth/sign-up/email", {
+      method: "POST",
+      body: JSON.stringify({ email: `u${crypto.randomUUID()}@example.com`, password: "correct-horse-battery", name: "T" }),
+    });
+    const token = signUp.headers.get("set-auth-token")!;
+    const res = await api("/api/projects", { method: "POST", token, body: JSON.stringify({ name: "Restart" }) });
+    const { project } = (await res.json()) as { project: Project };
+    const agent = await getAgentByName(env.PROJECT_AGENT, project.id);
+    const root = await agent.sendMessage({ threadId: null, authorKind: "user", authorId: "x", body: "a" });
+    const thread = await agent.createThread(root.id, "First");
+    const live = async () => {
+      const { projects } = (await (await api("/api/projects", { token })).json()) as { projects: Project[] };
+      return projects.find((p) => p.id === project.id)?.live;
+    };
+
+    // The thread's own agent holds a running turn, as a computer's held turn does.
+    const threadAgent = await getAgentByName(env.THREAD_AGENT, thread.id);
+    await runInDurableObject(threadAgent as unknown as DurableObjectStub, async (_, state) => {
+      const spec = { taskId: "task_running", title: "x", prompt: "x", timeoutSec: 60 };
+      state.storage.sql.exec(
+        "INSERT INTO tasks (id, spec, backend, status, progress, language, created_at) VALUES (?, ?, 'local', 'running', '{}', 'en', ?)",
+        spec.taskId,
+        JSON.stringify(spec),
+        new Date().toISOString(),
+      );
+    });
+    expect(await threadAgent.turnState()).toBe("running");
+
+    // The project marks it working but nobody told it a turn runs (its object started again): it reads as queued.
+    await agent.updateThread(thread.id, { status: "working" });
+    await vi.waitFor(async () => expect((await live())?.map((l) => l.state)).toEqual(["queued"]));
+
+    // What starting does: the threads that say they run go back into the activity map.
+    await agent.restoreActivity();
+    await vi.waitFor(async () => expect((await live())?.map((l) => l.state)).toEqual(["working"]));
   });
 
   it("writes a plan step moving alone at most once in a while", async () => {

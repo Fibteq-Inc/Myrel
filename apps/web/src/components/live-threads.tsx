@@ -1,4 +1,4 @@
-import { closedThreads, liveThreadGroups, type LiveThreadRow, type RecentThread } from "@myrel/client";
+import { closedThreads, liveProgress, liveThreadGroups, type LiveThreadRow, type RecentThread } from "@myrel/client";
 import type { LiveThread, Project } from "@myrel/protocol";
 import { useT } from "@myrel/i18n/react";
 import { useQuery } from "@tanstack/react-query";
@@ -19,18 +19,22 @@ type PickProps = {
 };
 
 /**
- * Threads across the person's projects that wait on them or are at work, then those that replied and are not
- * closed yet: the home page's ongoing panel,
- * and what its status line opens on narrower screens. Resting on one previews it; picking one opens its
- * quick window; the arrow opens the thread.
+ * Threads across the person's projects that wait on them, by what they ask (a decision, a review,
+ * something to unblock, a failure), then those at work, then those that replied and are not closed
+ * yet: the home page's ongoing panel, and what its status bar opens on narrower screens. Resting on
+ * one previews it; picking one opens its quick window; the arrow opens the thread.
  */
 export function LiveThreadList({ projects, ...pick }: { projects: Project[] } & PickProps) {
   const t = useT();
-  const { waiting, working, replied } = liveThreadGroups(projects);
-  if (waiting.length + working.length + replied.length === 0) return <p className="px-2.5 py-2 text-[13px] text-subtle">{t("projects.liveEmpty")}</p>;
+  const { decisions, reviews, blocked, failed, working, replied } = liveThreadGroups(projects);
+  if (decisions.length + reviews.length + blocked.length + failed.length + working.length + replied.length === 0)
+    return <p className="px-2.5 py-2 text-[13px] text-subtle">{t("projects.liveEmpty")}</p>;
   return (
     <div className="flex flex-col gap-1">
-      <Group title={t("status.reviewReady")} tone="text-warn" rows={waiting} {...pick} />
+      <Group title={t("home.ongoing.decisions")} tone="text-warn" rows={decisions} {...pick} />
+      <Group title={t("home.ongoing.reviews")} tone="text-warn" rows={reviews} {...pick} />
+      <Group title={t("home.ongoing.blocked")} tone="text-warn" rows={blocked} {...pick} />
+      <Group title={t("home.ongoing.failed")} tone="text-bad" rows={failed} {...pick} />
       <Group title={t("status.working")} tone="text-subtle" rows={working} {...pick} />
       <Group title={t("status.replied")} tone="text-subtle" rows={replied} {...pick} />
     </div>
@@ -63,8 +67,11 @@ function Group({ title, tone, rows, ...pick }: { title: string; tone: string; ro
 
 function Row({ row, selected, onPick }: { row: LiveThreadRow } & PickProps) {
   const t = useT();
+  const relativeTime = useRelativeTime();
   const { project, thread } = row;
   const chosen = selected === thread.id;
+  // A thread at work shows how far its plan is as a bar; "2/5" stays as the bar's label.
+  const progress = thread.state === "working" ? liveProgress(thread) : null;
   return (
     <PeekHover row={row}>
       <div className={cn("group flex items-center rounded-lg", chosen ? "bg-accent-soft ring-1 ring-accent-line" : "hover:bg-hover")}>
@@ -80,11 +87,25 @@ function Row({ row, selected, onPick }: { row: LiveThreadRow } & PickProps) {
             <span className="truncate text-[13px] font-medium text-fg">{thread.title}</span>
             <span className="flex min-w-0 gap-1.5 text-xs text-subtle">
               <span className="max-w-[45%] flex-none truncate">{project.name}</span>
-              <span aria-hidden="true">·</span>
               <StateLabel thread={thread} />
             </span>
+            {progress !== null && (
+              <span
+                role="progressbar"
+                aria-label={thread.progress ?? undefined}
+                aria-valuenow={Math.round(progress * 100)}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                className="mt-1 h-[3px] w-full overflow-hidden rounded-full bg-line"
+              >
+                <span className="block h-full rounded-full bg-accent" style={{ width: `${Math.round(progress * 100)}%` }} />
+              </span>
+            )}
           </span>
           <WaitingBadge count={thread.cards} />
+          <time dateTime={thread.updatedAt} className="flex-none text-[11px] tabular-nums text-subtle">
+            {relativeTime(thread.updatedAt)}
+          </time>
         </button>
         <Link
           to="/projects/$projectId/threads/$threadId"
@@ -100,29 +121,18 @@ function Row({ row, selected, onPick }: { row: LiveThreadRow } & PickProps) {
   );
 }
 
-/** What the row's thread is up to: the plan's step at work, what it asks when waiting, when it replied. */
+/**
+ * What a thread at work is doing now: the plan's step. What a waiting thread asks of the person is its
+ * group's title, and its open cards are the badge, so its row names the project alone.
+ */
 function StateLabel({ thread }: { thread: LiveThread }) {
   const t = useT();
-  const relativeTime = useRelativeTime();
-  if (thread.state === "replied") {
-    return (
-      <span className="truncate">
-        {t("status.replied")} ·{" "}
-        <time dateTime={thread.updatedAt}>{relativeTime(thread.updatedAt)}</time>
-      </span>
-    );
-  }
-  if (thread.state === "failed") return <span className="truncate text-bad">{t("status.failed")}</span>;
-  if (thread.state === "queued") return <span className="truncate">{t("projects.liveQueued")}</span>;
-  if (thread.state === "waiting") {
-    if (thread.cards && !thread.needs) return <span className="truncate">{t("chat.waiting", { count: thread.cards })}</span>;
-    const label = thread.needs === "decision" ? t("projects.liveDecision") : thread.needs === "review" ? t("projects.liveReview") : t("status.reviewReady");
-    return <span className="truncate">{label}</span>;
-  }
+  const label = thread.state === "queued" ? t("projects.liveQueued") : thread.state === "working" ? (thread.step ?? t("status.working")) : null;
+  if (!label) return null;
   return (
     <>
-      <span className="truncate">{thread.step ?? t("status.working")}</span>
-      {thread.progress && <span className="flex-none tabular-nums">{thread.progress}</span>}
+      <span aria-hidden="true">·</span>
+      <span className="truncate">{label}</span>
     </>
   );
 }
@@ -166,8 +176,8 @@ export function ClosedThreadList({ rows, onOpen }: { rows: RecentThread[]; onOpe
 }
 
 /**
- * At the foot of the ongoing panel: an icon whose list of recently closed threads opens on hover (and on
- * a click, for the keyboard and touch).
+ * In the ongoing panel's heading: a button whose list of recently closed threads opens under it, on
+ * hover (and on a click, for the keyboard and touch).
  */
 export function RecentlyClosed({ projects }: { projects: Project[] }) {
   const t = useT();
@@ -180,7 +190,7 @@ export function RecentlyClosed({ projects }: { projects: Project[] }) {
     clearTimeout(timer.current);
     setOpen(true);
   };
-  // A short grace, so the pointer can cross the gap between the icon and the list.
+  // A short grace, so the pointer can cross the gap between the button and the list.
   const hide = () => {
     clearTimeout(timer.current);
     timer.current = setTimeout(() => setOpen(false), 150);
@@ -192,7 +202,7 @@ export function RecentlyClosed({ projects }: { projects: Project[] }) {
           id="home-closed"
           role="dialog"
           aria-label={t("home.closed.title")}
-          className="absolute bottom-full left-0 z-20 mb-2 flex max-h-[min(26rem,70vh)] w-[19rem] flex-col overflow-y-auto rounded-xl border border-edge bg-menu p-1.5 shadow-[0_12px_40px_var(--color-shadow)]"
+          className="absolute right-0 top-full z-20 mt-2 flex max-h-[min(26rem,70vh)] w-[19rem] flex-col overflow-y-auto rounded-xl border border-edge bg-menu p-1.5 shadow-[0_12px_40px_var(--color-shadow)]"
         >
           <h3 className="px-2.5 pb-1 pt-1 text-xs font-medium text-subtle">{t("home.closed.title")}</h3>
           <ClosedThreadList rows={rows} onOpen={() => setOpen(false)} />

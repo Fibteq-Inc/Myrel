@@ -114,7 +114,8 @@ export function ThreadSheet({ row, projects, onClose }: { row: LiveThreadRow; pr
         <ScrollView
           ref={scroller}
           style={{ flexGrow: 0, flexShrink: 1 }}
-          contentContainerStyle={styles.body}
+          // Grows to fill the sheet, so a card can be pushed down to the box it is answered from.
+          contentContainerStyle={[styles.body, { flexGrow: 1 }]}
           keyboardShouldPersistTaps="handled"
           scrollEventThrottle={100}
           onScroll={(e) => {
@@ -165,10 +166,14 @@ export function ThreadSheet({ row, projects, onClose }: { row: LiveThreadRow; pr
           )}
           {peek && peek.messages.length === 0 && steps.length === 0 && <Text style={styles.small}>{t("home.peek.noMessages")}</Text>}
           {peek?.pullRequest && <PullLine pull={peek.pullRequest} />}
-          {peek &&
-            homeCardGroups(peek.cards).map((group) => (
-              <HomeCardView key={group.key} group={group} project={thisProject} bare onOpen={open} onPick={(card, label) => pick.mutateAsync({ card, label })} />
-            ))}
+          {peek && peek.cards.length > 0 && (
+            // Pushed to the bottom when the messages above leave room, so a card sits by the box it is answered from.
+            <View style={{ gap: 10, marginTop: "auto" }}>
+              {homeCardGroups(peek.cards).map((group) => (
+                <HomeCardView key={group.key} group={group} onPick={(card, label) => pick.mutateAsync({ card, label })} />
+              ))}
+            </View>
+          )}
           {pick.error && <Text style={styles.error}>{errorMessage(pick.error, t("common.error"))}</Text>}
         </ScrollView>
         <ThreadReply

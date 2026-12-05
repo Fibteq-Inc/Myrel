@@ -122,7 +122,7 @@ function onFindKey(e: KeyboardEvent) {
  * server outlines and searches the whole conversation, and a jump loads down to the message and
  * draws a stretch around it.
  */
-export function ConversationFind({ source, scroller }: { source: FindSource; scroller: RefObject<HTMLDivElement | null> }) {
+export function ConversationFind({ source, scroller, liftOnPhone = false }: { source: FindSource; scroller: RefObject<HTMLDivElement | null>; liftOnPhone?: boolean }) {
   const t = useT();
   const src = useRef(source);
   src.current = source;
@@ -458,7 +458,11 @@ export function ConversationFind({ source, scroller }: { source: FindSource; scr
           onClick={openFind}
           aria-label={t("find.label")}
           title={`${t("find.label")} (${isMac() ? "⌘" : "Ctrl+"}F)`}
-          className="absolute right-3 top-3 z-20 flex size-8 items-center justify-center rounded-lg border border-transparent text-subtle opacity-60 transition-[opacity,colors] hover:border-line hover:bg-raised hover:text-fg hover:opacity-100 focus-visible:opacity-100"
+          className={cn(
+            "absolute right-3 top-3 z-20 flex size-8 items-center justify-center rounded-lg border border-transparent text-subtle opacity-60 transition-[opacity,colors] hover:border-line hover:bg-raised hover:text-fg hover:opacity-100 focus-visible:opacity-100",
+            // On a phone the conversation starts right under the pane header: the button sits in the header's free corner, not over the messages.
+            liftOnPhone && "max-sm:-top-11 max-sm:opacity-100",
+          )}
         >
           <Search size={15} aria-hidden="true" />
         </button>

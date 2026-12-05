@@ -1,4 +1,4 @@
-import { closedThreads, liveThreadGroups, type LiveThreadRow, type RecentThread } from "@myrel/client";
+import { closedThreads, liveProgress, liveThreadGroups, type LiveThreadRow, type RecentThread } from "@myrel/client";
 import { useT } from "@myrel/i18n/react";
 import type { LiveThread, Project } from "@myrel/protocol";
 import { useQuery } from "@tanstack/react-query";
@@ -14,9 +14,10 @@ import { Spinner, useRelativeTime } from "../ui";
 import { WaitingBadge } from "../thread-status";
 
 /**
- * What the home screen's status line opens, from the bottom: the threads waiting for the person, then
- * those at work, then those that replied and are not closed yet, across their projects (the web's ongoing panel). Tapping one opens its sheet (ThreadSheet);
- * the arrow opens the thread.
+ * What the home screen's status bar opens, from the bottom: the threads waiting for the person, by what
+ * they ask (a decision, a review, something to unblock, a failure), then those at work, then those that
+ * replied and are not closed yet, across their projects (the web's ongoing panel). Tapping one opens its
+ * sheet (ThreadSheet); the arrow opens the thread.
  */
 export function OngoingSheet({
   projects,
@@ -27,7 +28,7 @@ export function OngoingSheet({
 }: {
   projects: Project[];
   selected: string | null;
-  /** Opens on the recently closed threads, as the status line does when nothing is ongoing. */
+  /** Opens on the recently closed threads, as the status bar does when nothing is ongoing. */
   closedFirst?: boolean;
   onPick: (row: LiveThreadRow) => void;
   onClose: () => void;
@@ -38,63 +39,56 @@ export function OngoingSheet({
   const insets = useSafeAreaInsets();
   const closed = useClosedThreads(projects);
   const [closedView, setClosedView] = useState(closedFirst);
-  const { waiting, working, replied } = liveThreadGroups(projects);
-  const live = waiting.length + working.length + replied.length > 0;
+  const { decisions, reviews, blocked, failed, working, replied } = liveThreadGroups(projects);
+  const live = decisions.length + reviews.length + blocked.length + failed.length + working.length + replied.length > 0;
   return (
     <Modal visible transparent animationType="slide" onRequestClose={onClose}>
       <Pressable style={styles.backdrop} accessibilityLabel={t("common.close")} onPress={onClose} />
       <View style={[styles.sheet, { paddingBottom: insets.bottom + 8 }]}>
         <View style={styles.grab} />
-        {closedView ? (
-          <>
-            <View style={styles.titleRow}>
-              {live && (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={t("home.closed.back")}
-                  hitSlop={8}
-                  onPress={() => setClosedView(false)}
-                  style={({ pressed }) => [styles.back, pressed && { opacity: 0.6 }]}
-                >
-                  <ChevronLeft size={20} color={colors.muted} />
-                </Pressable>
-              )}
-              <Text style={[styles.title, live && { paddingHorizontal: 0 }]} accessibilityRole="header">
-                {t("home.closed.title")}
-              </Text>
-            </View>
-            <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={{ paddingBottom: 4 }}>
-              {closed.map((row) => (
-                <ClosedRow key={row.notification.id} row={row} onClose={onClose} />
-              ))}
-            </ScrollView>
-          </>
-        ) : (
-          <>
-            <Text style={styles.title} accessibilityRole="header">
-              {t("home.ongoing.title")}
-            </Text>
-            <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={{ paddingBottom: 4 }}>
+        <View style={styles.titleRow}>
+          {closedView && live && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("home.closed.back")}
+              hitSlop={8}
+              onPress={() => setClosedView(false)}
+              style={({ pressed }) => [styles.back, pressed && { opacity: 0.6 }]}
+            >
+              <ChevronLeft size={20} color={colors.muted} />
+            </Pressable>
+          )}
+          <Text style={[styles.title, live && { paddingHorizontal: 0 }]} accessibilityRole="header">
+            {closedView ? t("home.closed.title") : t("home.ongoing.title")}
+          </Text>
+          {/* The recently closed threads sit behind one button in the heading, not at the foot of the list. */}
+          {!closedView && closed.length > 0 && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("home.closed.title")}
+              hitSlop={6}
+              onPress={() => setClosedView(true)}
+              style={({ pressed }) => [styles.history, pressed && { backgroundColor: colors.hover }]}
+            >
+              <History size={18} color={colors.subtle} />
+            </Pressable>
+          )}
+        </View>
+        <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={{ paddingBottom: 4 }}>
+          {closedView ? (
+            closed.map((row) => <ClosedRow key={row.notification.id} row={row} onClose={onClose} />)
+          ) : (
+            <>
               {!live && <Text style={styles.empty}>{t("projects.liveEmpty")}</Text>}
-              <Group title={t("status.reviewReady")} warn rows={waiting} selected={selected} onPick={onPick} onClose={onClose} />
+              <Group title={t("home.ongoing.decisions")} warn rows={decisions} selected={selected} onPick={onPick} onClose={onClose} />
+              <Group title={t("home.ongoing.reviews")} warn rows={reviews} selected={selected} onPick={onPick} onClose={onClose} />
+              <Group title={t("home.ongoing.blocked")} warn rows={blocked} selected={selected} onPick={onPick} onClose={onClose} />
+              <Group title={t("home.ongoing.failed")} bad rows={failed} selected={selected} onPick={onPick} onClose={onClose} />
               <Group title={t("status.working")} rows={working} selected={selected} onPick={onPick} onClose={onClose} />
               <Group title={t("status.replied")} rows={replied} selected={selected} onPick={onPick} onClose={onClose} />
-            </ScrollView>
-            {closed.length > 0 && (
-              <View style={styles.foot}>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={t("home.closed.title")}
-                  hitSlop={6}
-                  onPress={() => setClosedView(true)}
-                  style={({ pressed }) => [styles.footIcon, pressed && { backgroundColor: colors.hover }]}
-                >
-                  <History size={18} color={colors.subtle} />
-                </Pressable>
-              </View>
-            )}
-          </>
-        )}
+            </>
+          )}
+        </ScrollView>
       </View>
     </Modal>
   );
@@ -142,6 +136,7 @@ function ClosedRow({ row, onClose }: { row: RecentThread; onClose: () => void })
 function Group({
   title,
   warn,
+  bad,
   rows,
   selected,
   onPick,
@@ -149,6 +144,7 @@ function Group({
 }: {
   title: string;
   warn?: boolean;
+  bad?: boolean;
   rows: LiveThreadRow[];
   selected: string | null;
   onPick: (row: LiveThreadRow) => void;
@@ -159,7 +155,7 @@ function Group({
   if (rows.length === 0) return null;
   return (
     <View>
-      <Text style={[styles.group, { color: warn ? colors.warn : colors.subtle }]}>
+      <Text style={[styles.group, { color: bad ? colors.bad : warn ? colors.warn : colors.subtle }]}>
         {title} · {rows.length}
       </Text>
       {rows.map((row) => (
@@ -174,7 +170,10 @@ function Row({ row, chosen, onPick, onClose }: { row: LiveThreadRow; chosen: boo
   const colors = useColors();
   const styles = useStyles();
   const router = useRouter();
+  const relativeTime = useRelativeTime();
   const { project, thread } = row;
+  // A thread at work shows how far its plan is as a bar; "2/5" stays as the bar's label.
+  const progress = thread.state === "working" ? liveProgress(thread) : null;
   return (
     <View style={[styles.row, chosen && styles.chosen]}>
       <Pressable
@@ -193,10 +192,22 @@ function Row({ row, chosen, onPick, onClose }: { row: LiveThreadRow; chosen: boo
             {thread.title}
           </Text>
           <Text style={styles.sub} numberOfLines={1}>
-            {project.name} · <StateLabel thread={thread} colors={colors} />
+            {project.name}
+            <StateLabel thread={thread} />
           </Text>
+          {progress !== null && (
+            <View
+              accessibilityRole="progressbar"
+              accessibilityLabel={thread.progress ?? undefined}
+              accessibilityValue={{ now: Math.round(progress * 100), min: 0, max: 100 }}
+              style={styles.progress}
+            >
+              <View style={[styles.progressFill, { width: `${Math.round(progress * 100)}%` }]} />
+            </View>
+          )}
         </View>
         <WaitingBadge count={thread.cards} />
+        <Text style={styles.age}>{relativeTime(thread.updatedAt)}</Text>
       </Pressable>
       <Pressable
         accessibilityRole="link"
@@ -229,20 +240,14 @@ function StateIcon({ state, colors }: { state: LiveThread["state"]; colors: Colo
   }
 }
 
-/** What the thread is up to: the plan's step at work, what it asks when waiting, when it replied. */
-function StateLabel({ thread, colors }: { thread: LiveThread; colors: Colors }) {
+/**
+ * What a thread at work is doing now: the plan's step. What a waiting thread asks of the person is its
+ * group's title, and its open cards are the badge, so its row names the project alone.
+ */
+function StateLabel({ thread }: { thread: LiveThread }) {
   const t = useT();
-  const relativeTime = useRelativeTime();
-  if (thread.state === "replied") return <Text>{`${t("status.replied")} · ${relativeTime(thread.updatedAt)}`}</Text>;
-  if (thread.state === "failed") return <Text style={{ color: colors.bad }}>{t("status.failed")}</Text>;
-  if (thread.state === "queued") return <Text>{t("projects.liveQueued")}</Text>;
-  if (thread.state === "waiting") {
-    if (thread.cards && !thread.needs) return <Text>{t("chat.waiting", { count: thread.cards })}</Text>;
-    return (
-      <Text>{thread.needs === "decision" ? t("projects.liveDecision") : thread.needs === "review" ? t("projects.liveReview") : t("status.reviewReady")}</Text>
-    );
-  }
-  return <Text>{[thread.step ?? t("status.working"), thread.progress].filter(Boolean).join(" ")}</Text>;
+  const label = thread.state === "queued" ? t("projects.liveQueued") : thread.state === "working" ? (thread.step ?? t("status.working")) : null;
+  return label ? <Text>{` · ${label}`}</Text> : null;
 }
 
 const useStyles = makeStyles((colors) =>
@@ -271,8 +276,10 @@ const useStyles = makeStyles((colors) =>
     open: { width: 40, height: 40, alignItems: "center", justifyContent: "center" },
     titleRow: { flexDirection: "row", alignItems: "center", gap: 4 },
     back: { width: 32, height: 32, alignItems: "center", justifyContent: "center" },
-    foot: { flexDirection: "row", borderTopWidth: 1, borderTopColor: colors.line, paddingTop: 6, marginTop: 2 },
-    footIcon: { width: 40, height: 40, alignItems: "center", justifyContent: "center", borderRadius: radius.md },
+    history: { marginLeft: "auto", width: 40, height: 40, alignItems: "center", justifyContent: "center", borderRadius: radius.md },
+    age: { color: colors.subtle, fontSize: 11 },
+    progress: { height: 3, borderRadius: 2, backgroundColor: colors.line, marginTop: 5, overflow: "hidden" },
+    progressFill: { height: 3, borderRadius: 2, backgroundColor: colors.accent },
     closedRow: { flexDirection: "row", alignItems: "flex-start", gap: 10, paddingVertical: 9, paddingHorizontal: 8, borderRadius: radius.md },
     closedSub: { flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0 },
   }),
