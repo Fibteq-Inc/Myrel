@@ -2,7 +2,7 @@
 
 Connects your computer to a Myrel server, so a project can work in one of your
 local folders with the coding CLI you already use: Claude Code, Codex CLI,
-Antigravity CLI, OpenCode, Hermes Agent, Cursor CLI, Muse Code, Kimi Code or Qwen Code.
+Antigravity CLI, OpenCode, Hermes Agent, Cursor CLI, Muse Code, Kimi Code, Qwen Code or MiniMax Code.
 
 - It opens an **outbound** WebSocket to the server. No port is opened, and it works behind NAT.
 - The server sends a task (a folder, a CLI and a prompt). The runner starts the CLI in that folder, streams its
@@ -19,7 +19,7 @@ Antigravity CLI, OpenCode, Hermes Agent, Cursor CLI, Muse Code, Kimi Code or Qwe
 
 ## Use
 
-Requires Node 22+ and at least one of `claude`, `codex`, `agy` (Antigravity CLI), `opencode`, `hermes` (Hermes Agent), `cursor-agent` (Cursor CLI), `muse` (Muse Code), `kimi` (Kimi Code) or `qwen` (Qwen Code) on your `PATH`, already signed in. The runner looks for them again every few minutes, so one you install later shows up without a restart; on Windows it also reads the PATH saved in your user settings and the usual npm, pnpm, Scoop and winget folders, and on macOS and Linux the usual install folders (`~/.local/bin`, `~/.opencode/bin`, `~/.bun/bin`, `~/.npm-global/bin`, pnpm's and Volta's). `myrel-runner status` lists the CLIs it could not find and why.
+Requires Node 22+ and at least one of `claude`, `codex`, `agy` (Antigravity CLI), `opencode`, `hermes` (Hermes Agent), `cursor-agent` (Cursor CLI), `muse` (Muse Code), `kimi` (Kimi Code), `qwen` (Qwen Code) or `mcode` (MiniMax Code) on your `PATH`, already signed in. The runner looks for them again every few minutes, so one you install later shows up without a restart; on Windows it also reads the PATH saved in your user settings and the usual npm, pnpm, Scoop and winget folders, and on macOS and Linux the usual install folders (`~/.local/bin`, `~/.opencode/bin`, `~/.bun/bin`, `~/.npm-global/bin`, pnpm's and Volta's). `myrel-runner status` lists the CLIs it could not find and why.
 
 On macOS and Linux one command does it all: it uses the Node.js on your `PATH` or downloads Node.js 24 into
 `~/.myrel-runner/node` (no sudo), pairs the computer, installs the background service below and adds a
@@ -251,6 +251,13 @@ permission for is declined below `full`, except the run's own MCP tools. Qwen Co
 is declined, so there the tools it would ask about are left out of the run (`--exclude-tools`): commands, `monitor` and
 `web_fetch` below `auto`, file edits too with `read`, and its own question tool at every level.
 
+MiniMax Code runs as an ACP server too (`mcode acp`), with its permission mode set for the run: `default` ("Ask")
+with `read` and `edit`, its safety check (`auto`) with `auto` and `bypassPermissions` with `full`; `read` also puts the
+session in its plan mode, where nothing but its plan file can be written. Ask asks about reads and writes outside the
+folder, network and commands it does not know to be safe; what it asks about is declined below `full`, except the
+run's own MCP tools and files in the project's other folders and the skills folder. It has no sandbox, so a shell
+command it takes for safe also runs outside the folder.
+
 With `edit`, the CLI can change files in the folder but cannot run commands that would need your approval. Use
 `full` only for folders and projects you trust: it lets the CLI run any command without asking.
 
@@ -267,8 +274,9 @@ Allow commands this turn, Don't run), so there is no need to restart the runner 
 file change inside the folders with `read` is declined as before. With `full`, Claude Code then runs with
 `acceptEdits` and commands and web tools pre-allowed instead of `bypassPermissions`, so only files outside the folders
 are asked about. Codex asks the same way for what its sandbox does not allow, when it runs as its app server (see
-above). Antigravity CLI, OpenCode, Hermes Agent, Cursor CLI, Muse Code, Kimi Code and Qwen Code cannot ask mid-run, so they stay inside the folders (OpenCode gets them as
-`external_directory` allow rules, Kimi Code as the session's `additionalDirectories`, Qwen Code as both and `--add-dir`).
+above). Antigravity CLI, OpenCode, Hermes Agent, Cursor CLI, Muse Code, Kimi Code, Qwen Code and MiniMax Code cannot ask mid-run, so they stay inside the folders (OpenCode gets them as
+`external_directory` allow rules, Kimi Code as the session's `additionalDirectories`, Qwen Code as both and `--add-dir`, MiniMax Code by allowing its
+file requests inside them).
 
 Tasks in the same Myrel thread continue the same Claude Code session (`--resume`), so follow-ups keep context.
 
@@ -306,11 +314,12 @@ decisions, artifacts, memory, routines) added over MCP:
 | Muse Code | `-c 'mcpServers.myrel={"url":…,"headers":{"Authorization":"${MYREL_MCP_AUTH}"}}'`, run with `--approval-mode never` |
 | Kimi Code | `mcpServers` of ACP's `session/new` (or `session/resume`), the token in its `Authorization` header, its tools allowed when it asks |
 | Qwen Code | `mcpServers` of ACP's `session/new` (or `session/resume`), the token in its `Authorization` header, its tools allowed when it asks |
+| MiniMax Code | `mcpServers` of ACP's `session/new` (or `session/resume`), the token in its `Authorization` header, its tools allowed when it asks |
 
 The MCP endpoint is `<server>/api/agent-mcp/<thread>` and its token is valid only for that turn. Config files holding
 it are readable only by you and deleted when the run ends; Codex gets it in its environment instead. The whole turn
 uses your own CLI login. Needs myrel-runner 0.4.0 or later for Claude Code, 0.5.0 or later for Codex, 0.13.0 or later
-for Antigravity CLI, 0.15.0 or later for OpenCode, 0.16.0 or later for Hermes Agent, 0.17.0 or later for Cursor CLI, 0.19.0 or later for Muse Code, 0.20.0 or later for Kimi Code, 0.39.0 or later for Qwen Code.
+for Antigravity CLI, 0.15.0 or later for OpenCode, 0.16.0 or later for Hermes Agent, 0.17.0 or later for Cursor CLI, 0.19.0 or later for Muse Code, 0.20.0 or later for Kimi Code, 0.39.0 or later for Qwen Code, 0.48.0 or later for MiniMax Code.
 
 Antigravity CLI takes MCP servers only from its global config, never for one run. So the runner adds one fixed
 server there, the bridge, and an allow rule for its tools; the rest of both files stays as it is. Each run hands the
@@ -376,6 +385,19 @@ that `qwen --version` prints a bare version. Sign in or set up a provider once b
 message shows once it is whole (ACP sends it in pieces), a CodeMode step names the tools its script calls (the
 script's own calls are not reported one by one), and a subagent (its Agent tool) shows starting and ending; one in the
 background ends with Qwen Code's notice that it finished.
+
+MiniMax Code (`mcode`, the npm package `@minimax-ai/code` or its own installer) runs as an ACP server (`mcode acp`):
+`mcode exec` reads MCP servers only from its own config, while ACP takes the run's per session. A run is `session/new`
+(or `session/resume`) with the run's servers, `session/set_mode`, its `permissionMode`, model and `thinkingEffort` as
+session config options (they last only for the process; your `config.yaml` is not changed), then `session/prompt`.
+Its session takes no other folders, so when it asks to read a file in the project's other folders or the skills
+folder, or to change one in the other folders, that is allowed. The model list (official MiniMax models with their
+thinking efforts, plus your own providers' models) comes from a new ACP session that is closed before any prompt, so
+nothing is spent; a picked model and effort go in as the session's `model` and `thinkingEffort`, otherwise its own
+default runs. Its tools show up as `mcp__<server>__<tool>`. Detection checks that `mcode --version` prints a bare
+version. Sign in once with `mcode login` (`mcode login --region global` outside mainland China), or set up a MiniMax
+API key or another provider with `mcode provider`. Its `config.yaml` in `~/.minimax` holds provider API keys: the
+runner never reads it.
 
 Projects without a local folder are worked in the cloud by OpenCode, in the thread's own sandbox.
 

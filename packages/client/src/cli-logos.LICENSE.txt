@@ -1,5 +1,5 @@
 The CLI logo paths in cli-marks.ts come from Lobe Icons (https://github.com/lobehub/lobe-icons),
-package @lobehub/icons-static-svg 1.101.0. The logos are trademarks of their owners and are used
+package @lobehub/icons-static-svg 1.101.0 (MiniMax's from 1.107.0). The logos are trademarks of their owners and are used
 only to say which tool did a piece of work.
 
 MIT License

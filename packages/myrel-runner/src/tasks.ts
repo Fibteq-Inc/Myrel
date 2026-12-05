@@ -19,7 +19,7 @@ type TaskStart = Extract<ServerToRunner, { type: "task.start" }>;
 type Send = (frame: RunnerToServer) => void;
 
 /** The CLIs whose sessions a thread's next turn continues. */
-const RESUMES = new Set<CliId>(["claude", "codex", "antigravity", "opencode", "hermes", "cursor", "muse", "kimi", "qwen"]);
+const RESUMES = new Set<CliId>(["claude", "codex", "antigravity", "opencode", "hermes", "cursor", "muse", "kimi", "qwen", "minimax"]);
 /** Results are cut to fit the protocol's limit. */
 const MAX_RESULT = 90_000;
 /** How long a CLI may write nothing before its task is stopped as stuck. */
@@ -401,7 +401,9 @@ export class TaskRunner {
     if (adapter.acp) {
       // An ACP agent gets the prompt in a session; the turn ends its stdin once the prompt is answered.
       const io = { write: (line: string) => void child.stdin!.write(line), end: () => child.stdin!.end() };
-      const session = { cwd, prompt: input, mcpServers: agent.mcpServers ?? [], resume, dirs, ...adapter.acp(config.access, safeModel(task.model)) };
+      // An agent whose session takes no other folders may still read them and the skills, and change the other folders.
+      const folders = adapter.acpFolders ? { read: skills ? [skills.skills] : [], write: dirs } : undefined;
+      const session = { cwd, prompt: input, mcpServers: agent.mcpServers ?? [], resume, dirs, folders, ...adapter.acp(config.access, safeModel(task.model)) };
       state.acp = new AcpTurn(io, session, state);
       state.acp.start();
     } else if (run.appServer) {
