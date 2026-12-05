@@ -1,6 +1,5 @@
 import { useT } from "@myrel/i18n/react";
-import type { MessageKey } from "@myrel/i18n";
-import { CloudCli, type ProviderId } from "@myrel/protocol";
+import type { ProviderId } from "@myrel/protocol";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
@@ -9,11 +8,13 @@ import { makeStyles } from "../../theme";
 import { Option, Sheet } from "../cli-picker";
 import { Notice, Section, ValueRow } from "../settings-section";
 import { Button, errorMessage, Input } from "../ui";
+import { CliModelSettings } from "./cli-models";
 import { useProjectSettings } from "./general";
 
 /**
- * "Server and cloud" of the web's Models tab: the provider and key the coordinator (on the server)
- * and cloud threads use, the coordinator's model and the CLI in the cloud. Keys are added under the
+ * "Server and cloud" under Advanced of the web's Models tab: the provider and key the coordinator (on
+ * the server) and cloud threads use, and the coordinator's model. The CLI in the cloud is on the
+ * threads' cloud row. Keys are added under the
  * web's Settings → Model keys; here a project picks among the ones the person can see.
  */
 export function ModelSettings({ projectId, canManage }: { projectId: string; canManage: boolean }) {
@@ -23,7 +24,7 @@ export function ModelSettings({ projectId, canManage }: { projectId: string; can
   const { settings, save } = useProjectSettings(projectId);
   const providers = useQuery({ queryKey: ["providers", server], queryFn: () => api.listProviders() });
   const keys = useQuery({ queryKey: ["keys", server], queryFn: () => api.listKeys() });
-  const [open, setOpen] = useState<"provider" | "key" | "cloudCli" | null>(null);
+  const [open, setOpen] = useState<"provider" | "key" | null>(null);
   const [model, setModel] = useState("");
   const savedModel = settings.data?.model ?? "";
   useEffect(() => setModel(savedModel), [savedModel]);
@@ -88,11 +89,6 @@ export function ModelSettings({ projectId, canManage }: { projectId: string; can
             </Button>
           )}
         </View>
-        <ValueRow
-          label={t("projectSettings.cloudCli")}
-          value={t(`projectSettings.cloudCli.${s.cloudCli}` as MessageKey)}
-          onPress={canManage ? () => setOpen("cloudCli") : undefined}
-        />
         {save.error && <Notice tone="bad">{errorMessage(save.error, t("common.error"))}</Notice>}
       </Section>
 
@@ -140,20 +136,6 @@ export function ModelSettings({ projectId, canManage }: { projectId: string; can
           ))}
         </ScrollView>
       </Sheet>
-      <Sheet open={open === "cloudCli"} onClose={() => setOpen(null)} title={t("projectSettings.cloudCli")} hint={t("projectSettings.cloudCliHint")}>
-        {CloudCli.options.map((cli) => (
-          <Option
-            key={cli}
-            kind="radio"
-            checked={s.cloudCli === cli}
-            title={t(`projectSettings.cloudCli.${cli}` as MessageKey)}
-            onPress={() => {
-              if (cli !== s.cloudCli) save.mutate({ cloudCli: cli });
-              setOpen(null);
-            }}
-          />
-        ))}
-      </Sheet>
     </>
   );
 }
@@ -164,3 +146,32 @@ const useStyles = makeStyles((colors) =>
     hint: { color: colors.subtle, fontSize: 13, lineHeight: 18 },
   }),
 );
+
+/**
+ * Advanced on the Models page, as on the web: the provider and key, the coordinator's model and the
+ * other CLIs' defaults, folded away until asked for (or while the provider has no key).
+ */
+export function AdvancedModelSettings({ projectId, canManage }: { projectId: string; canManage: boolean }) {
+  const t = useT();
+  const { api, server } = useSession();
+  const { settings } = useProjectSettings(projectId);
+  const providers = useQuery({ queryKey: ["providers", server], queryFn: () => api.listProviders() });
+  const [open, setOpen] = useState(false);
+  const s = settings.data;
+  const info = providers.data?.providers.find((p) => p.id === (s?.provider ?? providers.data?.serverDefault));
+  const noKey = !!s && !s.keyId && !!info && !info.serverKey;
+  const shown = open || noKey;
+  return (
+    <>
+      <Section title={t("projectSettings.advanced")}>
+        <ValueRow label={t("projectSettings.advancedSummary")} value={shown ? t("projectSettings.hide") : t("projectSettings.show")} onPress={() => setOpen(!shown)} />
+      </Section>
+      {shown && (
+        <>
+          <ModelSettings projectId={projectId} canManage={canManage} />
+          <CliModelSettings projectId={projectId} canManage={canManage} />
+        </>
+      )}
+    </>
+  );
+}

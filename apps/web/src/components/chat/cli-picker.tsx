@@ -18,12 +18,12 @@ import {
   type RunnerCli,
   type Thread,
 } from "@myrel/protocol";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronDown, Cloud, Lock, SlidersHorizontal, Sparkles, SquareTerminal } from "lucide-react";
 import type { ReactNode } from "react";
-import { projectSettingsQuery, runnersQuery, workspaceQuery, workspacesQuery } from "../../lib/api";
+import { api, projectSettingsQuery, runnersQuery, workspaceQuery, workspacesQuery } from "../../lib/api";
 import { useFormat } from "../../lib/format";
-import { CliMark, cn } from "../../lib/ui";
+import { CliMark, cn, errorMessage } from "../../lib/ui";
 import { memoryLow, usageSummary } from "../runners";
 import { Menu, MenuLabel, MenuSeparator } from "../ui/menu";
 
@@ -171,6 +171,9 @@ function modelChoice(pickable: PickableClis, thread: Thread) {
   return { cli, models, own, model, efforts, effort, projectModel, next };
 }
 
+/** Two of a CLI's logins are the same one when they name the same account (lists are built anew each time). */
+const sameLogin = (a: CliLogin | undefined, b: CliLogin | undefined) => (a?.account ?? null) === (b?.account ?? null);
+
 /**
  * The composer control in a thread: one button summing up where it works, its CLI, model and effort,
  * opening one panel to change any of them from its next turn. The panel stays open across picks, so
@@ -205,6 +208,22 @@ export function ThreadSettingsPicker({
   const { data: all = [] } = useQuery({ ...workspacesQuery(project.id), enabled: !!folder });
   const { data: runners } = useQuery({ ...runnersQuery, enabled: !!folder });
   const { data: settings } = useQuery(projectSettingsQuery(project.id));
+  const queryClient = useQueryClient();
+  // Saves the thread's own picks as the project's defaults on that computer, then lets the thread follow them.
+  const makeDefault = useMutation({
+    mutationFn: async (p: { computer: ProjectWorkspace; cli: CliId; login?: CliLogin; model: string | null; effort: string | null }) => {
+      if (p.computer.cli !== p.cli) await api.setWorkspace(project.id, { runnerId: p.computer.runnerId, path: p.computer.path, cli: p.cli, add: true });
+      await api.updateProjectSettings(project.id, { cliModels: { [p.cli]: { model: p.model, effort: p.effort, account: p.login?.account ?? null } } });
+    },
+    onSuccess: async (_, p) => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: projectSettingsQuery(project.id).queryKey }),
+        queryClient.invalidateQueries({ queryKey: workspaceQuery(project.id).queryKey }),
+      ]);
+      if (thread.cli) onCli(null);
+      if (thread.model) onModel({ cli: p.cli, model: null, effort: null });
+    },
+  });
   const cloud = thread.runner?.id === CLOUD_RUNNER;
   if (!pickable) {
     // Nothing to pick, e.g. a thread working on another member's computer: say what it runs with.
@@ -247,28 +266,66 @@ export function ThreadSettingsPicker({
   const pickedRunner = thread.runner && thread.runner.by !== "auto" ? thread.runner.id : null;
   const computer = workspaces.find((w) => w.runnerId === thread.runner?.id) ?? workspaces[0];
   const currentCli = thread.cli?.id;
+  const runningCli = (currentCli as CliId | undefined) ?? pickable.folderCli;
   const choice = modelChoice(pickable, thread);
   const active = !!pickedRunner || !!currentCli || !!choice?.own;
   const where = cloud ? t("runnerPicker.cloud") : showRunner && computer && computer !== workspaces[0] ? computer.runnerName : null;
-  const running = threadLogin(pickable, thread, currentCli ?? pickable.folderCli);
+  const running = threadLogin(pickable, thread, runningCli);
+  // What the project's default CLI would run with: picking exactly that clears the thread's own pick.
+  const defaultLogin = threadLogin(pickable, { ...thread, cli: null }, pickable.folderCli).login;
   const label = [
     where,
-    loginName(currentCli ?? pickable.folderCli, running.login, running.logins.length > 1, t),
+    loginName(runningCli, running.login, running.logins.length > 1, t),
     choice?.model?.name,
     choice?.effort && effortName(choice.effort, t),
   ]
     .filter(Boolean)
     .join(" · ");
+  // Where each part comes from: picked in this thread, the project's default, or the CLI's own.
+  const source = (own: unknown, project: unknown) =>
+    own ? t("threadSettings.fromThread") : project ? t("threadSettings.fromProject") : t("threadSettings.fromCli");
+  const sources: { name: string; from: string; own: boolean }[] = [
+    { name: t("threadSettings.cli"), from: currentCli ? t("threadSettings.fromThread") : t("threadSettings.fromProject"), own: !!currentCli },
+  ];
+  if (choice) {
+    sources.push({ name: t("threadSettings.model"), from: source(choice.own?.model, choice.projectModel), own: !!choice.own?.model });
+    if (choice.efforts.length > 0) {
+      const projectEffort = pickable.defaults[choice.cli]?.effort;
+      sources.push({ name: t("modelPicker.effort"), from: source(choice.own?.effort, projectEffort), own: !!choice.own?.effort });
+    }
+  }
+  // Owners and admins save the thread's own picks as the project's, on their own computer.
+  const canMakeDefault = !pickable.cloud && !!computer && (project.role === "owner" || project.role === "admin") && (!!currentCli || !!choice?.own);
+  const pickCli = (c: RunnerCli, login?: CliLogin) => {
+    const isDefault = c.id === pickable.folderCli && (!login || sameLogin(login, defaultLogin));
+    if (isDefault) return currentCli && onCli(null);
+    const picked = currentCli === c.id ? running.login : undefined;
+    if (currentCli === c.id && (!login || sameLogin(login, picked))) return;
+    onCli(c.id, login ? (login.account ?? OWN_ACCOUNT) : undefined);
+  };
+  const projectEffort = choice ? pickable.defaults[choice.cli]?.effort : null;
+
   return (
     <Menu
       label={t("threadSettings.title")}
       side="top"
       trigger={<SettingsTrigger label={label} active={active} several={thread.cli?.by === "coordinator"} cloud={cloud} />}
       className={triggerClass}
-      panelClassName="w-80 max-h-[min(34rem,75vh)] overflow-y-auto"
+      panelClassName="w-80 max-h-[min(36rem,78vh)] overflow-y-auto"
     >
       {() => (
         <div className="px-1 pb-1">
+          <div className="mx-1.5 mb-1 mt-1.5 rounded-lg border border-line bg-raised px-2.5 py-2">
+            <p className="text-[13px] font-medium text-fg">{label}</p>
+            <p className="mt-1 flex flex-wrap gap-x-2 gap-y-1 text-[11.5px] text-subtle">
+              {sources.map((s) => (
+                <span key={s.name} className="whitespace-nowrap">
+                  {s.name}{" "}
+                  <span className={cn("rounded px-1 py-px", s.own ? "bg-accent-soft text-accent" : "bg-hover text-muted")}>{s.from}</span>
+                </span>
+              ))}
+            </p>
+          </div>
           {showRunner && (
             <>
               <MenuLabel>{t("threadSettings.where")}</MenuLabel>
@@ -301,85 +358,102 @@ export function ThreadSettingsPicker({
               <MenuSeparator />
             </>
           )}
-          <MenuLabel>{t("threadSettings.cli")}</MenuLabel>
-          <Pills>
-            <Pill checked={!currentCli} onSelect={() => currentCli && onCli(null)} label={t("cliPicker.default", { cli: cliName(pickable.folderCli) })} />
-            {pickable.clis.flatMap((c) => {
-              const logins = cliLogins(c);
-              // A CLI with several logins on the computer is one pill per login, each with its own limits.
-              if (logins.length === 1) {
-                const note = limitNote(c.limits, t);
-                return [
-                  <Pill
-                    key={c.id}
-                    checked={currentCli === c.id}
-                    onSelect={() => currentCli !== c.id && onCli(c.id)}
-                    label={note ? `${cliName(c.id)} (${note})` : cliName(c.id)}
-                    cli={c.id}
-                  />,
-                ];
-              }
-              const picked = currentCli === c.id ? threadLogin(pickable, thread, c.id).login : undefined;
-              return logins.map((login) => {
-                const name = loginName(c.id, login, true, t);
-                const status = limitNote(login.limits, t);
-                const session = sessionUse(login.limits);
-                return (
-                  <Pill
-                    key={`${c.id}@${login.account ?? ""}`}
-                    checked={picked === login}
-                    onSelect={() => picked !== login && onCli(c.id, login.account ?? OWN_ACCOUNT)}
-                    label={status ? `${name} (${status})` : name}
-                    cli={c.id}
-                    note={session === null ? undefined : t("runners.usage.percent", { percent: session })}
-                    title={session === null ? name : `${name} · ${t("runners.limit.session")}: ${t("runners.limitUsed", { percent: session })}`}
-                    warn={login.limits?.status === "limited" || login.limits?.status === "warning"}
-                  />
-                );
-              });
-            })}
-          </Pills>
-          <MenuSeparator />
+          <MenuLabel>{pickable.cloud ? t("threadSettings.cli") : t("threadSettings.cliModel")}</MenuLabel>
+          {pickable.clis.flatMap((c) => {
+            const logins = pickable.cloud ? [undefined] : cliLogins(c).length > 1 ? cliLogins(c) : [undefined];
+            return logins.map((login) => {
+              const isRunning = c.id === runningCli && (!login || sameLogin(login, running.login));
+              const isDefault = c.id === pickable.folderCli && (!login || sameLogin(login, defaultLogin));
+              const name = login ? loginName(c.id, login, true, t) : cliName(c.id);
+              const status = limitNote(login ? login.limits : c.limits, t);
+              const session = login ? sessionUse(login.limits) : null;
+              const note = [status, session === null ? null : t("runners.usage.percent", { percent: session }), isDefault ? t("threadSettings.fromProject") : null]
+                .filter(Boolean)
+                .join(" · ");
+              const models = isRunning && choice && choice.cli === c.id ? choice : null;
+              return (
+                <div key={`${c.id}@${login?.account ?? ""}`}>
+                  <Option role="menuitemradio" checked={isRunning} onSelect={() => pickCli(c, login)} title={name} cli={c.id} note={note || undefined} />
+                  {models && (
+                    <div className="mb-1 ml-6 border-l border-line pl-1.5">
+                      {!models.projectModel && (
+                        <Option role="menuitemradio" checked={!models.model} onSelect={() => onModel(models.next({ model: null }))} title={t("modelPicker.cliDefault")} />
+                      )}
+                      {models.models.map((m) => {
+                        const isProject = pickable.defaults[models.cli]?.model === m.id;
+                        return (
+                          <Option
+                            key={m.id}
+                            role="menuitemradio"
+                            checked={models.model?.id === m.id}
+                            // Picking the project's default follows it again rather than pinning it here.
+                            onSelect={() => onModel(models.next({ model: isProject ? null : m.id }))}
+                            title={m.name}
+                            note={isProject ? t("threadSettings.fromProject") : undefined}
+                          />
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            });
+          })}
           {pickable.cloud ? (
             <>
+              <MenuSeparator />
               <MenuLabel>{t("threadSettings.model")}</MenuLabel>
               <Locked>{t("threadSettings.cloudModel")}</Locked>
             </>
           ) : choice ? (
-            <>
-              <MenuLabel>{t("threadSettings.model")}</MenuLabel>
-              <Option
-                role="menuitemradio"
-                checked={!choice.own?.model}
-                onSelect={() => onModel(choice.next({ model: null }))}
-                title={choice.projectModel ? t("modelPicker.projectDefault", { model: choice.projectModel }) : t("modelPicker.cliDefault")}
-              />
-              {choice.models.map((m) => (
-                <Option
-                  key={m.id}
-                  role="menuitemradio"
-                  checked={choice.own?.model === m.id}
-                  onSelect={() => onModel(choice.next({ model: m.id }))}
-                  title={m.name}
-                />
-              ))}
-              <MenuSeparator />
-              <MenuLabel>{t("modelPicker.effort")}</MenuLabel>
-              {choice.efforts.length > 0 ? (
+            choice.efforts.length > 0 && (
+              <>
+                <MenuSeparator />
+                <MenuLabel>{t("modelPicker.effort")}</MenuLabel>
                 <Pills>
-                  <Pill checked={!choice.own?.effort} onSelect={() => onModel(choice.next({ effort: null }))} label={t("modelPicker.effortDefault")} />
+                  <Pill
+                    checked={!choice.own?.effort}
+                    onSelect={() => onModel(choice.next({ effort: null }))}
+                    label={projectEffort && choice.efforts.includes(projectEffort) ? `${t("modelPicker.effortDefault")} (${effortName(projectEffort, t)})` : t("modelPicker.effortDefault")}
+                  />
                   {choice.efforts.map((e) => (
                     <Pill key={e} checked={choice.own?.effort === e} onSelect={() => onModel(choice.next({ effort: e }))} label={effortName(e, t)} />
                   ))}
                 </Pills>
-              ) : (
-                <p className="px-2.5 pb-1.5 pt-1 text-xs leading-relaxed text-subtle">{t("modelPicker.noEffort")}</p>
-              )}
-            </>
+              </>
+            )
           ) : (
+            <p className="px-2.5 pb-1.5 pt-1 text-xs leading-relaxed text-subtle">{t("threadSettings.noModels")}</p>
+          )}
+          {(active || makeDefault.isSuccess) && !pickable.cloud && (
             <>
-              <MenuLabel>{t("threadSettings.model")}</MenuLabel>
-              <p className="px-2.5 pb-1.5 pt-1 text-xs leading-relaxed text-subtle">{t("threadSettings.noModels")}</p>
+              <MenuSeparator />
+              <div className="flex flex-wrap items-center gap-1.5 px-2.5 pb-1 pt-1.5">
+                {canMakeDefault && computer && (
+                  <button
+                    type="button"
+                    disabled={makeDefault.isPending}
+                    onClick={() => makeDefault.mutate({ computer, cli: runningCli, login: running.login, model: choice?.model?.id ?? null, effort: choice?.effort ?? null })}
+                    className="rounded-lg bg-accent px-2.5 py-1 text-xs font-medium text-ground hover:bg-accent-hover disabled:opacity-60"
+                  >
+                    {t("threadSettings.makeDefault")}
+                  </button>
+                )}
+                {(!!currentCli || !!choice?.own) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (currentCli) onCli(null);
+                      if (choice?.own) onModel({ cli: choice.cli, model: null, effort: null });
+                    }}
+                    className="rounded-lg border border-edge px-2.5 py-1 text-xs text-body hover:bg-hover hover:text-fg"
+                  >
+                    {t("threadSettings.reset")}
+                  </button>
+                )}
+                {makeDefault.isSuccess && !makeDefault.isPending && <span className="text-xs text-ok">{t("threadSettings.madeDefault")}</span>}
+                {makeDefault.error && <span className="text-xs text-bad">{errorMessage(makeDefault.error, t)}</span>}
+              </div>
             </>
           )}
           <p className="px-2.5 pb-1.5 pt-2 text-xs leading-relaxed text-subtle">

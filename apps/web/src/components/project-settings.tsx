@@ -12,8 +12,10 @@ import {
   type InviteRole,
   type ProjectRole,
   type ProjectSettings as Settings,
+  type ProjectWorkspace,
   type ProviderId,
   REVIEW_CLIS,
+  type Runner,
   type RunnerCli,
   type TaskTarget,
   type UpdateProjectSettingsInput,
@@ -48,6 +50,7 @@ import {
   providersQuery,
   runnersQuery,
   workspaceQuery,
+  workspacesQuery,
 } from "../lib/api";
 import { cliName, effortName } from "./chat/cli-picker";
 import { Button, errorMessage, GhostButton, IconButton, initials, Input } from "../lib/ui";
@@ -126,7 +129,6 @@ export function ProjectSettings({
           )}
           {tab === "work" && (
             <>
-              <WhereSetting projectId={projectId} canManage={canManage} />
               <ProjectFolders project={project} canManage={canManage} />
               <WorktreeSetting projectId={projectId} canManage={canManage} />
             </>
@@ -306,7 +308,7 @@ function SummaryRow({
   children,
 }: {
   id: string;
-  label: string;
+  label: ReactNode;
   summary: string;
   open: boolean;
   onToggle: () => void;
@@ -322,8 +324,11 @@ function SummaryRow({
         aria-controls={id}
         className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-hover"
       >
-        <span className="w-36 shrink-0 text-[13px] font-medium text-fg">{label}</span>
-        <span className="min-w-0 flex-1 truncate text-[13px] text-muted">{summary}</span>
+        {/* On a phone the summary goes under the name, so it is not cut to a few letters. */}
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5 sm:flex-row sm:items-center sm:gap-3">
+          <span className="min-w-0 shrink-0 text-[13px] font-medium text-fg sm:w-36">{label}</span>
+          <span className="min-w-0 flex-1 truncate text-[13px] text-muted">{summary}</span>
+        </span>
         <span className="shrink-0 text-xs text-accent">{open ? t("projectSettings.cliClose") : t("projectSettings.cliChange")}</span>
       </button>
       {open && (
@@ -382,31 +387,6 @@ function GeneralTab({ projectId, canManage }: { projectId: string; canManage: bo
 }
 
 const TASK_TARGETS: TaskTarget[] = ["auto", "local", "cloud"];
-
-/** Where the project's threads run their code: automatically, always on the computer, or always in the cloud. */
-function WhereSetting({ projectId, canManage }: { projectId: string; canManage: boolean }) {
-  const t = useT();
-  const { data: settings } = useSuspenseQuery(projectSettingsQuery(projectId));
-  const save = useSaveSettings(projectId);
-  return (
-    <Section title={t("projectSettings.tasks")} description={t("projectSettings.tasksDescription")}>
-      <div role="radiogroup" aria-label={t("projectSettings.tasks")} className="grid gap-2 sm:grid-cols-3">
-        {TASK_TARGETS.map((target) => (
-          <ModeChoice
-            key={target}
-            checked={settings.taskTarget === target}
-            disabled={!canManage}
-            onChange={() => save.mutate({ taskTarget: target })}
-            title={t(`projectSettings.where.${target}`)}
-            detail={t(`projectSettings.where.${target}Hint`)}
-            wrap
-          />
-        ))}
-      </div>
-      <SaveState save={save} />
-    </Section>
-  );
-}
 
 /**
  * Whether the project's threads work in their own worktree on a computer (the default) or in the
@@ -587,8 +567,8 @@ function ModelForm({ projectId, canManage }: { projectId: string; canManage: boo
   const { data: providers } = useQuery(providersQuery);
   const { data: keys = [] } = useQuery(keysQuery);
   const save = useSaveSettings(projectId);
-  const [open, setOpen] = useState<"provider" | "model" | "cloud" | null>(null);
-  const toggle = (row: "provider" | "model" | "cloud") => setOpen(open === row ? null : row);
+  const [open, setOpen] = useState<"provider" | "model" | "coordinator" | null>(null);
+  const toggle = (row: "provider" | "model" | "coordinator") => setOpen(open === row ? null : row);
 
   const [model, setModel] = useState(settings.model ?? "");
   useEffect(() => setModel(settings.model ?? ""), [settings.model]);
@@ -612,6 +592,8 @@ function ModelForm({ projectId, canManage }: { projectId: string; canManage: boo
   const shortModel = (id: string) => id.split("/").pop() ?? id;
   const modelName = settings.model?.trim() ? shortModel(settings.model) : providerInfo ? t("projectSettings.defaultModel", { model: shortModel(providerInfo.defaultModel) }) : "";
   const serverModel = providerInfo ? `${providerInfo.name} · ${shortModel(settings.model?.trim() || providerInfo.defaultModel)}` : "";
+  // What a cloud turn really runs with: the server's cloud model on its own provider, else the project's.
+  const cloudModel = !providers ? "" : onServerProvider ? t("projectSettings.cloudServerModel") : serverModel;
   const keyName = keyId
     ? foreignKey
       ? t("projectSettings.foreignKey")
@@ -619,6 +601,11 @@ function ModelForm({ projectId, canManage }: { projectId: string; canManage: boo
     : providerInfo?.serverKey
       ? t("projectSettings.serverKey")
       : t("projectSettings.noKey");
+  const saved = settings.coordinator;
+  const coordinatorSummary =
+    saved.mode === "cli"
+      ? [t("coordinator.modeCli"), cliName(saved.cli), saved.computer].filter(Boolean).join(" · ")
+      : [t("coordinator.modeModel"), serverModel].filter(Boolean).join(" · ");
 
   function onCoordinator(next: CoordinatorDraft) {
     setCoordinator(next);
@@ -633,128 +620,123 @@ function ModelForm({ projectId, canManage }: { projectId: string; canManage: boo
 
   return (
     <div className="space-y-10">
-      <CoordinatorSection
-        projectId={projectId}
-        saved={settings.coordinator}
-        value={coordinator}
-        onChange={onCoordinator}
-        disabled={!canManage}
-        serverModel={serverModel}
-      />
+      <ThreadsCard projectId={projectId} canManage={canManage} save={save} cloudModel={cloudModel} cloudModelHint={onServerProvider ? "server" : "own"} />
 
-      <CliModels
-        projectId={projectId}
-        value={settings.cliModels}
-        onChange={(cli, next) => save.mutate({ cliModels: { [cli]: next } })}
-        disabled={!canManage}
-      />
-
-      <Section
-        title={t("projectSettings.server")}
-        description={
-          settings.coordinator.mode === "cli" ? `${t("projectSettings.serverDescription")} ${t("coordinator.modelFallback")}` : t("projectSettings.serverDescription")
-        }
-      >
+      <Section title={t("coordinator.title")} description={t("coordinator.description")}>
         <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-raised">
           <SummaryRow
-            id="project-provider"
-            label={t("projectSettings.providerAndKey")}
-            summary={[providerInfo?.name, keyName].filter(Boolean).join(" · ")}
-            open={open === "provider"}
-            onToggle={() => toggle("provider")}
+            id="project-coordinator"
+            label={t("coordinator.title")}
+            summary={coordinatorSummary}
+            open={open === "coordinator"}
+            onToggle={() => toggle("coordinator")}
           >
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field label={t("projectSettings.provider")}>
-                <Select
-                  value={provider}
-                  disabled={!canManage}
-                  onChange={(e) => save.mutate({ provider: (e.target.value as ProviderId) || null, keyId: null, model: null })}
-                >
-                  <option value="">
-                    {providers
-                      ? t("projectSettings.serverDefaultNamed", {
-                          name: providers.providers.find((p) => p.id === providers.serverDefault)?.name ?? "",
-                        })
-                      : t("projectSettings.serverDefault")}
-                  </option>
-                  {providers?.providers.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-              <Field label={t("projectSettings.key")}>
-                <Select value={keyId} onChange={(e) => save.mutate({ keyId: e.target.value || null })} disabled={!canManage}>
-                  <option value="">{providerInfo?.serverKey ? t("projectSettings.serverKey") : t("projectSettings.noKey")}</option>
-                  {foreignKey && <option value={keyId}>{t("projectSettings.foreignKey")}</option>}
-                  {usableKeys.map((k) => (
-                    <option key={k.id} value={k.id}>
-                      {k.label} {k.hint} {k.scope === "instance" ? t("projectSettings.shared") : ""}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-            </div>
-            <p className="text-xs text-subtle">
-              {t("projectSettings.keyHintBefore")}{" "}
-              <Link to="/settings/keys" className="text-accent hover:underline">
-                {t("settings.keys")}
-              </Link>
-              {t("projectSettings.keyHintAfter")}
-            </p>
-          </SummaryRow>
-          <SummaryRow
-            id="project-model"
-            label={t("projectSettings.coordinatorModel")}
-            summary={modelName}
-            open={open === "model"}
-            onToggle={() => toggle("model")}
-          >
-            <form onSubmit={onModel} className="flex gap-2">
-              <Input
-                aria-label={t("projectSettings.coordinatorModel")}
-                value={model}
-                onChange={(e) => setModel(e.target.value)}
-                placeholder={providerInfo?.defaultModel ?? t("projectSettings.modelPlaceholder")}
-                spellCheck={false}
-                disabled={!canManage}
-                className="flex-1"
-              />
-              {canManage && (model.trim() || null) !== (settings.model ?? null) && (
-                <Button type="submit" disabled={save.isPending}>
-                  {t("settings.save")}
-                </Button>
-              )}
-            </form>
-            {providerInfo && (
-              <p className="text-xs text-subtle">
-                {t(onServerProvider ? "projectSettings.coordinatorModelServer" : "projectSettings.coordinatorModelOwn")}
-              </p>
-            )}
-          </SummaryRow>
-          <SummaryRow
-            id="project-cloud-cli"
-            label={t("projectSettings.cloudCli")}
-            summary={t(`projectSettings.cloudCli.${settings.cloudCli}`)}
-            open={open === "cloud"}
-            onToggle={() => toggle("cloud")}
-          >
-            <Select
-              aria-label={t("projectSettings.cloudCli")}
-              value={settings.cloudCli}
-              onChange={(e) => save.mutate({ cloudCli: e.target.value as CloudCli })}
+            <CoordinatorSection
+              bare
+              projectId={projectId}
+              saved={settings.coordinator}
+              value={coordinator}
+              onChange={onCoordinator}
               disabled={!canManage}
-            >
-              <option value="opencode">{t("projectSettings.cloudCli.opencode")}</option>
-              <option value="claude">{t("projectSettings.cloudCli.claude")}</option>
-              <option value="codex">{t("projectSettings.cloudCli.codex")}</option>
-            </Select>
-            <p className="text-xs text-subtle">{t("projectSettings.cloudCliHint")}</p>
+              serverModel={serverModel}
+            />
           </SummaryRow>
         </ul>
-        {noKey && <Notice>{t("projectSettings.missingKey", { provider: providerInfo.name })}</Notice>}
       </Section>
+
+      <details className="group" open={noKey || undefined}>
+        <summary className="cursor-pointer text-[13px] font-medium text-accent">{t("projectSettings.advanced")}</summary>
+        <div className="mt-6 space-y-10">
+          <Section
+            title={t("projectSettings.server")}
+            description={
+              settings.coordinator.mode === "cli" ? `${t("projectSettings.serverDescription")} ${t("coordinator.modelFallback")}` : t("projectSettings.serverDescription")
+            }
+          >
+            <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-raised">
+              <SummaryRow
+                id="project-provider"
+                label={t("projectSettings.providerAndKey")}
+                summary={[providerInfo?.name, keyName].filter(Boolean).join(" · ")}
+                open={open === "provider"}
+                onToggle={() => toggle("provider")}
+              >
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field label={t("projectSettings.provider")}>
+                    <Select
+                      value={provider}
+                      disabled={!canManage}
+                      onChange={(e) => save.mutate({ provider: (e.target.value as ProviderId) || null, keyId: null, model: null })}
+                    >
+                      <option value="">
+                        {providers
+                          ? t("projectSettings.serverDefaultNamed", {
+                              name: providers.providers.find((p) => p.id === providers.serverDefault)?.name ?? "",
+                            })
+                          : t("projectSettings.serverDefault")}
+                      </option>
+                      {providers?.providers.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                  <Field label={t("projectSettings.key")}>
+                    <Select value={keyId} onChange={(e) => save.mutate({ keyId: e.target.value || null })} disabled={!canManage}>
+                      <option value="">{providerInfo?.serverKey ? t("projectSettings.serverKey") : t("projectSettings.noKey")}</option>
+                      {foreignKey && <option value={keyId}>{t("projectSettings.foreignKey")}</option>}
+                      {usableKeys.map((k) => (
+                        <option key={k.id} value={k.id}>
+                          {k.label} {k.hint} {k.scope === "instance" ? t("projectSettings.shared") : ""}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                </div>
+                <p className="text-xs text-subtle">
+                  {t("projectSettings.keyHintBefore")}{" "}
+                  <Link to="/settings/keys" className="text-accent hover:underline">
+                    {t("settings.keys")}
+                  </Link>
+                  {t("projectSettings.keyHintAfter")}
+                </p>
+              </SummaryRow>
+              <SummaryRow
+                id="project-model"
+                label={t("projectSettings.coordinatorModel")}
+                summary={modelName}
+                open={open === "model"}
+                onToggle={() => toggle("model")}
+              >
+                <form onSubmit={onModel} className="flex gap-2">
+                  <Input
+                    aria-label={t("projectSettings.coordinatorModel")}
+                    value={model}
+                    onChange={(e) => setModel(e.target.value)}
+                    placeholder={providerInfo?.defaultModel ?? t("projectSettings.modelPlaceholder")}
+                    spellCheck={false}
+                    disabled={!canManage}
+                    className="flex-1"
+                  />
+                  {canManage && (model.trim() || null) !== (settings.model ?? null) && (
+                    <Button type="submit" disabled={save.isPending}>
+                      {t("settings.save")}
+                    </Button>
+                  )}
+                </form>
+                {providerInfo && (
+                  <p className="text-xs text-subtle">
+                    {t(onServerProvider ? "projectSettings.coordinatorModelServer" : "projectSettings.coordinatorModelOwn")}
+                  </p>
+                )}
+              </SummaryRow>
+            </ul>
+          </Section>
+          <OtherCliModels projectId={projectId} value={settings.cliModels} onChange={(cli, next) => save.mutate({ cliModels: { [cli]: next } })} disabled={!canManage} />
+        </div>
+      </details>
+      {noKey && <Notice>{t("projectSettings.missingKey", { provider: providerInfo.name })}</Notice>}
       <SaveState save={save} />
     </div>
   );
@@ -762,13 +744,178 @@ function ModelForm({ projectId, canManage }: { projectId: string; canManage: boo
 
 type ListingCli = RunnerCli & { models: NonNullable<RunnerCli["models"]> };
 
+const hasModels = (c: RunnerCli): c is ListingCli => !!c.models?.length;
+
 /**
- * The project's default model and effort for each CLI on its folder's computer, from the lists the
- * CLIs gave the runner: one line per CLI saying what it runs with, opened to change it. The model
- * that approves commands is tucked under Advanced. Only the computer's owner sees them (only their
+ * Where the project's threads run and with what: the choice of place (ProjectSettings.taskTarget),
+ * then one line per computer of the project saying its CLI (the folder's, ProjectWorkspace.cli) and
+ * that CLI's model, effort and login (the project's defaults, ProjectSettings.cliModels), and one
+ * line for the cloud. A line opens to change it, on the viewer's own computers only: the lists come
+ * from their runner, and the folder's CLI is changed through it.
+ */
+function ThreadsCard({
+  projectId,
+  canManage,
+  save,
+  cloudModel,
+  cloudModelHint,
+}: {
+  projectId: string;
+  canManage: boolean;
+  save: ReturnType<typeof useSaveSettings>;
+  /** What a cloud turn runs with, as a line says it. */
+  cloudModel: string;
+  cloudModelHint: "server" | "own";
+}) {
+  const t = useT();
+  const queryClient = useQueryClient();
+  const { data: settings } = useSuspenseQuery(projectSettingsQuery(projectId));
+  const { data: workspaces = [] } = useQuery(workspacesQuery(projectId));
+  const { data: runners = [] } = useQuery(runnersQuery);
+  const [open, setOpen] = useState<string | null>(null);
+  const toggle = (row: string) => setOpen(open === row ? null : row);
+  // The folder's CLI is sent with its folder, as Work › Folders always did.
+  const setCli = useMutation({
+    mutationFn: (input: { runnerId: string; path: string; cli: CliId }) => api.setWorkspace(projectId, { ...input, add: true }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: workspaceQuery(projectId).queryKey }),
+  });
+  const several = workspaces.length > 1;
+
+  return (
+    <Section title={t("projectSettings.threads")} description={t("projectSettings.threadsDescription")}>
+      <div role="radiogroup" aria-label={t("projectSettings.tasks")} className="grid gap-2 sm:grid-cols-3">
+        {TASK_TARGETS.map((target) => (
+          <ModeChoice
+            key={target}
+            checked={settings.taskTarget === target}
+            disabled={!canManage}
+            onChange={() => save.mutate({ taskTarget: target })}
+            title={t(`projectSettings.where.${target}`)}
+            detail={t(`projectSettings.where.${target}Hint`)}
+            wrap
+          />
+        ))}
+      </div>
+      <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-raised">
+        {workspaces.map((w) => (
+          <ComputerRow
+            key={w.runnerId}
+            workspace={w}
+            runner={runners.find((r) => r.id === w.runnerId)}
+            badge={several && w.isDefault}
+            value={settings.cliModels[w.cli] ?? { model: null, effort: null }}
+            open={open === w.runnerId}
+            onToggle={() => toggle(w.runnerId)}
+            disabled={!canManage || setCli.isPending}
+            onCli={(cli) => setCli.mutate({ runnerId: w.runnerId, path: w.path, cli })}
+            onChange={(next) => save.mutate({ cliModels: { [w.cli]: next } })}
+          />
+        ))}
+        <SummaryRow
+          id="project-cloud"
+          label={`☁ ${t("projectSettings.cloudRow")}`}
+          summary={[t(`projectSettings.cloudCli.${settings.cloudCli}`), cloudModel].filter(Boolean).join(" · ")}
+          open={open === "cloud"}
+          onToggle={() => toggle("cloud")}
+        >
+          <Field label={t("projectSettings.cloudCli")} hint={t("projectSettings.cloudCliHint")}>
+            <Select value={settings.cloudCli} onChange={(e) => save.mutate({ cloudCli: e.target.value as CloudCli })} disabled={!canManage}>
+              <option value="opencode">{t("projectSettings.cloudCli.opencode")}</option>
+              <option value="claude">{t("projectSettings.cloudCli.claude")}</option>
+              <option value="codex">{t("projectSettings.cloudCli.codex")}</option>
+            </Select>
+          </Field>
+          <p className="text-xs text-subtle">{t(cloudModelHint === "server" ? "projectSettings.cloudModelServerHint" : "projectSettings.cloudModelOwnHint")}</p>
+        </SummaryRow>
+      </ul>
+      {workspaces.length === 0 && <p className="text-xs text-subtle">{t("projectSettings.noComputers")}</p>}
+      {setCli.error && <Notice>{errorMessage(setCli.error, t)}</Notice>}
+    </Section>
+  );
+}
+
+/**
+ * One computer of the project in the threads card: its CLI, model, effort and (when there are
+ * several) login in one line. Only the computer's owner opens it; others see the line.
+ */
+function ComputerRow({
+  workspace,
+  runner,
+  badge,
+  value,
+  open,
+  onToggle,
+  disabled,
+  onCli,
+  onChange,
+}: {
+  workspace: ProjectWorkspace;
+  /** The computer, when it is the viewer's own. */
+  runner?: Runner;
+  badge: boolean;
+  value: CliModelDefault;
+  open: boolean;
+  onToggle: () => void;
+  disabled: boolean;
+  onCli: (cli: CliId) => void;
+  onChange: (next: CliModelDefault) => void;
+}) {
+  const t = useT();
+  const cli = runner?.clis.find((c) => c.id === workspace.cli);
+  const models = cli?.models ?? [];
+  const efforts = effortsFor(models, value.model);
+  const login = value.account ? (cli?.accounts?.find((a) => a.id === value.account)?.name ?? value.account) : null;
+  const summary = [
+    cliName(workspace.cli),
+    login,
+    value.model ? (models.find((m) => m.id === value.model)?.name ?? value.model) : t("modelPicker.cliDefault"),
+    value.effort && (efforts.length === 0 || efforts.includes(value.effort)) ? effortName(value.effort, t) : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const label = (
+    <span className="flex min-w-0 items-center gap-1.5">
+      <span className="truncate">🖥 {workspace.runnerName}</span>
+      {badge && <Badge>{t("localFolder.default")}</Badge>}
+    </span>
+  );
+  if (!runner) {
+    return (
+      <li className="flex flex-col gap-0.5 px-4 py-3 sm:flex-row sm:items-center sm:gap-3" title={t("projectSettings.computerReadOnly")}>
+        <span className="min-w-0 shrink-0 text-[13px] font-medium text-fg sm:w-36">{label}</span>
+        <span className="min-w-0 flex-1 truncate text-[13px] text-muted">{summary}</span>
+      </li>
+    );
+  }
+  return (
+    <SummaryRow id={`project-computer-${workspace.runnerId}`} label={label} summary={summary} open={open} onToggle={onToggle}>
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Field label={t("threadSettings.cli")}>
+          <Select value={workspace.cli} disabled={disabled || runner.clis.length === 0} onChange={(e) => onCli(e.target.value as CliId)}>
+            {!runner.clis.some((c) => c.id === workspace.cli) && <option value={workspace.cli}>{cliName(workspace.cli)}</option>}
+            {runner.clis.map((c) => (
+              <option key={c.id} value={c.id}>
+                {cliName(c.id)}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        {cli && hasModels(cli) ? (
+          <CliDefaultFields cli={cli} value={value} onChange={onChange} disabled={disabled} />
+        ) : (
+          <p className="self-end pb-2 text-xs text-subtle sm:col-span-2">{t("threadSettings.noModels")}</p>
+        )}
+      </div>
+    </SummaryRow>
+  );
+}
+
+/**
+ * The project's defaults for the CLIs of the default computer that no computer of the project runs
+ * by default: used when a thread picks one of them. Only the computer's owner sees them (only their
  * own computers are listed).
  */
-function CliModels({
+function OtherCliModels({
   projectId,
   value,
   onChange,
@@ -781,48 +928,64 @@ function CliModels({
 }) {
   const t = useT();
   const { data: workspace } = useQuery(workspaceQuery(projectId));
+  const { data: workspaces = [] } = useQuery({ ...workspacesQuery(projectId), enabled: !!workspace });
   const { data: runners } = useQuery({ ...runnersQuery, enabled: !!workspace });
   const [open, setOpen] = useState<CliId | null>(null);
   const runner = workspace && runners?.find((r) => r.id === workspace.runnerId);
-  if (!workspace || !runner || runner.clis.length === 0) return null;
-  const listing = runner.clis.filter((c): c is ListingCli => !!c.models?.length);
+  if (!workspace || !runner) return null;
+  const listing = runner.clis.filter(hasModels).filter((c) => !workspaces.some((w) => w.cli === c.id));
+  if (listing.length === 0) return null;
   return (
-    <Section title={t("projectSettings.cliModels")} description={t("projectSettings.cliModelsDescription", { computer: runner.name })}>
-      {listing.length === 0 ? (
-        <Notice>{t("projectSettings.cliModelsEmpty", { computer: runner.name })}</Notice>
-      ) : (
-        <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-raised">
-          {listing.map((c) => (
-            <CliDefaultRow
+    <Section title={t("projectSettings.otherClis", { computer: runner.name })} description={t("projectSettings.otherClisDescription")}>
+      <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-raised">
+        {listing.map((c) => {
+          const v = value[c.id] ?? { model: null, effort: null };
+          return (
+            <SummaryRow
               key={c.id}
-              cli={c}
-              value={value[c.id] ?? { model: null, effort: null }}
-              onChange={(next) => onChange(c.id, next)}
+              id={`cli-default-${c.id}`}
+              label={cliName(c.id)}
+              summary={cliDefaultSummary(c, v, t)}
               open={open === c.id}
               onToggle={() => setOpen(open === c.id ? null : c.id)}
-              disabled={disabled}
-            />
-          ))}
-        </ul>
-      )}
+            >
+              <div className="grid gap-3 sm:grid-cols-3">
+                <CliDefaultFields cli={c} value={v} onChange={(next) => onChange(c.id, next)} disabled={disabled} />
+              </div>
+            </SummaryRow>
+          );
+        })}
+      </ul>
     </Section>
   );
 }
 
-/** One CLI's project default: a summary line, and its model, effort, login and review model when open. */
-function CliDefaultRow({
+/** A CLI's project default in one line: its login when another than its own, model and effort. */
+function cliDefaultSummary(cli: ListingCli, value: CliModelDefault, t: ReturnType<typeof useT>): string {
+  const efforts = effortsFor(cli.models, value.model);
+  const login = value.account ? (cli.accounts?.find((a) => a.id === value.account)?.name ?? value.account) : null;
+  return [
+    login,
+    value.model ? (cli.models.find((m) => m.id === value.model)?.name ?? value.model) : t("modelPicker.cliDefault"),
+    efforts.length > 0 && value.effort ? effortName(value.effort, t) : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/**
+ * A CLI's project default: model, effort and login as grid cells, and the model that approves its
+ * commands under Advanced. Lists come from the CLI itself.
+ */
+function CliDefaultFields({
   cli,
   value,
   onChange,
-  open,
-  onToggle,
   disabled,
 }: {
   cli: ListingCli;
   value: CliModelDefault;
   onChange: (next: CliModelDefault) => void;
-  open: boolean;
-  onToggle: () => void;
   disabled: boolean;
 }) {
   const t = useT();
@@ -832,38 +995,53 @@ function CliDefaultRow({
   // An effort the model does not take would be dropped when it runs: clear it here instead.
   const set = (model: string | null, effort: string | null) =>
     onChange({ ...value, model, effort: effort && effortsFor(cli.models, model).includes(effort) ? effort : null });
-  // The login shows only when it is another than the CLI's own, which is what runs without a pick.
-  const login = value.account ? (accounts.find((a) => a.id === value.account)?.name ?? value.account) : null;
-  const summary = [
-    login,
-    value.model ? (cli.models.find((m) => m.id === value.model)?.name ?? value.model) : t("modelPicker.cliDefault"),
-    efforts.length > 0 && value.effort ? effortName(value.effort, t) : null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  const panelId = `cli-default-${cli.id}`;
-
   return (
-    <li>
-      <button
-        type="button"
-        onClick={onToggle}
-        aria-expanded={open}
-        aria-controls={panelId}
-        className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-hover"
-      >
-        <span className="w-28 shrink-0 text-[13px] font-medium text-fg">{cliName(cli.id)}</span>
-        <span className="min-w-0 flex-1 truncate text-[13px] text-muted">{summary}</span>
-        <span className="shrink-0 text-xs text-accent">{open ? t("projectSettings.cliClose") : t("projectSettings.cliChange")}</span>
-      </button>
-      {open && (
-        <div id={panelId} className="space-y-3 border-t border-line bg-panel px-4 py-4">
-          <div className={`grid gap-3 ${accounts.length ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
-            <Field label={t("threadSettings.model")}>
-              <Select value={value.model ?? ""} disabled={disabled} onChange={(e) => set(e.target.value || null, value.effort)}>
-                <option value="">{t("modelPicker.cliDefault")}</option>
-                {/* A default the CLI no longer lists stays visible until someone changes it. */}
-                {value.model && !cli.models.some((m) => m.id === value.model) && <option value={value.model}>{value.model}</option>}
+    <>
+      <Field label={t("threadSettings.model")}>
+        <Select value={value.model ?? ""} disabled={disabled} onChange={(e) => set(e.target.value || null, value.effort)}>
+          <option value="">{t("modelPicker.cliDefault")}</option>
+          {/* A default the CLI no longer lists stays visible until someone changes it. */}
+          {value.model && !cli.models.some((m) => m.id === value.model) && <option value={value.model}>{value.model}</option>}
+          {cli.models.map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.name}
+            </option>
+          ))}
+        </Select>
+      </Field>
+      <Field label={t("modelPicker.effort")} hint={efforts.length === 0 ? t("modelPicker.noEffort") : undefined}>
+        <Select value={value.effort ?? ""} disabled={disabled || efforts.length === 0} onChange={(e) => set(value.model, e.target.value || null)}>
+          <option value="">{t("modelPicker.effortDefault")}</option>
+          {efforts.map((e) => (
+            <option key={e} value={e}>
+              {effortName(e, t)}
+            </option>
+          ))}
+        </Select>
+      </Field>
+      {accounts.length > 0 && (
+        <Field label={t("projectSettings.account")} hint={t("projectSettings.cliAccountHint")}>
+          <Select value={value.account ?? ""} disabled={disabled} onChange={(e) => onChange({ ...value, account: e.target.value || null })}>
+            {cliLogins(cli).map((l) => (
+              <option key={l.account ?? ""} value={l.account ?? ""}>
+                {l.name ?? t("cliPicker.ownLogin")}
+              </option>
+            ))}
+            {/* A default the computer no longer has stays visible until someone changes it. */}
+            {value.account && !accounts.some((a) => a.id === value.account) && <option value={value.account}>{value.account}</option>}
+          </Select>
+        </Field>
+      )}
+      {reviews && (
+        <details open={!!value.reviewModel} className="text-[13px] sm:col-span-3">
+          <summary className="cursor-pointer text-accent">{t("projectSettings.advanced")}</summary>
+          <div className="mt-3">
+            <Field label={t("reviewModel.title", { cli: cliName(cli.id) })} hint={t("reviewModel.projectHint")}>
+              <Select value={value.reviewModel ?? ""} disabled={disabled} onChange={(e) => onChange({ ...value, reviewModel: e.target.value || null })}>
+                <option value="">{t("reviewModel.projectDefault")}</option>
+                {value.reviewModel && !cli.models.some((m) => m.id === value.reviewModel) && (
+                  <option value={value.reviewModel}>{value.reviewModel}</option>
+                )}
                 {cli.models.map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.name}
@@ -871,53 +1049,10 @@ function CliDefaultRow({
                 ))}
               </Select>
             </Field>
-            <Field label={t("modelPicker.effort")} hint={efforts.length === 0 ? t("modelPicker.noEffort") : undefined}>
-              <Select value={value.effort ?? ""} disabled={disabled || efforts.length === 0} onChange={(e) => set(value.model, e.target.value || null)}>
-                <option value="">{t("modelPicker.effortDefault")}</option>
-                {efforts.map((e) => (
-                  <option key={e} value={e}>
-                    {effortName(e, t)}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-            {accounts.length > 0 && (
-              <Field label={t("projectSettings.account")} hint={t("projectSettings.cliAccountHint")}>
-                <Select value={value.account ?? ""} disabled={disabled} onChange={(e) => onChange({ ...value, account: e.target.value || null })}>
-                  {cliLogins(cli).map((l) => (
-                    <option key={l.account ?? ""} value={l.account ?? ""}>
-                      {l.name ?? t("cliPicker.ownLogin")}
-                    </option>
-                  ))}
-                  {/* A default the computer no longer has stays visible until someone changes it. */}
-                  {value.account && !accounts.some((a) => a.id === value.account) && <option value={value.account}>{value.account}</option>}
-                </Select>
-              </Field>
-            )}
           </div>
-          {reviews && (
-            <details open={!!value.reviewModel} className="text-[13px]">
-              <summary className="cursor-pointer text-accent">{t("projectSettings.advanced")}</summary>
-              <div className="mt-3">
-                <Field label={t("reviewModel.title", { cli: cliName(cli.id) })} hint={t("reviewModel.projectHint")}>
-                  <Select value={value.reviewModel ?? ""} disabled={disabled} onChange={(e) => onChange({ ...value, reviewModel: e.target.value || null })}>
-                    <option value="">{t("reviewModel.projectDefault")}</option>
-                    {value.reviewModel && !cli.models.some((m) => m.id === value.reviewModel) && (
-                      <option value={value.reviewModel}>{value.reviewModel}</option>
-                    )}
-                    {cli.models.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.name}
-                      </option>
-                    ))}
-                  </Select>
-                </Field>
-              </div>
-            </details>
-          )}
-        </div>
+        </details>
       )}
-    </li>
+    </>
   );
 }
 

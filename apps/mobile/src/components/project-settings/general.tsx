@@ -1,6 +1,5 @@
-import type { MessageKey } from "@myrel/i18n";
 import { useT } from "@myrel/i18n/react";
-import { type CheckModels, DEFAULT_GOAL_BUDGET, DEFAULT_THREAD_BUDGET, ProjectColor, ProjectIcon, TaskTarget, type UpdateProjectSettingsInput } from "@myrel/protocol";
+import { type CheckModels, DEFAULT_GOAL_BUDGET, DEFAULT_THREAD_BUDGET, ProjectColor, ProjectIcon, type UpdateProjectSettingsInput } from "@myrel/protocol";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type Href, useRouter } from "expo-router";
 import { Check } from "lucide-react-native";
@@ -9,7 +8,6 @@ import { Alert, Pressable, StyleSheet, Switch, Text, View } from "react-native";
 import { useSession } from "../../lib/session";
 import { makeStyles, projectColors, radius, useColors, useTheme } from "../../theme";
 import { PROJECT_ICONS, ProjectBadge } from "../project-badge";
-import { Option, Sheet } from "../cli-picker";
 import { EvaluatorList } from "../evaluator-picker";
 import { BudgetSetting } from "../budget-inputs";
 import { runnersQueryKey, workspaceQueryKey } from "../../lib/queries";
@@ -67,41 +65,6 @@ export function GeneralSettings({ projectId, canManage }: { projectId: string; c
       </View>
       <LookPicker name={name || s.name} icon={s.icon} color={s.color} disabled={!canManage} onChange={(input) => save.mutate(input)} />
       {save.error && <Notice tone="bad">{errorMessage(save.error, t("common.error"))}</Notice>}
-    </Section>
-  );
-}
-
-/** Where the project's threads run their code, as in the web's Work tab: a row with the choice, a sheet to change it. */
-export function WhereSettings({ projectId, canManage }: { projectId: string; canManage: boolean }) {
-  const t = useT();
-  const { settings, save } = useProjectSettings(projectId);
-  const [open, setOpen] = useState(false);
-  if (!settings.data) return null;
-  const s = settings.data;
-  return (
-    <Section title={t("projectSettings.tasks")} hint={t("projectSettings.tasksDescription")}>
-      <ValueRow
-        label={t(`projectSettings.where.${s.taskTarget}` as MessageKey)}
-        value={t(`projectSettings.where.${s.taskTarget}Hint` as MessageKey)}
-        onPress={canManage ? () => setOpen(true) : undefined}
-      />
-      {save.error && <Notice tone="bad">{errorMessage(save.error, t("common.error"))}</Notice>}
-      <Sheet open={open} onClose={() => setOpen(false)} title={t("projectSettings.tasks")} hint={t("projectSettings.tasksDescription")}>
-        {TaskTarget.options.map((target) => (
-          <Option
-            key={target}
-            kind="radio"
-            wrap
-            checked={s.taskTarget === target}
-            title={t(`projectSettings.where.${target}` as MessageKey)}
-            note={t(`projectSettings.where.${target}Hint` as MessageKey)}
-            onPress={() => {
-              if (target !== s.taskTarget) save.mutate({ taskTarget: target });
-              setOpen(false);
-            }}
-          />
-        ))}
-      </Sheet>
     </Section>
   );
 }

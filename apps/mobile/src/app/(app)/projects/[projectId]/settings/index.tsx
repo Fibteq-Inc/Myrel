@@ -28,8 +28,7 @@ export default function ProjectSettingsScreen() {
   const summary: Partial<Record<ProjectSettingsSection, string>> = s
     ? {
         general: s.name,
-        work: t(`projectSettings.where.${s.taskTarget}`),
-        model: `${t("coordinator.title")}: ${t(s.coordinator.mode === "cli" ? "coordinator.modeCli" : "coordinator.modeModel")}`,
+        model: `${t(`projectSettings.where.${s.taskTarget}`)} · ${t("coordinator.title")}: ${t(s.coordinator.mode === "cli" ? "coordinator.modeCli" : "coordinator.modeModel")}`,
         checks:
           [s.visualCheck && t("projectSettings.visualCheck"), s.codeReview && t("projectSettings.codeReview"), (s.threadBudget || s.goalBudget) && t("budget.title")]
             .filter(Boolean)

@@ -18,7 +18,7 @@ Open **Settings** with the gear icon at the bottom of the sidebar.
 
 ## Model keys
 
-Bring your own Fireworks, Anthropic or OpenAI key: **Model keys** → **Add a key**. Then pick it in a project's **Project settings** → **Models**, under **Server and cloud**. On the hosted service, projects with their own key don't count toward plan limits.
+Bring your own Fireworks, Anthropic or OpenAI key: **Model keys** → **Add a key**. Then pick it in a project's **Project settings** → **Models**, under **Advanced** → **Server and cloud**. On the hosted service, projects with their own key don't count toward plan limits.
 
 ## Invitations
 
