@@ -7,6 +7,7 @@ import {
   homeAnswerFor,
   homeAnswers,
   homeCardGroups,
+  type HomeCardGroup,
   homePlace,
   type LiveThreadRow,
   matchProjects,
@@ -78,9 +79,8 @@ import { useSession } from "../../lib/session";
 import { makeStyles, radius, useColors } from "../../theme";
 import { MessageMarkdown } from "../markdown";
 import { Attachments } from "../message";
-import { MessageStatsLine } from "../message-stats";
 import { ProjectBadge } from "../project-badge";
-import { HomeCardView, useHomeLink } from "./card";
+import { useHomeLink } from "./card";
 import { OngoingSheet, useClosedThreads } from "./ongoing-sheet";
 import { ThreadSheet } from "./thread-sheet";
 import { FindBar, FindButton, FindRail, type FindSource, useConversationFind, useScrolling } from "../find";
@@ -240,12 +240,27 @@ export function HomeChat({ projects }: { projects: Project[] }) {
   // The ongoing sheet, open on the ongoing threads or on the recently closed ones.
   const [ongoingOpen, setOngoingOpen] = useState<false | "ongoing" | "closed">(false);
   const composerInput = useRef<ComponentRef<typeof TextInput>>(null);
-  // The thread whose sheet is open, picked in the ongoing list.
+  // The composer writes what the empty state's example questions put there.
+  const [draft, setDraft] = useState("");
+  const ask = useCallback((text: string) => {
+    setDraft(text);
+    composerInput.current?.focus();
+  }, []);
+  // The thread whose sheet is open, picked in the ongoing list or in the strip of waiting cards.
   const [peek, setPeek] = useState<LiveThreadRow | null>(null);
   const pickThread = (row: LiveThreadRow) => {
     // After the ongoing sheet's slide-out: iOS shows no second modal while one is still leaving.
     setTimeout(() => setPeek(row), 350);
   };
+  // A card in the strip opens its thread's sheet, where the card is answered beside the agent's words.
+  const openCard = useCallback((group: HomeCardGroup, project: Project | undefined) => {
+    const first = group.cards[0]!;
+    if (!first.threadId || !project) return;
+    setPeek({
+      project,
+      thread: { id: first.threadId, title: first.threadTitle ?? "", state: "waiting", needs: "decision", cards: group.cards.length, step: null, progress: null, updatedAt: first.createdAt },
+    });
+  }, []);
 
   // KeyboardAvoidingView measures itself from its parent, so the header above it is made up for (see Conversation).
   const frame = useRef<ComponentRef<typeof View>>(null);
@@ -293,7 +308,7 @@ export function HomeChat({ projects }: { projects: Project[] }) {
                   {action.error && <Text style={styles.error}>{errorMessage(action.error, t("common.error"))}</Text>}
                   {cards.length > 0 && (
                     <View onLayout={(e) => (header.current.cardsTop = e.nativeEvent.layout.y)}>
-                      <HomeCards projects={projects} cards={cards} />
+                      <HomeCards projects={projects} cards={cards} onOpen={openCard} />
                     </View>
                   )}
                 </View>
@@ -301,7 +316,7 @@ export function HomeChat({ projects }: { projects: Project[] }) {
               onEndReached={() => hasEarlier && !loadEarlier.isPending && loadEarlier.mutate()}
               onEndReachedThreshold={0.5}
               ListFooterComponent={chat.isPending ? <Spinner size={20} color={colors.subtle} /> : undefined}
-              ListEmptyComponent={chat.data ? <HomeIntro /> : undefined}
+              ListEmptyComponent={chat.data ? <HomeIntro projects={projects} onAsk={ask} /> : undefined}
               renderItem={({ item }) => (
                 // Always wrapped, so a mark for a moment does not draw the message anew.
                 <View style={item.id === find.marked ? styles.marked : styles.unmarked}>
@@ -336,6 +351,8 @@ export function HomeChat({ projects }: { projects: Project[] }) {
                 mention={mention}
                 onMention={setMention}
                 inputRef={composerInput}
+                draft={draft}
+                onDraft={setDraft}
                 busy={turn?.state === "working"}
                 onSend={async (body, mention, attachments) => {
                   const next = await api.postHome(body, mention, attachments);
@@ -364,21 +381,55 @@ export function HomeChat({ projects }: { projects: Project[] }) {
   );
 }
 
-function HomeIntro() {
+/** The chat's first screen: what the home coordinator is, example questions that fill the composer, and the projects. */
+function HomeIntro({ projects, onAsk }: { projects: Project[]; onAsk: (text: string) => void }) {
   const t = useT();
   const styles = useStyles();
+  const router = useRouter();
+  const examples = ["home.empty.example1", "home.empty.example2", "home.empty.example3"] as const;
   return (
     <View style={[styles.row, { alignItems: "flex-start" }]}>
       <MyrelMark size={24} />
-      <View style={{ flex: 1, gap: 6 }}>
-        <Text style={styles.body}>{t("home.intro")}</Text>
-        <Text style={styles.hint}>{t("home.introMention")}</Text>
+      <View style={{ flex: 1, gap: 14 }}>
+        <View style={{ gap: 6 }}>
+          <Text style={styles.body}>{t("home.intro")}</Text>
+          <Text style={styles.hint}>{t("home.introMention")}</Text>
+        </View>
+        <View style={{ gap: 6 }}>
+          <Text style={styles.small}>{t("home.empty.examples")}</Text>
+          <View style={styles.emptyWrap}>
+            {examples.map((key) => (
+              <Pressable key={key} accessibilityRole="button" onPress={() => onAsk(t(key))} style={({ pressed }) => [styles.emptyChip, pressed && { opacity: 0.6 }]}>
+                <Text style={styles.emptyChipText}>{t(key)}</Text>
+              </Pressable>
+            ))}
+          </View>
+        </View>
+        <View style={{ gap: 6 }}>
+          <Text style={styles.small}>{t("home.empty.projects")}</Text>
+          <View style={styles.emptyWrap}>
+            {projects.map((p) => (
+              <Pressable
+                key={p.id}
+                accessibilityRole="link"
+                onPress={() => router.push(`/projects/${p.id}` as Href)}
+                style={({ pressed }) => [styles.emptyChip, pressed && { opacity: 0.6 }]}
+              >
+                <ProjectBadge name={p.name} icon={p.icon} color={p.color} size={18} />
+                <Text style={styles.emptyChipText} numberOfLines={1}>
+                  {p.name}
+                </Text>
+                <Text style={styles.small}>{t("home.empty.open")}</Text>
+              </Pressable>
+            ))}
+          </View>
+        </View>
       </View>
     </View>
   );
 }
 
-/** One line over the composer: threads at work and what waits for the person; a tap goes down to the cards. */
+/** A bar over the composer: threads at work and what waits for the person; a tap opens the list of them. */
 function StatusLine({ projects, onPress }: { projects: Project[]; onPress: (closedFirst: boolean) => void }) {
   const t = useT();
   const colors = useColors();
@@ -408,14 +459,17 @@ function StatusLine({ projects, onPress }: { projects: Project[]; onPress: (clos
           <Text style={styles.statusText}>{t("projects.waiting", { count: waiting })}</Text>
         </View>
       )}
-      {/* Threads that replied only count while nothing else goes on, so the line stays short. */}
+      {/* Threads that replied only count while nothing else goes on, so the bar stays short. */}
       {!working && !waiting && (
         <View style={styles.statusItem}>
           <View style={[styles.dot, { backgroundColor: colors.subtle }]} />
           <Text style={styles.statusText}>{t("projects.replied", { count: replied })}</Text>
         </View>
       )}
-      <ChevronUp size={13} color={colors.subtle} />
+      <View style={styles.statusMore}>
+        <Text style={styles.statusText}>{t("home.ongoing.showAll")}</Text>
+        <ChevronUp size={13} color={colors.subtle} />
+      </View>
     </Pressable>
   );
 }
@@ -502,6 +556,8 @@ function HomeComposer({
   mention,
   onMention: setMention,
   inputRef: input,
+  draft,
+  onDraft: setDraft,
   onSend,
 }: {
   projects: Project[];
@@ -509,6 +565,8 @@ function HomeComposer({
   mention: Mention | null;
   onMention: (mention: Mention | null) => void;
   inputRef: RefObject<ComponentRef<typeof TextInput> | null>;
+  draft: string;
+  onDraft: (draft: string) => void;
   onSend: (body: string, mention: { projectId: string; threadId?: string } | undefined, attachments: string[]) => Promise<void>;
 }) {
   const t = useT();
@@ -516,7 +574,6 @@ function HomeComposer({
   const styles = useStyles();
   const { api, server } = useSession();
   const notifications = useQuery({ queryKey: ["notifications", server], queryFn: () => api.listNotifications(), staleTime: 60_000 });
-  const [draft, setDraft] = useState("");
   const [tag, setTag] = useState<{ start: number; query: string } | null>(null);
   const [threadsOpen, setThreadsOpen] = useState(false);
   // Files go to the tagged project: uploaded there as soon as they are picked, sent by path.
@@ -592,7 +649,7 @@ function HomeComposer({
   };
   const choose = (pick: Pick) => {
     if (!mention && tag) {
-      setDraft((d) => withoutTag(d, tag));
+      setDraft(withoutTag(draft, tag));
       setMention({ project: pick.project, thread: null });
       setTag(null);
       setThreadsOpen(true);
@@ -819,10 +876,8 @@ const HomeMessageView = memo(function HomeMessageView({
             onDismiss={() => onDismiss(message.id)}
           />
         )}
-        <View style={styles.row}>
-          {message.stats && <MessageStatsLine stats={message.stats} />}
-          <Text style={styles.small}>{relativeTime(message.createdAt)}</Text>
-        </View>
+        {/* The home chat keeps to the conversation: the model's stats stay in the project chat and in Usage. */}
+        {(!!message.body || !message.forward) && <Text style={styles.small}>{relativeTime(message.createdAt)}</Text>}
       </View>
     </View>
   );
@@ -1115,40 +1170,51 @@ function useHomeCards(projects: Project[]) {
   return waiting ? (cards.data ?? []) : [];
 }
 
-/** The cards at the bottom of the chat, each answered right here with one of its options, as if tapped in its project. */
-function HomeCards({ projects, cards }: { projects: Project[]; cards: HomeCard[] }) {
+/**
+ * Cards waiting for the person across their projects, at the bottom of the chat, as one line each: where
+ * it comes from and what it asks. A line opens that thread's sheet, where the card is answered with the
+ * agent's own words above it; a card in a project chat opens that chat.
+ */
+function HomeCards({ projects, cards, onOpen }: { projects: Project[]; cards: HomeCard[]; onOpen: (group: HomeCardGroup, project: Project | undefined) => void }) {
   const t = useT();
   const colors = useColors();
   const styles = useStyles();
-  const { api, server } = useSession();
-  const queryClient = useQueryClient();
-  const openPlace = useOpenPlace();
-  const pick = useMutation({
-    mutationFn: ({ card, label }: { card: HomeCard; label: string }) =>
-      api.pickHomeCard({ projectId: card.projectId, messageId: card.messageId, card: card.card, label }),
-    onSettled: () =>
-      Promise.all([
-        queryClient.invalidateQueries({ queryKey: homeCardsKey(server) }),
-        queryClient.invalidateQueries({ queryKey: ["projects", server] }),
-      ]),
-  });
+  const router = useRouter();
   if (cards.length === 0) return null;
+  const groups = homeCardGroups(cards);
   return (
-    <View style={{ gap: 10 }}>
+    <View style={{ gap: 8 }}>
       <View style={styles.row}>
         <View style={[styles.dot, { backgroundColor: colors.warn }]} />
         <Text style={styles.cardsTitle}>{t("home.cards.title", { count: cards.length })}</Text>
       </View>
-      {homeCardGroups(cards).map((group) => (
-        <HomeCardView
-          key={group.key}
-          group={group}
-          project={projects.find((p) => p.id === group.cards[0]!.projectId)}
-          onOpen={() => openPlace(group.cards[0]!)}
-          onPick={(card, label) => pick.mutateAsync({ card, label })}
-        />
-      ))}
-      {pick.error && <Text style={styles.error}>{errorMessage(pick.error, t("common.error"))}</Text>}
+      <View style={styles.strip}>
+        {groups.map((group, i) => {
+          const first = group.cards[0]!;
+          const project = projects.find((p) => p.id === first.projectId);
+          const open = () => (first.threadId ? onOpen(group, project) : router.push(`/projects/${first.projectId}` as Href));
+          return (
+            <Pressable
+              key={group.key}
+              accessibilityRole="button"
+              onPress={open}
+              style={({ pressed }) => [styles.stripRow, i < groups.length - 1 && styles.stripDivider, pressed && { backgroundColor: colors.hover }]}
+            >
+              {project && <ProjectBadge name={project.name} icon={project.icon} color={project.color} size={20} />}
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.stripTitle} numberOfLines={1}>
+                  {first.threadTitle ?? t("home.cards.inChat")}
+                </Text>
+                <Text style={styles.stripQuestion} numberOfLines={1}>
+                  {first.decision.question}
+                </Text>
+              </View>
+              {group.total > 1 && <Text style={styles.small}>{t("home.cards.questions", { count: group.total })}</Text>}
+              <Text style={styles.stripAction}>{first.threadId ? t("home.cards.answer") : t("home.cards.openChat")}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
     </View>
   );
 }
@@ -1208,18 +1274,49 @@ const useStyles = makeStyles((colors) =>
     chip: { flexDirection: "row", alignItems: "center", gap: 6, borderWidth: 1, borderColor: colors.edge, borderRadius: 8, paddingHorizontal: 8, paddingVertical: 5 },
     status: {
       flexDirection: "row",
-      alignSelf: "flex-start",
+      alignItems: "center",
       gap: 12,
+      height: 44,
+      borderWidth: 1,
+      borderColor: colors.line,
+      backgroundColor: colors.raised,
+      borderRadius: radius.md,
+      paddingHorizontal: 12,
+    },
+    statusItem: { flexDirection: "row", alignItems: "center", gap: 6 },
+    statusIcon: { alignSelf: "flex-start", width: 44, justifyContent: "center" },
+    statusMore: { flexDirection: "row", alignItems: "center", gap: 4, marginLeft: "auto" },
+    cardsTitle: { color: colors.muted, fontSize: 13.5 },
+    strip: { borderWidth: 1, borderColor: colors.line, borderRadius: radius.lg, backgroundColor: colors.raised, overflow: "hidden" },
+    stripRow: { flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 12, paddingVertical: 9 },
+    stripDivider: { borderBottomWidth: 1, borderBottomColor: colors.line },
+    stripTitle: { color: colors.fg, fontSize: 13.5, fontWeight: "600" },
+    stripQuestion: { color: colors.muted, fontSize: 13 },
+    stripAction: {
+      color: colors.link,
+      fontSize: 12.5,
+      fontWeight: "600",
+      borderWidth: 1,
+      borderColor: colors.accentLine,
+      backgroundColor: colors.accentSoft,
+      borderRadius: 7,
+      paddingHorizontal: 8,
+      paddingVertical: 3,
+      overflow: "hidden",
+    },
+    emptyWrap: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
+    emptyChip: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 6,
       borderWidth: 1,
       borderColor: colors.line,
       backgroundColor: colors.raised,
       borderRadius: 999,
       paddingHorizontal: 12,
-      paddingVertical: 5,
+      paddingVertical: 6,
     },
-    statusItem: { flexDirection: "row", alignItems: "center", gap: 6 },
-    statusIcon: { paddingHorizontal: 8 },
-    cardsTitle: { color: colors.muted, fontSize: 13.5 },
+    emptyChipText: { color: colors.muted, fontSize: 13.5 },
     card: { borderWidth: 1, borderRadius: radius.lg, backgroundColor: colors.raised, overflow: "hidden" },
     cardHead: {
       flexDirection: "row",

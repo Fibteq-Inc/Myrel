@@ -1,8 +1,8 @@
 import type { HomeThreadPeek, LiveThread, Notification, Project } from "@myrel/protocol";
 import { describe, expect, it } from "vitest";
-import { closedThreads, liveThreadGroups, peekPlan, peekReply, recentThreads } from "../src/live-threads";
+import { closedThreads, liveProgress, liveThreadGroups, peekPlan, peekReply, recentThreads } from "../src/live-threads";
 
-const thread = (id: string, state: LiveThread["state"], updatedAt = "2026-11-04T10:00:00.000Z"): LiveThread => ({
+const thread = (id: string, state: LiveThread["state"], updatedAt = "2026-11-04T10:00:00.000Z", rest: Partial<LiveThread> = {}): LiveThread => ({
   id,
   title: id,
   state,
@@ -11,8 +11,10 @@ const thread = (id: string, state: LiveThread["state"], updatedAt = "2026-11-04T
   step: null,
   progress: null,
   updatedAt,
+  ...rest,
 });
 const project = (id: string, live?: LiveThread[], replied?: LiveThread[]): Project => ({ id, name: id, role: "owner", createdAt: "2026-11-01T10:00:00.000Z", live, replied });
+const ids = (rows: { thread: LiveThread }[]) => rows.map((r) => r.thread.id);
 
 describe("liveThreadGroups", () => {
   it("splits by who is up and keeps the project list's order", () => {
@@ -22,8 +24,8 @@ describe("liveThreadGroups", () => {
       project("older"),
       project("next", [thread("c", "queued"), thread("d", "failed")]),
     ]);
-    expect(waiting.map((r) => r.thread.id)).toEqual(["b", "d"]);
-    expect(working.map((r) => r.thread.id)).toEqual(["a", "c"]);
+    expect(ids(waiting)).toEqual(["b", "d"]);
+    expect(ids(working)).toEqual(["a", "c"]);
     expect(waiting[1]?.project.id).toBe("next");
   });
 
@@ -32,9 +34,42 @@ describe("liveThreadGroups", () => {
       project("a", [thread("w", "working")], [thread("old", "replied", "2026-11-02T10:00:00.000Z")]),
       project("b", undefined, [thread("new", "replied", "2026-11-04T10:00:00.000Z")]),
     ]);
-    expect(working.map((r) => r.thread.id)).toEqual(["w"]);
-    expect(replied.map((r) => r.thread.id)).toEqual(["new", "old"]);
+    expect(ids(working)).toEqual(["w"]);
+    expect(ids(replied)).toEqual(["new", "old"]);
     expect(replied[0]?.project.id).toBe("b");
+  });
+
+  it("splits what waits on a person by what it asks", () => {
+    const { decisions, reviews, blocked, failed, waiting } = liveThreadGroups([
+      project("p", [
+        thread("card", "waiting", undefined, { cards: 1 }),
+        thread("question", "waiting", undefined, { needs: "decision" }),
+        thread("draft", "waiting", undefined, { needs: "review" }),
+        thread("stuck", "waiting", undefined, { needs: "blocked" }),
+        thread("broke", "failed"),
+        // A card wins over the review the same turn asked for.
+        thread("both", "waiting", undefined, { needs: "review", cards: 2 }),
+      ]),
+    ]);
+    expect(ids(decisions)).toEqual(["card", "question", "both"]);
+    expect(ids(reviews)).toEqual(["draft"]);
+    expect(ids(blocked)).toEqual(["stuck"]);
+    expect(ids(failed)).toEqual(["broke"]);
+    expect(ids(waiting)).toEqual(["card", "question", "draft", "stuck", "broke", "both"]);
+  });
+});
+
+describe("liveProgress", () => {
+  it("reads a plan's share from its progress", () => {
+    expect(liveProgress(thread("a", "working", undefined, { progress: "2/5" }))).toBe(0.4);
+    expect(liveProgress(thread("a", "working", undefined, { progress: "0/2" }))).toBe(0);
+    expect(liveProgress(thread("a", "working", undefined, { progress: "3/3" }))).toBe(1);
+  });
+
+  it("has nothing to show without a plan", () => {
+    expect(liveProgress(thread("a", "working"))).toBeNull();
+    expect(liveProgress(thread("a", "working", undefined, { progress: "2" }))).toBeNull();
+    expect(liveProgress(thread("a", "working", undefined, { progress: "1/0" }))).toBeNull();
   });
 });
 

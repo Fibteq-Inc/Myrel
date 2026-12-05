@@ -1,18 +1,34 @@
 import { useT } from "@myrel/i18n/react";
-import { type FindableMessage, HOME_ME, type HomeCard, type HomeChat, MAX_ATTACHMENTS, type ProjectFile, type HomeForward, type HomeMessage, type HomeSummary, type HomeSummaryThread, type HomeTrack, type HomeTrackThread, MAX_FORWARD_TEXT, MAX_HOME_MESSAGE, type Project } from "@myrel/protocol";
+import { type FindableMessage, HOME_ME, type HomeChat, MAX_ATTACHMENTS, type ProjectFile, type HomeForward, type HomeMessage, type HomeSummary, type HomeSummaryThread, type HomeTrack, type HomeTrackThread, MAX_FORWARD_TEXT, MAX_HOME_MESSAGE, type Project } from "@myrel/protocol";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { awaitingHomeAnswer, followingHomeTracks, HOME_TRACK_POLL, homeActivity, homeAnswerFor, homeAnswers, homeCardGroups, homePlace, mergeHomePage, prependHomePage, type LiveThreadRow, matchProjects, recentThreads, typedTag, withoutTag } from "@myrel/client";
+import {
+  awaitingHomeAnswer,
+  followingHomeTracks,
+  HOME_TRACK_POLL,
+  homeActivity,
+  homeAnswerFor,
+  homeAnswers,
+  homeCardGroups,
+  type HomeCardGroup,
+  homePlace,
+  mergeHomePage,
+  prependHomePage,
+  type LiveThreadRow,
+  matchProjects,
+  recentThreads,
+  typedTag,
+  withoutTag,
+} from "@myrel/client";
 import { Link } from "@tanstack/react-router";
 import { ArrowDown, ArrowUp, ArrowUpRight, Check, Paperclip, ChevronUp, CircleAlert, CircleCheck, CircleDashed, CirclePause, ChevronLeft, CloudCog, History, LoaderCircle, MonitorOff, RotateCw, Send, Sunrise, X } from "lucide-react";
-import { type FormEvent, type KeyboardEvent, memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type FormEvent, type KeyboardEvent, memo, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, homeCardsQuery, homeChatQuery, notificationsQuery, projectsQuery } from "../lib/api";
-import { Button, cn, errorMessage, GhostButton, MyrelMark, useRelativeTime } from "../lib/ui";
+import { Button, cn, errorMessage, GhostButton, MyrelMark, useNarrow, useRelativeTime } from "../lib/ui";
 import { ConversationFind, type FindSource, MESSAGE_ATTR } from "./chat/find";
 import { EarlierMessages, LaterMessages, useHistoryWindow } from "./chat/history";
-import { MessageStatsLine } from "./chat/message-stats";
 import { AttachmentList, PendingAttachments } from "./files";
 import { ClosedThreadList, LiveThreadList, liveThreadCount, RecentlyClosed, useClosedThreads } from "./live-threads";
-import { HomeCardView, HomeMarkdown } from "./home-card";
+import { HomeMarkdown } from "./home-card";
 import { ProjectBadge } from "./project-badge";
 import { ThreadQuickWindow } from "./thread-peek";
 
@@ -67,9 +83,25 @@ export function HomeCoordinator({ projects, header }: { projects: Project[]; hea
     setHeldVersion((v) => v + 1);
   }, [older, chat?.before]);
   const [mention, setMention] = useState<Mention | null>(null);
-  // The thread whose quick window is open, picked in the ongoing list.
+  // The thread whose quick window is open, picked in the ongoing list or in the strip of waiting cards.
   const [peek, setPeek] = useState<LiveThreadRow | null>(null);
   const pickThread = setPeek;
+  // A card in the strip opens its thread's quick window, where the card is answered beside the agent's words.
+  const openCard = useCallback((group: HomeCardGroup, project: Project | undefined) => {
+    const first = group.cards[0]!;
+    if (!first.threadId || !project) return;
+    setPeek({
+      project,
+      thread: { id: first.threadId, title: first.threadTitle ?? "", state: "waiting", needs: "decision", cards: group.cards.length, step: null, progress: null, updatedAt: first.createdAt },
+    });
+  }, []);
+  // The composer writes what the empty state's example questions put there.
+  const [draft, setDraft] = useState("");
+  const composerInput = useRef<HTMLTextAreaElement>(null);
+  const ask = useCallback((text: string) => {
+    setDraft(text);
+    requestAnimationFrame(() => composerInput.current?.focus());
+  }, []);
   const turn = chat?.turn ?? { state: "idle" as const };
   // Answers to messages sent to projects show in those messages' status cards, not again on their own.
   const answers = useMemo(() => homeAnswers(messages), [messages]);
@@ -217,7 +249,7 @@ export function HomeCoordinator({ projects, header }: { projects: Project[]; hea
           >
             <div className="mx-auto flex w-full max-w-[820px] flex-col gap-5 px-4 py-6 sm:px-6" aria-live="polite">
               <EarlierMessages hidden={history.hidden} more={history.more} loading={history.loading} onShow={history.showEarlier} />
-              {chat && messages.length === 0 && <HomeIntro />}
+              {chat && messages.length === 0 && <HomeIntro projects={projects} onAsk={ask} />}
               {history.visible.map((m) => (
                 <div key={m.id} {...{ [MESSAGE_ATTR]: m.id }} className="transition-shadow">
                   <HomeMessageView
@@ -241,13 +273,13 @@ export function HomeCoordinator({ projects, header }: { projects: Project[]; hea
               {action.error && <p className="text-xs text-bad">{errorMessage(action.error, t)}</p>}
               {/* The conversation's end, above the cards: what following it keeps in view. */}
               <div ref={end} aria-hidden="true" className="-mt-5" />
-              {/* Kept while a stretch above is drawn, hidden, so the status line still counts its cards. */}
+              {/* Kept while a stretch above is drawn, hidden, so the status bar still counts its cards. */}
               <div className={later ? "hidden" : "contents"}>
-                <HomeCards projects={projects} onCount={setCardCount} />
+                <HomeCards projects={projects} onCount={setCardCount} onOpen={openCard} />
               </div>
             </div>
           </div>
-          {chat && messages.length > 0 && <ConversationFind source={find} scroller={list} />}
+          {chat && messages.length > 0 && <ConversationFind source={find} scroller={list} liftOnPhone />}
           {later && (
             <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center px-3">
               <button
@@ -279,6 +311,9 @@ export function HomeCoordinator({ projects, header }: { projects: Project[]; hea
             projects={projects}
             mention={mention}
             onMention={setMention}
+            draft={draft}
+            onDraft={setDraft}
+            inputRef={composerInput}
             onSend={async (body, mention, attachments) => {
               if (later) backToNewest();
               const next = await api.postHome(body, mention, attachments);
@@ -308,36 +343,72 @@ function OngoingPanel({ projects, selected, onPick }: { projects: Project[]; sel
         <h2 id="home-ongoing" className="text-[13.5px] font-semibold text-fg">
           {t("home.ongoing.title")}
         </h2>
-        <span className="ml-auto font-mono text-xs tabular-nums text-subtle">{liveThreadCount(projects)}</span>
+        <span className="font-mono text-xs tabular-nums text-subtle">{liveThreadCount(projects)}</span>
+        <div className="ml-auto">
+          <RecentlyClosed projects={projects} />
+        </div>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
         <LiveThreadList projects={projects} selected={selected} onPick={onPick} />
-      </div>
-      <div className="flex flex-none items-center border-t border-line px-2 py-1.5 empty:hidden">
-        <RecentlyClosed projects={projects} />
       </div>
     </aside>
   );
 }
 
-function HomeIntro() {
+/** The chat's first screen: what the home coordinator is, example questions that fill the composer, and the projects. */
+function HomeIntro({ projects, onAsk }: { projects: Project[]; onAsk: (text: string) => void }) {
   const t = useT();
+  const examples = ["home.empty.example1", "home.empty.example2", "home.empty.example3"] as const;
   return (
     <div className="flex gap-2.5">
       <span className="mt-0.5 flex-none">
         <MyrelMark size={24} />
       </span>
-      <div className="flex flex-col gap-1.5 text-[13.5px]">
-        <p className="text-body">{t("home.intro")}</p>
-        <p className="text-subtle">{t("home.introMention")}</p>
+      <div className="flex min-w-0 flex-1 flex-col gap-4 text-[13.5px]">
+        <div className="flex flex-col gap-1.5">
+          <p className="text-body">{t("home.intro")}</p>
+          <p className="text-subtle">{t("home.introMention")}</p>
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <span className="text-xs font-medium text-subtle">{t("home.empty.examples")}</span>
+          <div className="flex flex-wrap gap-1.5">
+            {examples.map((key) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => onAsk(t(key))}
+                className="rounded-full border border-line bg-raised px-3 py-1 text-left text-[13px] text-muted outline-none transition-colors hover:border-edge hover:text-fg focus-visible:ring-1 focus-visible:ring-accent"
+              >
+                {t(key)}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <span className="text-xs font-medium text-subtle">{t("home.empty.projects")}</span>
+          <div className="flex flex-wrap gap-1.5">
+            {projects.map((p) => (
+              <Link
+                key={p.id}
+                to="/projects/$projectId"
+                params={{ projectId: p.id }}
+                className="flex items-center gap-1.5 rounded-full border border-line bg-raised py-1 pl-1.5 pr-3 text-[13px] text-muted outline-none transition-colors hover:border-edge hover:text-fg focus-visible:ring-1 focus-visible:ring-accent"
+              >
+                <ProjectBadge name={p.name} icon={p.icon} color={p.color} size={18} />
+                <span className="max-w-[18ch] truncate">{p.name}</span>
+                <span className="text-subtle">{t("home.empty.open")}</span>
+              </Link>
+            ))}
+          </div>
+        </div>
       </div>
     </div>
   );
 }
 
 /**
- * One line over the composer on screens too narrow for the ongoing panel: how many threads are at work and
- * how many wait. It opens the same list as the panel.
+ * A bar over the composer on screens too narrow for the ongoing panel: how many threads are at work and
+ * how many wait. It opens the same list as the panel: above the bar on a laptop, from the bottom on a phone.
  */
 function StatusLine({
   projects,
@@ -365,7 +436,7 @@ function StatusLine({
     setOpen((o) => !o);
   };
   return (
-    <div className="relative self-start xl:hidden" onKeyDown={(e) => e.key === "Escape" && setOpen(false)}>
+    <div className="relative xl:hidden" onKeyDown={(e) => e.key === "Escape" && setOpen(false)}>
       {open && (
         <>
           <button type="button" tabIndex={-1} aria-hidden="true" className="fixed inset-0 z-10 cursor-default" onClick={() => setOpen(false)} />
@@ -373,8 +444,11 @@ function StatusLine({
             id="home-ongoing-list"
             role="dialog"
             aria-label={closedView ? t("home.closed.title") : t("home.ongoing.title")}
-            className="absolute bottom-full left-0 z-20 mb-2 flex max-h-[min(26rem,60vh)] w-[min(24rem,calc(100vw-2rem))] flex-col overflow-y-auto rounded-xl border border-edge bg-menu p-1.5 shadow-[0_12px_40px_var(--color-shadow)]"
+            className="absolute bottom-full left-0 z-20 mb-2 flex max-h-[min(26rem,60vh)] w-[min(24rem,calc(100vw-2rem))] flex-col overflow-y-auto rounded-xl border border-edge bg-menu p-1.5 shadow-[0_12px_40px_var(--color-shadow)] max-sm:fixed max-sm:inset-x-0 max-sm:bottom-0 max-sm:mb-0 max-sm:max-h-[70vh] max-sm:w-full max-sm:rounded-b-none max-sm:rounded-t-2xl max-sm:pb-[max(0.375rem,env(safe-area-inset-bottom))]"
           >
+            {/* From the bottom of a phone it is a sheet: a grab bar and its name. */}
+            <div className="mx-auto mb-1.5 hidden h-1 w-9 flex-none rounded-full bg-edge max-sm:block" aria-hidden="true" />
+            {!closedView && <h3 className="hidden flex-none px-2.5 pb-1 pt-0.5 text-[13px] font-semibold text-fg max-sm:block">{t("home.ongoing.title")}</h3>}
             {closedView ? (
               <>
                 <div className="flex items-center gap-1 px-1 pb-1">
@@ -440,45 +514,48 @@ function StatusLine({
           aria-label={t("home.closed.title")}
           title={t("home.closed.title")}
           onClick={toggle}
-          className="flex size-7 items-center justify-center rounded-full border border-line bg-raised text-muted transition-colors hover:text-fg aria-expanded:text-fg"
+          className="flex size-11 items-center justify-center rounded-xl border border-line bg-raised text-muted transition-colors hover:text-fg aria-expanded:text-fg sm:size-8 sm:rounded-full"
         >
           <History size={14} aria-hidden="true" />
         </button>
       ) : (
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-controls={open ? "home-ongoing-list" : undefined}
-        title={t("home.ongoing.show")}
-        onClick={toggle}
-        className="flex items-center gap-2 rounded-full border border-line bg-raised px-3 py-1 text-xs text-muted transition-colors hover:text-fg aria-expanded:text-fg"
-      >
-        {working > 0 && (
-          <span className="flex items-center gap-1.5">
-            <span className="size-1.5 animate-pulse rounded-full bg-accent" aria-hidden="true" />
-            {t("projects.working", { count: working })}
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={open ? "home-ongoing-list" : undefined}
+          title={t("home.ongoing.show")}
+          onClick={toggle}
+          className="flex h-11 w-full items-center gap-2 rounded-xl border border-line bg-raised px-3 text-xs text-muted outline-none transition-colors hover:border-edge hover:text-fg focus-visible:ring-1 focus-visible:ring-accent aria-expanded:border-edge aria-expanded:text-fg"
+        >
+          {working > 0 && (
+            <span className="flex items-center gap-1.5">
+              <span className="size-1.5 animate-pulse rounded-full bg-accent" aria-hidden="true" />
+              {t("projects.working", { count: working })}
+            </span>
+          )}
+          {working > 0 && waiting > 0 && (
+            <span className="text-subtle" aria-hidden="true">
+              ·
+            </span>
+          )}
+          {waiting > 0 && (
+            <span className="flex items-center gap-1.5">
+              <span className="size-1.5 rounded-full bg-warn" aria-hidden="true" />
+              {t("projects.waiting", { count: waiting })}
+            </span>
+          )}
+          {/* Threads that replied only count while nothing else goes on, so the bar stays short. */}
+          {!working && !waiting && (
+            <span className="flex items-center gap-1.5">
+              <span className="size-1.5 rounded-full bg-subtle" aria-hidden="true" />
+              {t("projects.replied", { count: replied })}
+            </span>
+          )}
+          <span className="ml-auto flex items-center gap-1 text-subtle">
+            {t("home.ongoing.showAll")}
+            <ChevronUp size={12} className={cn("transition-transform", !open && "rotate-180")} aria-hidden="true" />
           </span>
-        )}
-        {working > 0 && waiting > 0 && (
-          <span className="text-subtle" aria-hidden="true">
-            ·
-          </span>
-        )}
-        {waiting > 0 && (
-          <span className="flex items-center gap-1.5">
-            <span className="size-1.5 rounded-full bg-warn" aria-hidden="true" />
-            {t("projects.waiting", { count: waiting })}
-          </span>
-        )}
-        {/* Threads that replied only count while nothing else goes on, so the line stays short. */}
-        {!working && !waiting && (
-          <span className="flex items-center gap-1.5">
-            <span className="size-1.5 rounded-full bg-subtle" aria-hidden="true" />
-            {t("projects.replied", { count: replied })}
-          </span>
-        )}
-        <ChevronUp size={12} className={cn("text-subtle transition-transform", !open && "rotate-180")} aria-hidden="true" />
-      </button>
+        </button>
       )}
     </div>
   );
@@ -543,24 +620,31 @@ const STATE_DOT: Record<string, string> = { working: "animate-pulse bg-accent", 
 
 /**
  * The composer. Typing @ offers the person's projects; picking one tags the message for that project's
- * chat, then offers its threads (open ones, then those that last finished) for a thread instead.
+ * chat, then offers its threads (open ones, then those that last finished) for a thread instead. The
+ * draft lives above, so the empty state's example questions can write into it.
  */
 function HomeComposer({
   busy,
   projects,
   mention,
   onMention: setMention,
+  draft,
+  onDraft: setDraft,
+  inputRef: input,
   onSend,
 }: {
   busy: boolean;
   projects: Project[];
   mention: Mention | null;
   onMention: (mention: Mention | null) => void;
+  draft: string;
+  onDraft: (draft: string) => void;
+  inputRef: RefObject<HTMLTextAreaElement | null>;
   onSend: (body: string, mention: { projectId: string; threadId?: string } | undefined, attachments: string[]) => Promise<void>;
 }) {
   const t = useT();
+  const narrow = useNarrow();
   const { data: notifications } = useQuery(notificationsQuery);
-  const [draft, setDraft] = useState("");
   // Files go to the tagged project: uploaded there as soon as they are picked, sent by path.
   const [pending, setPending] = useState<{ id: string; name: string; file?: ProjectFile; error?: string }[]>([]);
   const picker = useRef<HTMLInputElement>(null);
@@ -583,7 +667,6 @@ function HomeComposer({
   const [tag, setTag] = useState<{ start: number; query: string } | null>(null);
   const [threadsOpen, setThreadsOpen] = useState(false);
   const [active, setActive] = useState(0);
-  const input = useRef<HTMLTextAreaElement>(null);
 
   const picks: Pick[] = (() => {
     if (tag && !mention) {
@@ -639,7 +722,7 @@ function HomeComposer({
   const choose = (pick: Pick) => {
     if (!mention && tag) {
       // The typed @name gives way to the tag above the box.
-      setDraft((d) => withoutTag(d, tag));
+      setDraft(withoutTag(draft, tag));
       setMention({ project: pick.project, thread: null });
       setTag(null);
       setThreadsOpen(true);
@@ -792,7 +875,7 @@ function HomeComposer({
               setTag(null);
               setThreadsOpen(false);
             }}
-            placeholder={mention ? t("home.mention.placeholder", { project: mention.project.name }) : t("home.placeholder")}
+            placeholder={mention ? t("home.mention.placeholder", { project: mention.project.name }) : narrow ? t("home.placeholderShort") : t("home.placeholder")}
             maxLength={MAX_HOME_MESSAGE}
             rows={1}
             role="combobox"
@@ -888,12 +971,12 @@ const HomeMessageView = memo(function HomeMessageView({
             onDismiss={() => onDismiss(message.id)}
           />
         )}
-        <span className="flex items-center gap-2">
-          {message.stats && <MessageStatsLine stats={message.stats} />}
+        {/* The home chat keeps to the conversation: the model's stats stay in the project chat and in Usage. */}
+        {(message.body || !message.forward) && (
           <time dateTime={message.createdAt} className="text-xs text-subtle">
             {relativeTime(message.createdAt)}
           </time>
-        </span>
+        )}
       </div>
     </div>
   );
@@ -1190,45 +1273,61 @@ function SummaryList({ title, rows, tone }: { title: string; rows: HomeSummaryTh
 }
 
 /**
- * Cards waiting for the person's answer across their projects, at the end of the home chat, each answered
- * right here: a tap sends the option as their pick in its project, as if they had tapped it there.
+ * Cards waiting for the person's answer across their projects, at the end of the home chat, as one line
+ * each: where it comes from and what it asks. A line opens that thread's quick window, where the card is
+ * answered with the agent's own words above it; a card in a project chat opens that chat.
  */
-function HomeCards({ projects, onCount }: { projects: Project[]; onCount: (count: number) => void }) {
+function HomeCards({ projects, onCount, onOpen }: { projects: Project[]; onCount: (count: number) => void; onOpen: (group: HomeCardGroup, project: Project | undefined) => void }) {
   const t = useT();
-  const queryClient = useQueryClient();
   const waiting = projects.some((p) => (p.activity?.waiting ?? 0) > 0);
   // Asked again as the projects' waiting counts change, so a card answered elsewhere goes away.
   const signature = projects.map((p) => `${p.id}:${p.activity?.waiting ?? 0}`).join(",");
   const { data: cards = [] } = useQuery({ ...homeCardsQuery, queryKey: [...homeCardsQuery.queryKey, signature], enabled: waiting });
-  const pick = useMutation({
-    mutationFn: ({ card, label }: { card: HomeCard; label: string }) =>
-      api.pickHomeCard({ projectId: card.projectId, messageId: card.messageId, card: card.card, label }),
-    onSettled: () =>
-      Promise.all([
-        queryClient.invalidateQueries({ queryKey: homeCardsQuery.queryKey }),
-        queryClient.invalidateQueries({ queryKey: projectsQuery.queryKey }),
-      ]),
-  });
   const count = waiting ? cards.length : 0;
   useEffect(() => onCount(count), [count, onCount]);
   if (count === 0) return null;
   return (
-    <section id="home-cards" aria-labelledby="home-cards-title" className="flex scroll-mt-4 flex-col gap-2.5">
+    <section id="home-cards" aria-labelledby="home-cards-title" className="flex scroll-mt-4 flex-col gap-2">
       <h2 id="home-cards-title" className="flex items-center gap-2 text-[13px] text-muted">
         <span className="size-1.5 rounded-full bg-warn" aria-hidden="true" />
         {t("home.cards.title", { count })}
       </h2>
-      <ul className="flex flex-col gap-2.5">
+      <ul className="flex flex-col overflow-hidden rounded-xl border border-line bg-raised">
         {homeCardGroups(cards).map((group) => (
-          <HomeCardView
-            key={group.key}
-            group={group}
-            project={projects.find((p) => p.id === group.cards[0]!.projectId)}
-            onPick={(card, label) => pick.mutateAsync({ card, label })}
-          />
+          <HomeCardRow key={group.key} group={group} project={projects.find((p) => p.id === group.cards[0]!.projectId)} onOpen={() => onOpen(group, projects.find((p) => p.id === group.cards[0]!.projectId))} />
         ))}
       </ul>
-      {pick.error && <p className="text-xs text-bad">{errorMessage(pick.error, t)}</p>}
     </section>
+  );
+}
+
+/** One waiting card as a line: its thread, its first open question, and the way to answer it. */
+function HomeCardRow({ group, project, onOpen }: { group: HomeCardGroup; project: Project | undefined; onOpen: () => void }) {
+  const t = useT();
+  const first = group.cards[0]!;
+  const body = (
+    <>
+      {project && <ProjectBadge name={project.name} icon={project.icon} color={project.color} size={20} />}
+      <span className="flex min-w-0 flex-1 flex-col sm:flex-row sm:items-center sm:gap-2.5">
+        <span className="truncate text-[13px] font-medium text-fg sm:max-w-[40%] sm:flex-none">{first.threadTitle ?? t("home.cards.inChat")}</span>
+        <span className="truncate text-[12.5px] text-muted sm:min-w-0 sm:flex-1">{first.decision.question}</span>
+      </span>
+      {group.total > 1 && <span className="flex-none text-[11.5px] text-subtle">{t("home.cards.questions", { count: group.total })}</span>}
+      <span className="flex-none rounded-md border border-accent-line bg-accent-soft px-2 py-0.5 text-[12px] font-medium text-link">{first.threadId ? t("home.cards.answer") : t("home.cards.openChat")}</span>
+    </>
+  );
+  const row = "flex w-full min-w-0 items-center gap-2.5 px-3 py-2 text-left outline-none transition-colors hover:bg-hover focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent";
+  return (
+    <li className="border-b border-line last:border-b-0">
+      {first.threadId ? (
+        <button type="button" aria-haspopup="dialog" onClick={onOpen} className={row}>
+          {body}
+        </button>
+      ) : (
+        <Link to="/projects/$projectId" params={{ projectId: first.projectId }} className={row}>
+          {body}
+        </Link>
+      )}
+    </li>
   );
 }

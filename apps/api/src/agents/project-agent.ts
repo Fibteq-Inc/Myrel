@@ -1730,6 +1730,32 @@ export class ProjectAgent extends Agent<Env> {
 
   override onStart(): void {
     // Activity lives in memory, so a restart (an eviction or a crash mid-turn) clears whatever was left in D1.
+    // The threads marked working say which of them really run: their answers rebuild the map before the counts go out again.
+    this.ctx.waitUntil(this.restoreActivity());
+  }
+
+  /**
+   * Asks each open thread marked working whether a turn runs now, and puts the running ones back in the
+   * activity map. Runs when this object starts; callable over RPC, which is how a test stands in for a restart.
+   */
+  async restoreActivity(): Promise<void> {
+    const rows = this.sql<{ id: string }>`SELECT id FROM threads WHERE resolved = 0 AND status = 'working'`;
+    const running = await Promise.all(
+      rows.map(async ({ id }) => {
+        try {
+          return (await (await getAgentByName(this.env.THREAD_AGENT, id)).turnState()) === "running" ? id : null;
+        } catch (err) {
+          console.warn("thread turn state", id, err);
+          return null;
+        }
+      }),
+    );
+    // One count write for all of them; each still tells the clients watching the project.
+    for (const id of running) {
+      if (!id || this.active.has(id)) continue;
+      this.active.set(id, undefined);
+      this.emit({ type: "agent.activity", threadId: id, active: true });
+    }
     this.syncActivity();
   }
 

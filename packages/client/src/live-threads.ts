@@ -2,19 +2,53 @@ import type { HomeThreadPeek, LiveThread, Notification, Project } from "@myrel/p
 
 export type LiveThreadRow = { project: Project; thread: LiveThread };
 
+/** The ongoing list's parts: what waits on a person, by what it asks of them, then the rest. */
+export type LiveThreadGroups = {
+  /** A card or a question waits for the person's choice. */
+  decisions: LiveThreadRow[];
+  /** The agent handed something over for the person to look at. */
+  reviews: LiveThreadRow[];
+  /** Stuck on something only the person can change. */
+  blocked: LiveThreadRow[];
+  /** Its turn failed. */
+  failed: LiveThreadRow[];
+  /** All that wait on a person, in the list's order. */
+  waiting: LiveThreadRow[];
+  working: LiveThreadRow[];
+  replied: LiveThreadRow[];
+};
+
 /**
  * Open threads across the person's projects, split by who is up: a person, or an agent; then those that
- * answered and ask nothing but are not closed yet. Waiting and working rows follow the project list's own
- * order, then each project's oldest thread first, so they keep their place as plans move; replied rows
- * come newest first.
+ * answered and ask nothing but are not closed yet. What waits on a person is split further by what it
+ * asks (a decision, a review, something to unblock, a failure). Waiting and working rows follow the
+ * project list's own order, then each project's oldest thread first, so they keep their place as plans
+ * move; replied rows come newest first.
  */
-export function liveThreadGroups(projects: Project[]): { waiting: LiveThreadRow[]; working: LiveThreadRow[]; replied: LiveThreadRow[] } {
+export function liveThreadGroups(projects: Project[]): LiveThreadGroups {
   const rows = projects.flatMap((project) => (project.live ?? []).map((thread) => ({ project, thread })));
   const waits = ({ thread }: LiveThreadRow) => thread.state === "waiting" || thread.state === "failed";
+  const waiting = rows.filter(waits);
   const replied = projects
     .flatMap((project) => (project.replied ?? []).map((thread) => ({ project, thread })))
     .sort((a, b) => b.thread.updatedAt.localeCompare(a.thread.updatedAt));
-  return { waiting: rows.filter(waits), working: rows.filter((row) => !waits(row)), replied };
+  return {
+    decisions: waiting.filter(({ thread }) => thread.state !== "failed" && (thread.cards > 0 || thread.needs === "decision")),
+    reviews: waiting.filter(({ thread }) => thread.state !== "failed" && !thread.cards && thread.needs !== "decision" && thread.needs !== "blocked"),
+    blocked: waiting.filter(({ thread }) => thread.state !== "failed" && !thread.cards && thread.needs === "blocked"),
+    failed: waiting.filter(({ thread }) => thread.state === "failed"),
+    waiting,
+    working: rows.filter((row) => !waits(row)),
+    replied,
+  };
+}
+
+/** How far a working thread's plan is, from its "2/5", as a share of the whole (null: no plan to show). */
+export function liveProgress(thread: LiveThread): number | null {
+  const m = /^(\d+)\/(\d+)$/.exec(thread.progress ?? "");
+  if (!m) return null;
+  const total = Number(m[2]);
+  return total > 0 ? Math.min(1, Number(m[1]) / total) : null;
 }
 
 /** Every thread the ongoing list holds, by id. */
