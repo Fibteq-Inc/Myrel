@@ -357,8 +357,8 @@ function StatusLine({
   // What the list shows: the ongoing threads, or the recently closed ones its foot opens.
   const [closedView, setClosedView] = useState(false);
   const closed = useClosedThreads(projects);
-  const { working, waiting } = homeActivity(projects);
-  const idle = !working && !waiting;
+  const { working, waiting, replied } = homeActivity(projects);
+  const idle = !working && !waiting && !replied;
   if (idle && closed.length === 0) return null;
   const toggle = () => {
     setClosedView(idle);
@@ -470,6 +470,13 @@ function StatusLine({
             {t("projects.waiting", { count: waiting })}
           </span>
         )}
+        {/* Threads that replied only count while nothing else goes on, so the line stays short. */}
+        {!working && !waiting && (
+          <span className="flex items-center gap-1.5">
+            <span className="size-1.5 rounded-full bg-subtle" aria-hidden="true" />
+            {t("projects.replied", { count: replied })}
+          </span>
+        )}
         <ChevronUp size={12} className={cn("text-subtle transition-transform", !open && "rotate-180")} aria-hidden="true" />
       </button>
       )}
@@ -532,7 +539,7 @@ function TurnLine({ chat, onRetry, onAskServer, pending }: { chat: HomeChat | un
 type Mention = { project: Project; thread: { id: string; title: string } | null };
 type Pick = { key: string; label: string; project: Project; thread: { id: string; title: string } | null; dot?: string };
 
-const STATE_DOT: Record<string, string> = { working: "animate-pulse bg-accent", queued: "bg-subtle", waiting: "bg-warn", failed: "bg-bad" };
+const STATE_DOT: Record<string, string> = { working: "animate-pulse bg-accent", queued: "bg-subtle", waiting: "bg-warn", failed: "bg-bad", replied: "bg-ok" };
 
 /**
  * The composer. Typing @ offers the person's projects; picking one tags the message for that project's
@@ -587,7 +594,13 @@ function HomeComposer({
       const recent = recentThreads(notifications?.notifications ?? [], projects).filter((r) => r.project.id === project.id);
       return [
         { key: "chat", label: t("home.mention.projectChat"), project, thread: null },
-        ...(project.live ?? []).map((l) => ({ key: l.id, label: l.title, project, thread: { id: l.id, title: l.title }, dot: STATE_DOT[l.state] })),
+        ...[...(project.live ?? []), ...(project.replied ?? [])].map((l) => ({
+          key: l.id,
+          label: l.title,
+          project,
+          thread: { id: l.id, title: l.title },
+          dot: STATE_DOT[l.state],
+        })),
         ...recent.map((r) => ({
           key: r.notification.threadId!,
           label: r.notification.title,

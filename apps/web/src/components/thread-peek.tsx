@@ -1,9 +1,9 @@
 import { homeCardGroups, type LiveThreadRow, PEEK_HOVER_MS, PEEK_POLL_MS, peekPlan, peekReply } from "@myrel/client";
 import { useT } from "@myrel/i18n/react";
-import { type HomeCard, type HomeThreadPeek, MAX_HOME_MESSAGE, type Project, type ThreadNeeds } from "@myrel/protocol";
+import { type HomeCard, type HomeThreadPeek, type LiveThread, MAX_HOME_MESSAGE, type Project, type ThreadNeeds } from "@myrel/protocol";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { ArrowUp, ArrowUpRight, Check, CircleAlert, CircleCheck, CircleDashed, CirclePause, GitPullRequest, LoaderCircle, X } from "lucide-react";
+import { ArrowUp, ArrowUpRight, Check, CircleAlert, CircleCheck, CircleDashed, CirclePause, GitPullRequest, LoaderCircle, MessageSquareReply, X } from "lucide-react";
 import { type FormEvent, type KeyboardEvent, type ReactNode, type RefObject, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, homeCardsQuery, homeThreadQuery, projectsQuery } from "../lib/api";
@@ -12,7 +12,8 @@ import { StopButton } from "./chat/stop-button";
 import { CardContext, HomeCardView, HomeMarkdown } from "./home-card";
 import { ProjectBadge } from "./project-badge";
 
-type PeekState = HomeThreadPeek["state"];
+/** idle: open and nobody's turn, which is a thread that replied (the ongoing list's own "replied"). */
+type PeekState = HomeThreadPeek["state"] | LiveThread["state"];
 
 /** How a thread on the home page is doing, as an icon. */
 export function StateIcon({ state, size = 15 }: { state: PeekState; size?: number }) {
@@ -28,7 +29,8 @@ export function StateIcon({ state, size = 15 }: { state: PeekState; size?: numbe
     case "failed":
       return <CircleAlert {...props} className="flex-none text-bad" />;
     case "idle":
-      return <CircleDashed {...props} className="flex-none text-subtle" />;
+    case "replied":
+      return <MessageSquareReply {...props} className="flex-none text-subtle" />;
     case "done":
       return <CircleCheck {...props} className="flex-none text-ok" />;
   }
@@ -46,7 +48,8 @@ function useStateText() {
       case "working":
         return t("status.working");
       case "idle":
-        return t("home.peek.idle");
+      case "replied":
+        return t("status.replied");
       case "done":
         return t("home.peek.done");
       case "waiting":

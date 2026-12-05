@@ -421,12 +421,21 @@ export const ProjectActivity = z.object({
 });
 export type ProjectActivity = z.infer<typeof ProjectActivity>;
 
+/**
+ * How long a thread that answered and was not closed stays in the home page's ongoing list after its
+ * last change. Older ones are taken as set aside; they are still open in their project.
+ */
+export const REPLIED_LIVE_DAYS = 7;
+
 /** An open thread as the project list shows it. */
 export const LiveThread = z.object({
   id: ThreadId,
   title: z.string(),
-  /** working: mid-turn. queued: marked working with no turn running yet. waiting, failed: a person has to act. */
-  state: z.enum(["working", "queued", "waiting", "failed"]),
+  /**
+   * working: mid-turn. queued: marked working with no turn running yet. waiting, failed: a person has to act.
+   * replied: it answered, asks nothing and is not closed yet (only in Project.replied).
+   */
+  state: z.enum(["working", "queued", "waiting", "failed", "replied"]),
   needs: ThreadNeeds.nullable(),
   /** Messages whose card still waits for people (ThreadSummary.waiting); 0 from older servers. */
   cards: Count.default(0),
@@ -496,6 +505,12 @@ export const Project = z.object({
    * with a great many lists only the first of each. Missing from older servers and until the project next syncs.
    */
   live: z.array(LiveThread).optional(),
+  /**
+   * Its open threads that answered and ask nothing, changed in the last REPLIED_LIVE_DAYS, newest first. Kept
+   * apart from `live` so apps older than this field, which do not know the state, list them nowhere rather
+   * than as at work. Missing from older servers and until the project next syncs.
+   */
+  replied: z.array(LiveThread).optional(),
   /** When an agent last started or stopped working in the project, else when it was made. Missing from older servers. */
   lastActivityAt: Timestamp.optional(),
   /** Missing from servers older than this field. */

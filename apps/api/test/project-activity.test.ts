@@ -70,7 +70,7 @@ describe("project activity", () => {
     await vi.waitFor(async () => expect(await activity(token, project.id)).toEqual({ working: 0, waiting: 1 }));
   });
 
-  it("lists threads at work and waiting on a person, without the coordinator", async () => {
+  it("lists threads at work and waiting on a person, without the coordinator, and those that replied apart", async () => {
     const signUp = await api("/api/auth/sign-up/email", {
       method: "POST",
       body: JSON.stringify({ email: `u${crypto.randomUUID()}@example.com`, password: "correct-horse-battery", name: "T" }),
@@ -78,10 +78,11 @@ describe("project activity", () => {
     const token = signUp.headers.get("set-auth-token")!;
     const res = await api("/api/projects", { method: "POST", token, body: JSON.stringify({ name: "Live" }) });
     const { project } = (await res.json()) as { project: Project };
-    const live = async () => {
+    const listed = async () => {
       const { projects } = (await (await api("/api/projects", { token })).json()) as { projects: Project[] };
-      return projects.find((p) => p.id === project.id)?.live;
+      return projects.find((p) => p.id === project.id);
     };
+    const live = async () => (await listed())?.live;
     const agent = await getAgentByName(env.PROJECT_AGENT, project.id);
     const rootA = await agent.sendMessage({ threadId: null, authorKind: "user", authorId: "x", body: "a" });
     const a = await agent.createThread(rootA.id, "First");
@@ -101,12 +102,15 @@ describe("project activity", () => {
         ["First", "working", null],
       ]);
     });
+    // One that replied and asks nothing is not done until it is closed; older apps never see it in `live`.
+    expect((await listed())?.replied?.map((l) => [l.title, l.state])).toEqual([["Third", "replied"]]);
 
     await agent.setActivity(a.id, false);
     await agent.setActivity(null, false);
     await agent.updateThread(c.id, { status: "done", resolved: true });
     await agent.updateThread(b.id, { status: "done", resolved: true });
     await vi.waitFor(async () => expect((await live())?.map((l) => [l.title, l.state])).toEqual([["First", "queued"]]));
+    expect((await listed())?.replied).toEqual([]);
   });
 
   it("writes a plan step moving alone at most once in a while", async () => {

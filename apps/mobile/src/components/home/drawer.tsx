@@ -176,7 +176,7 @@ export function HomeDrawer({ open, onClose, projects }: { open: boolean; onClose
 function ThreadRow({ thread, onPress }: { thread: LiveThread; onPress: () => void }) {
   const colors = useColors();
   const styles = useStyles();
-  const dot = { working: colors.accent, queued: colors.subtle, waiting: colors.warn, failed: colors.bad }[thread.state];
+  const dot = { working: colors.accent, queued: colors.subtle, waiting: colors.warn, failed: colors.bad, replied: colors.ok }[thread.state];
   return (
     <Pressable accessibilityRole="button" onPress={onPress} style={({ pressed }) => [styles.thread, pressed && { backgroundColor: colors.hover }]}>
       <View style={[styles.dot, { backgroundColor: dot }]} />

@@ -35,7 +35,7 @@ export function homeTools(host: HomeHost): Tool[] {
             working: p.activity?.working ?? 0,
             waiting: p.activity?.waiting ?? 0,
             lastActivityAt: p.lastActivityAt,
-            threads: (p.live ?? []).map((t) => ({ threadId: t.id, title: t.title, state: t.state, needs: t.needs, cards: t.cards, step: t.step, progress: t.progress })),
+            threads: [...(p.live ?? []), ...(p.replied ?? [])].map((t) => ({ threadId: t.id, title: t.title, state: t.state, needs: t.needs, cards: t.cards, step: t.step, progress: t.progress })),
           })),
         ),
     }),

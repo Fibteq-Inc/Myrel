@@ -78,15 +78,20 @@ export function homePlace(place: { projectName: string; threadTitle: string | nu
   return place.threadTitle ? `${place.projectName} › ${place.threadTitle}` : place.projectName;
 }
 
-/** Threads at work and cards waiting, across the projects, for the home chat's status line. */
-export function homeActivity(projects: Project[]): { working: number; waiting: number } {
+/**
+ * Threads at work, cards waiting and threads that replied but are not closed, across the projects, for the
+ * home chat's status line.
+ */
+export function homeActivity(projects: Project[]): { working: number; waiting: number; replied: number } {
   let working = 0;
   let waiting = 0;
+  let replied = 0;
   for (const p of projects) {
     working += p.live ? p.live.filter((l) => l.state === "working").length : (p.activity?.working ?? 0);
     waiting += p.activity?.waiting ?? 0;
+    replied += p.replied?.length ?? 0;
   }
-  return { working, waiting };
+  return { working, waiting, replied };
 }
 
 /**

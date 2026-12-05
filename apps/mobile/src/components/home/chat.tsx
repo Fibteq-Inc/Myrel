@@ -384,8 +384,8 @@ function StatusLine({ projects, onPress }: { projects: Project[]; onPress: (clos
   const colors = useColors();
   const styles = useStyles();
   const closed = useClosedThreads(projects);
-  const { working, waiting } = homeActivity(projects);
-  if (!working && !waiting) {
+  const { working, waiting, replied } = homeActivity(projects);
+  if (!working && !waiting && !replied) {
     // Nothing ongoing: only the way to the recently closed threads stays.
     if (closed.length === 0) return null;
     return (
@@ -406,6 +406,13 @@ function StatusLine({ projects, onPress }: { projects: Project[]; onPress: (clos
         <View style={styles.statusItem}>
           <View style={[styles.dot, { backgroundColor: colors.warn }]} />
           <Text style={styles.statusText}>{t("projects.waiting", { count: waiting })}</Text>
+        </View>
+      )}
+      {/* Threads that replied only count while nothing else goes on, so the line stays short. */}
+      {!working && !waiting && (
+        <View style={styles.statusItem}>
+          <View style={[styles.dot, { backgroundColor: colors.subtle }]} />
+          <Text style={styles.statusText}>{t("projects.replied", { count: replied })}</Text>
         </View>
       )}
       <ChevronUp size={13} color={colors.subtle} />
@@ -541,7 +548,7 @@ function HomeComposer({
       { text: t("common.cancel"), style: "cancel" },
     ]);
   };
-  const dotColor = { working: colors.accent, queued: colors.subtle, waiting: colors.warn, failed: colors.bad } as const;
+  const dotColor = { working: colors.accent, queued: colors.subtle, waiting: colors.warn, failed: colors.bad, replied: colors.ok } as const;
 
   const picks: Pick[] = (() => {
     if (tag && !mention) return matchProjects(projects, tag.query).map((p) => ({ key: p.id, label: p.name, project: p, thread: null }));
@@ -550,7 +557,13 @@ function HomeComposer({
       const recent = recentThreads(notifications.data?.notifications ?? [], projects).filter((r) => r.project.id === project.id);
       return [
         { key: "chat", label: t("home.mention.projectChat"), project, thread: null },
-        ...(project.live ?? []).map((l) => ({ key: l.id, label: l.title, project, thread: { id: l.id, title: l.title }, dot: dotColor[l.state] })),
+        ...[...(project.live ?? []), ...(project.replied ?? [])].map((l) => ({
+          key: l.id,
+          label: l.title,
+          project,
+          thread: { id: l.id, title: l.title },
+          dot: dotColor[l.state],
+        })),
         ...recent.map((r) => ({
           key: r.notification.threadId!,
           label: r.notification.title,

@@ -3,13 +3,23 @@ import type { HomeThreadPeek, LiveThread, Notification, Project } from "@myrel/p
 export type LiveThreadRow = { project: Project; thread: LiveThread };
 
 /**
- * Open threads across the person's projects, split by who is up: a person, or an agent. Rows follow the
- * project list's own order, then each project's oldest thread first, so they keep their place as plans move.
+ * Open threads across the person's projects, split by who is up: a person, or an agent; then those that
+ * answered and ask nothing but are not closed yet. Waiting and working rows follow the project list's own
+ * order, then each project's oldest thread first, so they keep their place as plans move; replied rows
+ * come newest first.
  */
-export function liveThreadGroups(projects: Project[]): { waiting: LiveThreadRow[]; working: LiveThreadRow[] } {
+export function liveThreadGroups(projects: Project[]): { waiting: LiveThreadRow[]; working: LiveThreadRow[]; replied: LiveThreadRow[] } {
   const rows = projects.flatMap((project) => (project.live ?? []).map((thread) => ({ project, thread })));
   const waits = ({ thread }: LiveThreadRow) => thread.state === "waiting" || thread.state === "failed";
-  return { waiting: rows.filter(waits), working: rows.filter((row) => !waits(row)) };
+  const replied = projects
+    .flatMap((project) => (project.replied ?? []).map((thread) => ({ project, thread })))
+    .sort((a, b) => b.thread.updatedAt.localeCompare(a.thread.updatedAt));
+  return { waiting: rows.filter(waits), working: rows.filter((row) => !waits(row)), replied };
+}
+
+/** Every thread the ongoing list holds, by id. */
+function listedThreads(projects: Project[]): Set<string> {
+  return new Set(projects.flatMap((p) => [...(p.live ?? []), ...(p.replied ?? [])].map((t) => t.id as string)));
 }
 
 export type RecentThread = { project: Project; notification: Notification };
@@ -19,11 +29,12 @@ const RECENT_THREADS = 5;
 
 /**
  * The threads that last finished or answered, newest first, from the person's notifications (which come
- * newest first): each thread once, by its latest news, and none still in progress or waiting, listed apart.
+ * newest first): each thread once, by its latest news, and none the ongoing list holds (at work, waiting
+ * or replied and not closed).
  */
 export function recentThreads(notifications: Notification[], projects: Project[]): RecentThread[] {
   const byId = new Map(projects.map((p) => [p.id, p]));
-  const seen = new Set(projects.flatMap((p) => (p.live ?? []).map((t) => t.id as string)));
+  const seen = listedThreads(projects);
   const rows: RecentThread[] = [];
   for (const notification of notifications) {
     const project = byId.get(notification.projectId);
@@ -46,7 +57,7 @@ const CLOSED_THREADS = 10;
  */
 export function closedThreads(notifications: Notification[], projects: Project[]): RecentThread[] {
   const byId = new Map(projects.map((p) => [p.id, p]));
-  const seen = new Set(projects.flatMap((p) => (p.live ?? []).map((t) => t.id as string)));
+  const seen = listedThreads(projects);
   const rows: RecentThread[] = [];
   for (const notification of notifications) {
     const project = byId.get(notification.projectId);
