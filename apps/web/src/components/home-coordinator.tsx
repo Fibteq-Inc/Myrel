@@ -1066,9 +1066,12 @@ function TrackThreadRow({ projectId, thread }: { projectId: string; thread: Home
     ) : (
       <CircleCheck {...props} className="flex-none text-ok" />
     );
+  // A thread at work says how far its plan is; the step itself is in the ongoing panel, the preview and
+  // the quick window (and this row's tooltip), where it has room. Here a long step pushed the title to
+  // nothing and the pull request out of the card.
   const label =
     thread.state === "working"
-      ? [thread.step ?? t("status.working"), thread.progress].filter(Boolean).join(" ")
+      ? (thread.progress ?? t("status.working"))
       : thread.state === "queued"
         ? t("projects.liveQueued")
         : thread.state === "failed"
@@ -1084,6 +1087,7 @@ function TrackThreadRow({ projectId, thread }: { projectId: string; thread: Home
     <Link
       to="/projects/$projectId/threads/$threadId"
       params={{ projectId, threadId: thread.id }}
+      title={thread.step ?? undefined}
       className={cn(
         "flex min-w-0 items-center gap-2 rounded-lg border px-2.5 py-1.5 hover:bg-hover",
         thread.state === "waiting" ? "border-warn-line bg-warn-soft" : "border-line bg-field",
@@ -1091,7 +1095,7 @@ function TrackThreadRow({ projectId, thread }: { projectId: string; thread: Home
     >
       {icon}
       <span className="min-w-0 flex-1 truncate font-medium text-fg">{thread.title}</span>
-      <span className={cn("flex-none text-xs", thread.state === "waiting" ? "text-warn" : thread.state === "failed" ? "text-bad" : "text-subtle")}>{label}</span>
+      <span className={cn("min-w-0 max-w-[50%] truncate text-xs", thread.state === "waiting" ? "text-warn" : thread.state === "failed" ? "text-bad" : "text-subtle")}>{label}</span>
       {thread.pullRequest && <span className="flex-none rounded-full border border-line px-1.5 text-[11.5px] text-merged">{t("home.track.pullRequest", { number: thread.pullRequest })}</span>}
       <ArrowUpRight size={14} className="flex-none text-subtle" aria-hidden="true" />
     </Link>
