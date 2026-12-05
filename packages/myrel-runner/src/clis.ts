@@ -3,7 +3,7 @@ import { mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { type CliId, type CliLimits, type CliModel, type LineAgent, type RunnerCli, type TaskModel, unwrapShell } from "@myrel/protocol";
-import { type AcpConfigOption, type AcpMcpServer, type AcpSubagent, type AcpToolCall, type AcpTurn, type AcpTurnOptions, acpSessionOptions } from "./acp";
+import { type AcpConfigOption, type AcpMcpServer, type AcpSubagent, type AcpToolCall, type AcpTurn, type AcpTurnOptions, type AcpUsage, acpSessionOptions } from "./acp";
 import type { AppServerTurn, AppServerTurnOptions } from "./app-server";
 import { BRIDGE_VAR, type BridgeRun, ensureBridge } from "./bridge";
 import type { ClaudeStreamTurn } from "./claude-stream";
@@ -115,7 +115,7 @@ export type CliAdapter = {
    * session config for the task's model (already checked with safeModelArg). The prompt (after
    * `input`) and agent()'s mcpServers go in the session (see acp.ts).
    */
-  acp?(access: Access, model?: TaskModel): Pick<AcpTurnOptions, "mode" | "allow" | "serverTools" | "config" | "describe" | "subagent" | "delegation">;
+  acp?(access: Access, model?: TaskModel): Pick<AcpTurnOptions, "mode" | "allow" | "serverTools" | "config" | "describe" | "subagent" | "delegation" | "usage">;
   /**
    * For an ACP agent whose session takes no other folders: when it asks to read files in the run's
    * other folders and the skills folder, or to change files in the other folders, that is allowed (see
@@ -1294,6 +1294,18 @@ export function minimaxSubagent(call: AcpToolCall): AcpSubagent | undefined {
   return { label: text(input.agent_name) || "Task", purpose: text(input.description), background: input.run_in_background !== false };
 }
 
+/**
+ * MiniMax Code's turn usage. Its input tokens leave out cache reads and writes, which Myrel counts as
+ * input (as with the other CLIs); it names them cachedReadTokens and cachedWriteTokens.
+ */
+export function minimaxUsage(usage: Record<string, unknown>): AcpUsage {
+  return {
+    inputTokens: count(usage.inputTokens) + count(usage.cachedReadTokens) + count(usage.cachedWriteTokens),
+    outputTokens: count(usage.outputTokens) + count(usage.thoughtTokens),
+    ...cached(usage.cachedReadTokens),
+  };
+}
+
 const minimax: CliAdapter = {
   id: "minimax",
   bin: "mcode",
@@ -1312,6 +1324,7 @@ const minimax: CliAdapter = {
     ],
     subagent: minimaxSubagent,
     delegation: true,
+    usage: minimaxUsage,
   }),
   acpFolders: true,
   input: (prompt, access) => (MINIMAX_LIMITED[access] ? `${prompt}\n\n${MINIMAX_LIMITED[access]}` : prompt),

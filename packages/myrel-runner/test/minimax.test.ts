@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { RunnerToServer } from "@myrel/protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AcpTurn, type AcpTurnOptions, acpSessionOptions } from "../src/acp";
-import { ADAPTERS, detectClis, minimaxSubagent, type ParseState, parseMinimaxModels, safeModelArg } from "../src/clis";
+import { ADAPTERS, detectClis, minimaxSubagent, minimaxUsage, type ParseState, parseMinimaxModels, safeModelArg } from "../src/clis";
 import { type RunnerConfig, SessionStore } from "../src/config";
 import { TaskRunner } from "../src/tasks";
 
@@ -68,6 +68,17 @@ describe("MiniMax Code arguments", () => {
     // Its subagents run in sessions of their own, which it reports through its delegation extension.
     expect(minimax.acp!("edit").subagent).toBe(minimaxSubagent);
     expect(minimax.acp!("edit").delegation).toBe(true);
+    expect(minimax.acp!("edit").usage).toBe(minimaxUsage);
+  });
+
+  it("counts its cache reads and writes as input, and its reasoning as output", () => {
+    expect(minimaxUsage({ totalTokens: 1500, inputTokens: 300, outputTokens: 100, thoughtTokens: 50, cachedReadTokens: 1000, cachedWriteTokens: 50 })).toEqual({
+      inputTokens: 1350,
+      outputTokens: 150,
+      cachedInputTokens: 1000,
+    });
+    // A turn that says nothing about its cache.
+    expect(minimaxUsage({ totalTokens: 440, inputTokens: 400, outputTokens: 40 })).toEqual({ inputTokens: 400, outputTokens: 40 });
   });
 
   it("tells MiniMax Code below full access that what needs approval is declined", () => {
@@ -356,5 +367,21 @@ describe("MiniMax Code's subagents in the terminal", () => {
     // It still ends with the turn.
     end();
     expect(state.agentNotes).toHaveLength(2);
+  });
+});
+
+describe("MiniMax Code's usage in a turn", () => {
+  it("takes the turn's usage from the prompt's answer, with cache reads and writes as input", () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const state: ParseState = {};
+    const t = new AcpTurn({ write: (line) => sent.push(JSON.parse(line)), end: () => {} }, { cwd: "/w", prompt: "hi", mcpServers: [], ...minimax.acp!("full") }, state);
+    const reply = (result: unknown) => t.receive(JSON.stringify({ jsonrpc: "2.0", id: sent.at(-1)!.id, result }));
+    t.start();
+    reply({ protocolVersion: 1 });
+    reply({ sessionId: "s1" });
+    reply({});
+    reply({});
+    reply({ stopReason: "end_turn", usage: { totalTokens: 1500, inputTokens: 300, outputTokens: 100, thoughtTokens: 50, cachedReadTokens: 1000, cachedWriteTokens: 50 } });
+    expect(state.usage).toEqual({ inputTokens: 1350, outputTokens: 150, cachedInputTokens: 1000 });
   });
 });
