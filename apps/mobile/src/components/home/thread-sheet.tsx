@@ -4,7 +4,7 @@ import { type HomeCard, type HomeThreadPeek, MAX_HOME_MESSAGE, type Project } fr
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type Href, useRouter } from "expo-router";
 import { ArrowUp, ArrowUpRight, Check, CircleAlert, CircleCheck, CircleDashed, CirclePause, GitPullRequest, X } from "lucide-react-native";
-import { useState } from "react";
+import { type ComponentRef, useRef, useState } from "react";
 import { KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useSession } from "../../lib/session";
@@ -56,6 +56,8 @@ export function ThreadSheet({ row, projects, onClose }: { row: LiveThreadRow; pr
       router.push((inApp[2] ? `/projects/${inApp[1]}/threads/${inApp[2]}` : `/projects/${inApp[1]}`) as Href);
     } else if (/^(https?|mailto|tel):/i.test(href)) void Linking.openURL(href).catch(() => {});
   };
+  const scroller = useRef<ComponentRef<typeof ScrollView>>(null);
+  const atEnd = useRef(true);
   const state: PeekState = peek?.state ?? thread.state;
   const steps = (peek?.plan?.steps ?? []).filter((s) => s.state !== "skipped");
   const top = steps.filter((s) => s.depth === 0);
@@ -108,7 +110,19 @@ export function ThreadSheet({ row, projects, onClose }: { row: LiveThreadRow; pr
             <X size={19} color={colors.muted} />
           </Pressable>
         </View>
-        <ScrollView style={{ flexGrow: 0, flexShrink: 1 }} contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
+        <ScrollView
+          ref={scroller}
+          style={{ flexGrow: 0, flexShrink: 1 }}
+          contentContainerStyle={styles.body}
+          keyboardShouldPersistTaps="handled"
+          scrollEventThrottle={100}
+          onScroll={(e) => {
+            const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+            atEnd.current = contentSize.height - contentOffset.y - layoutMeasurement.height < 48;
+          }}
+          // Like a thread, it opens on its newest messages and cards and stays there as they come in, unless the person scrolled up.
+          onContentSizeChange={() => atEnd.current && scroller.current?.scrollToEnd({ animated: false })}
+        >
           {!peek && !error && (
             <View style={{ paddingVertical: 24, alignItems: "center" }}>
               <Spinner size={20} color={colors.subtle} />
@@ -156,7 +170,16 @@ export function ThreadSheet({ row, projects, onClose }: { row: LiveThreadRow; pr
             ))}
           {pick.error && <Text style={styles.error}>{errorMessage(pick.error, t("common.error"))}</Text>}
         </ScrollView>
-        <ThreadReply projectId={project.id} threadId={thread.id} onSent={refresh} bottom={insets.bottom} />
+        <ThreadReply
+          projectId={project.id}
+          threadId={thread.id}
+          onSent={() => {
+            // Their message shows at the end: go there.
+            atEnd.current = true;
+            return refresh();
+          }}
+          bottom={insets.bottom}
+        />
       </KeyboardAvoidingView>
     </Modal>
   );

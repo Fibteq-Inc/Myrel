@@ -275,12 +275,23 @@ export function ThreadQuickWindow({ row, projects, onClose }: { row: LiveThreadR
     onSettled: refresh,
   });
 
+  // Like a thread, it opens on its newest messages and cards, and stays there as they come in, unless the
+  // person scrolled up to read.
+  const body = useRef<HTMLDivElement>(null);
+  const atEnd = useRef(true);
+  const toEnd = () => {
+    const el = body.current;
+    if (el && atEnd.current) el.scrollTop = el.scrollHeight;
+  };
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
     dialog.showModal();
+    // Shown only now, so only now does its body have a height to scroll.
+    toEnd();
     return () => dialog.close();
   }, []);
+  useLayoutEffect(toEnd, [peek]);
 
   const state: PeekState = peek?.state ?? thread.state;
   const steps = (peek?.plan?.steps ?? []).filter((s) => s.state !== "skipped");
@@ -339,7 +350,14 @@ export function ThreadQuickWindow({ row, projects, onClose }: { row: LiveThreadR
           <X size={17} aria-hidden="true" />
         </button>
       </header>
-      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3.5">
+      <div
+        ref={body}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+        }}
+        className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3.5"
+      >
         {!peek && !error && (
           <div className="flex justify-center py-10 text-subtle">
             <LoaderCircle size={20} className="animate-spin" aria-label={t("common.loading")} />
@@ -394,7 +412,15 @@ export function ThreadQuickWindow({ row, projects, onClose }: { row: LiveThreadR
         )}
         {pick.error && <p className="text-xs text-bad">{errorMessage(pick.error, t)}</p>}
       </div>
-      <ThreadReply projectId={project.id} threadId={thread.id} onSent={refresh} />
+      <ThreadReply
+        projectId={project.id}
+        threadId={thread.id}
+        onSent={() => {
+          // Their message shows at the end: go there.
+          atEnd.current = true;
+          return refresh();
+        }}
+      />
     </dialog>
   );
 }
