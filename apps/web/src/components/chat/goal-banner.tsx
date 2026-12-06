@@ -3,18 +3,34 @@ import { BUDGET_WARN, budgetShare, DEFAULT_GOAL_BUDGET, type Goal, GOAL_MAX_THRE
 import { Square, Target } from "lucide-react";
 import { useState } from "react";
 import { formatDateTime, useFormat } from "../../lib/format";
-import { Button, GhostButton } from "../../lib/ui";
+import { Button, GhostButton, Input } from "../../lib/ui";
 import { BudgetInputs } from "../budget-inputs";
 import { useConfirm } from "../ui/confirm";
 
+/** What a person edits a goal's done criterion to: the words, and the command that proves it (or none). */
+export type CriterionDraft = { text: string; command: string | null };
+
 /**
  * Above the project chat while a standing goal is open: what the coordinator keeps working toward
- * by itself, until when, and a way for any member to stop it.
+ * by itself, until when, what counts as done (and how its check went), and a way for any member to stop it.
  */
-export function GoalBanner({ goal, onStop, onBudget }: { goal: Goal; onStop: () => void; onBudget: (budget: UsageBudget | null) => void }) {
+export function GoalBanner({
+  goal,
+  onStop,
+  onBudget,
+  onCriterion,
+  onCheck,
+}: {
+  goal: Goal;
+  onStop: () => void;
+  onBudget: (budget: UsageBudget | null) => void;
+  onCriterion: (criterion: CriterionDraft | null) => void;
+  onCheck: () => void;
+}) {
   const { t, locale } = useI18n();
   const fmt = useFormat();
   const [draft, setDraft] = useState<UsageBudget | null>(null);
+  const [criterion, setCriterion] = useState<CriterionDraft | null>(null);
   const share = budgetShare(goal.budget, goal.spent);
   const used = goal.budget
     ? [
@@ -28,6 +44,23 @@ export function GoalBanner({ goal, onStop, onBudget }: { goal: Goal; onStop: () 
   const stop = async () => {
     if (await confirm({ title: t("goal.stopTitle"), body: t("goal.stopConfirm"), action: t("goal.stop") })) onStop();
   };
+  const editCriterion = () => setCriterion({ text: goal.criterion?.text ?? "", command: goal.criterion?.command ?? "" });
+  const saveCriterion = () => {
+    if (!criterion?.text.trim()) return;
+    onCriterion({ text: criterion.text.trim(), command: criterion.command?.trim() || null });
+    setCriterion(null);
+  };
+  const check = goal.check;
+  const checkAt = check ? formatDateTime(check.at, locale) : "";
+  const checkLine = !goal.criterion?.command
+    ? null
+    : !check
+      ? t("goal.checkNone")
+      : !check.ran
+        ? t("goal.checkNotRun", { reason: check.output })
+        : check.passed
+          ? t("goal.checkPassed", { time: checkAt })
+          : t("goal.checkFailed", { time: checkAt });
   return (
     <div className="flex items-start gap-3 rounded-xl border border-line bg-raised px-3.5 py-2.5 text-[13px]">
       <Target size={16} className="mt-0.5 shrink-0 text-accent" aria-hidden="true" />
@@ -36,6 +69,11 @@ export function GoalBanner({ goal, onStop, onBudget }: { goal: Goal; onStop: () 
         <p className="line-clamp-2 text-subtle" title={goal.text}>
           {goal.text}
         </p>
+        {goal.criterion && (
+          <p className="mt-0.5 line-clamp-2 text-subtle" title={goal.criterion.text}>
+            {t("goal.done", { text: goal.criterion.text })}
+          </p>
+        )}
         <p className="mt-0.5 text-xs text-muted">
           {t("goal.threads", { count: String(goal.threads), max: String(GOAL_MAX_THREADS) })}
           {used && (
@@ -53,6 +91,65 @@ export function GoalBanner({ goal, onStop, onBudget }: { goal: Goal; onStop: () 
             </>
           )}
         </p>
+        {goal.criterion?.command && (
+          <p className="mt-0.5 text-xs text-muted">
+            <code className="rounded bg-hover px-1">{goal.criterion.command}</code>
+            {!goal.criterion.approved && <> · {t("goal.checkWaiting")}</>}
+            {checkLine && (
+              <>
+                {" · "}
+                <span className={check?.ran && !check.passed ? "text-warn" : undefined}>{checkLine}</span>
+              </>
+            )}
+            {goal.criterion.approved && !criterion && (
+              <>
+                {" · "}
+                <button type="button" onClick={onCheck} className="rounded text-link hover:underline">
+                  {t("goal.checkNow")}
+                </button>
+              </>
+            )}
+          </p>
+        )}
+        {!criterion && (
+          <p className="mt-0.5 text-xs text-muted">
+            <button type="button" onClick={editCriterion} className="rounded text-link hover:underline">
+              {goal.criterion ? t("goal.criterionEdit") : t("goal.criterionAdd")}
+            </button>
+          </p>
+        )}
+        {criterion && (
+          <div className="mt-2 max-w-md space-y-2">
+            <label className="block space-y-1">
+              <span className="block text-xs text-muted">{t("goal.criterionText")}</span>
+              <Input value={criterion.text} onChange={(e) => setCriterion({ ...criterion, text: e.target.value })} />
+            </label>
+            <label className="block space-y-1">
+              <span className="block text-xs text-muted">{t("goal.criterionCommand")}</span>
+              <Input value={criterion.command ?? ""} onChange={(e) => setCriterion({ ...criterion, command: e.target.value })} />
+            </label>
+            <p className="text-xs text-muted">{t("goal.criterionHint")}</p>
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" disabled={!criterion.text.trim()} onClick={saveCriterion}>
+                {t("goal.criterionSave")}
+              </Button>
+              {goal.criterion && (
+                <GhostButton
+                  type="button"
+                  onClick={() => {
+                    onCriterion(null);
+                    setCriterion(null);
+                  }}
+                >
+                  {t("goal.criterionRemove")}
+                </GhostButton>
+              )}
+              <GhostButton type="button" onClick={() => setCriterion(null)}>
+                {t("common.cancel")}
+              </GhostButton>
+            </div>
+          </div>
+        )}
         {draft && (
           <div className="mt-2 max-w-sm space-y-2">
             <BudgetInputs value={draft} onChange={setDraft} />

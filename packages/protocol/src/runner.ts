@@ -215,6 +215,7 @@ export const RunnerFeature = z.enum([
   "coordinator",
   "mkdir",
   "claude-manage",
+  "goal-check",
 ]);
 
 /**
@@ -559,6 +560,19 @@ export const RunnerToServer = z.discriminatedUnion("type", [
   z.object({ type: z.literal("update.accepted"), requestId: RunnerRequestId, update: RunnerUpdateState }),
   /** How an update goes on; null once there is nothing to show any more. */
   z.object({ type: z.literal("update.status"), update: RunnerUpdateState.nullable() }),
+  /**
+   * Answers "goal.check": how a standing goal's check command ended (feature "goal-check"). `ran` is
+   * false when nothing could be run (no git repository, a branch that would not merge).
+   */
+  z.object({
+    type: z.literal("goal.check"),
+    requestId: RunnerRequestId,
+    ran: z.boolean(),
+    passed: z.boolean(),
+    code: z.number().int().nullable(),
+    output: z.string().max(20_000),
+    ref: z.string().max(300),
+  }),
   /** Answers "task.steer": whether the running CLI took the message (feature "steer"). */
   z.object({ type: z.literal("task.steered"), requestId: RunnerRequestId, taken: z.boolean() }),
   // Answers to the server's SSH requests (feature "ssh"); never a private key or a passphrase.
@@ -679,6 +693,19 @@ export const ServerToRunner = z.discriminatedUnion("type", [
     folders: z.array(z.string().min(1).max(1024)).min(1).max(51),
     threadId: ThreadId.optional(),
     worktrees: z.boolean().optional(),
+  }),
+  /**
+   * Run a standing goal's check command (feature "goal-check"): in a throwaway worktree of the
+   * repository's default branch with `branches` merged in, inside the project's folder `folder`.
+   * Answered with "goal.check".
+   */
+  z.object({
+    type: z.literal("goal.check"),
+    requestId: RunnerRequestId,
+    folder: z.string().min(1).max(1024),
+    branches: z.array(z.string().min(1).max(200)).max(60),
+    command: z.string().min(1).max(500),
+    timeoutSec: z.number().int().positive().max(900),
   }),
   /** Change some of the runner's settings (feature "settings"). Answered with "settings". */
   z.object({ type: z.literal("settings.set"), requestId: RunnerRequestId, settings: RunnerSettingsInput }),

@@ -282,6 +282,7 @@ export class RunnerAgent extends Agent<Env> {
       case "claude.cancelled":
       case "claude.settings":
       case "task.steered":
+      case "goal.check":
       case "ssh.key":
       case "ssh.keylist":
       case "ssh.hostkeylist":
@@ -491,6 +492,21 @@ export class RunnerAgent extends Agent<Env> {
     return { ok: true, file };
   }
 
+  /**
+   * Runs a standing goal's check command on the computer (feature "goal-check"): in a throwaway
+   * worktree of the repository's default branch with the goal's branches merged in, so the goal can
+   * tell whether it is done without anyone merging a pull request. Callable over RPC.
+   */
+  async runGoalCheck(input: { folder: string; branches: string[]; command: string; timeoutSec: number }): Promise<
+    RunnerResult<{ ran: boolean; passed: boolean; code: number | null; output: string; ref: string }>
+  > {
+    const answer = await this.ask({ type: "goal.check", ...input }, "goal-check", input.timeoutSec * 1000 + 30_000);
+    if (answer.ok === false) return answer;
+    if (answer.type !== "goal.check") return { ok: false, reason: "Unexpected answer from the computer." };
+    const { type: _t, requestId: _r, ...result } = answer;
+    return { ok: true, ...result };
+  }
+
   /** Shares or stops sharing a folder on the computer. Callable over RPC. */
   async setShared(path: string, shared: boolean): Promise<RunnerResult<{ folders: RunnerFolder[] }>> {
     const answer = await this.ask({ type: shared ? "folder.share" : "folder.unshare", path });
@@ -639,7 +655,9 @@ export class RunnerAgent extends Agent<Env> {
                     ? "Update myrel-runner on this computer to make new folders from here (npx myrel-runner@latest update)."
                     : feature === "claude-manage"
                       ? "Update myrel-runner on this computer to manage Claude Code accounts and settings from here (npx myrel-runner@latest update)."
-                      : "Update myrel-runner on this computer to add folders from here (npx myrel-runner@latest update).",
+                      : feature === "goal-check"
+                        ? "Update myrel-runner on this computer to run a goal's check command from here (npx myrel-runner@latest update)."
+                        : "Update myrel-runner on this computer to add folders from here (npx myrel-runner@latest update).",
       };
     }
     const requestId = crypto.randomUUID();

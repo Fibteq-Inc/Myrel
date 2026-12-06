@@ -4,13 +4,13 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
 import { coordinatorPrompt, fitCoordinatorPrompt } from "../src/agents/coordinator";
 import type { ProjectAgent } from "../src/agents/project-agent";
-import { agentProject, api, type Play, signUp, until } from "./fake-agent";
+import { agentProject, api, type Play, resetFakeGoalCheck, setFakeGoalCheck, signUp, until } from "./fake-agent";
 import { type FakeRequest, resetFakeModel, setFakeModel } from "./fake-llm";
 
 /** A project whose threads are worked by `play`, and a socket listening to it. */
-async function setup(play: Play = () => {}) {
+async function setup(play: Play = () => {}, opts?: Parameters<typeof agentProject>[2]) {
   const token = await signUp();
-  const computer = await agentProject(token, play);
+  const computer = await agentProject(token, play, opts);
   const project: Project = computer.project;
 
   const ws = (await api(`/api/projects/${project.id}/ws?token=${encodeURIComponent(token)}`, {
@@ -27,7 +27,10 @@ const call = (name: string, input: unknown) => ({ id: crypto.randomUUID(), name,
 const isCoordinator = (r: FakeRequest) => r.system.includes("coordinator of a shared project chat");
 const newMessageId = (prompt: string) => /\[(cmsg_[0-9A-Z]{26})\][^\n]*· NEW/.exec(prompt)?.[1];
 
-afterEach(resetFakeModel);
+afterEach(() => {
+  resetFakeModel();
+  resetFakeGoalCheck();
+});
 
 describe("coordinator and thread agent", () => {
   it("routes an ask into a thread whose agent answers there", async () => {
@@ -1085,6 +1088,180 @@ describe("coordinator and thread agent", () => {
     await agent.coordinatorTurn();
     expect(await agent.getGoal()).toBeNull();
     expect((await chat()).map((m: Message) => m.body)).toContain("İki bölüm de bitti.");
+    ws.close();
+  }, 30_000);
+
+  it("asks the person before running a goal's check command, then ends the goal as reached once it passes", async () => {
+    let started = false;
+    let ending: "reached" | null = null;
+    setFakeModel((req) => {
+      if (!isCoordinator(req)) return { text: "", toolCalls: [] };
+      const id = newMessageId(req.prompt);
+      // Only the ask itself opens the goal; the taps on its cards are new messages too.
+      if (id && !started) {
+        started = true;
+        return {
+          text: "",
+          toolCalls: [
+            call("set_goal", {
+              message_id: id,
+              goal: "Sabaha kadar devam et, işi bitir.",
+              line: "Sabaha kadar devam ediyorum.",
+              criterion: "Testler geçmeli.",
+              check_command: "pnpm test",
+            }),
+          ],
+        };
+      }
+      if (!ending || req.turns > 1) return { text: "", toolCalls: [] };
+      return { text: "", toolCalls: [call("finish_goal", { summary: "Bitti.", outcome: ending })] };
+    });
+    const { ws, agent } = await setup();
+    const chat = async () => (await agent.getMessagesAfter(0)).messages.filter((m: Message) => m.threadId === null);
+    ws.send(JSON.stringify({ type: "message.send", body: "Sabaha kadar devam et; bitti sayılması için testler geçmeli (pnpm test)" }));
+    const goal = await until(async () => {
+      const g = await agent.getGoal();
+      return g?.criterion?.command === "pnpm test" ? g : null;
+    }, "the goal with its criterion");
+    // The command waits for the person: nothing ran on their computer yet.
+    expect(goal.criterion).toMatchObject({ text: "Testler geçmeli.", command: "pnpm test", approved: false });
+    expect(goal.check).toBeNull();
+    const card = (await chat()).find((m: Message) => decisionsIn(m.body).length > 0)!;
+    expect(decisionsIn(card.body)[0]!.question).toBe("Kontrol komutu çalıştırılsın mı?");
+
+    ws.send(JSON.stringify({ type: "message.send", body: "Çalıştır", pick: { messageId: card.id, card: 0 } }));
+    const checked = await until(async () => {
+      const g = await agent.getGoal();
+      return g?.check?.passed ? g : null;
+    }, "the check to pass");
+    expect(checked.criterion).toMatchObject({ approved: true });
+    expect(checked.check).toMatchObject({ ran: true, passed: true, code: 0 });
+    expect((await chat()).map((m: Message) => m.body)).toContain("Kontrol komutu onaylandı: `pnpm test`.");
+
+    // The coordinator may call it reached: the server runs the command again, and it passes.
+    ending = "reached";
+    ws.send(JSON.stringify({ type: "message.send", body: "Durum nedir?" }));
+    await agent.coordinatorTurn();
+    await until(async () => (await agent.getGoal()) === null || null, "the goal to end");
+    expect((await chat()).map((m: Message) => m.body)).toContain("Bitti.");
+    ws.close();
+  }, 30_000);
+
+  it("refuses to call a goal reached while its check command fails, and asks the person after three failures", async () => {
+    setFakeGoalCheck({ passed: false, code: 1, output: "1 test failed" });
+    let started = false;
+    let ending: "reached" | "gave_up" | null = null;
+    setFakeModel((req) => {
+      if (!isCoordinator(req)) return { text: "", toolCalls: [] };
+      const id = newMessageId(req.prompt);
+      // Only the ask itself opens the goal; the taps on its cards are new messages too.
+      if (id && !started) {
+        started = true;
+        return {
+          text: "",
+          toolCalls: [
+            call("set_goal", {
+              message_id: id,
+              goal: "Keep going until the tests pass.",
+              line: "Devam ediyorum.",
+              criterion: "The tests pass.",
+              check_command: "pnpm test",
+            }),
+          ],
+        };
+      }
+      if (!ending || req.turns > 1) return { text: "", toolCalls: [] };
+      return { text: "", toolCalls: [call("finish_goal", { summary: ending === "reached" ? "Bitti." : "Vazgeçtim.", outcome: ending })] };
+    });
+    const { ws, agent } = await setup();
+    const chat = async () => (await agent.getMessagesAfter(0)).messages.filter((m: Message) => m.threadId === null);
+    ws.send(JSON.stringify({ type: "message.send", body: "Keep going until the tests pass (pnpm test)" }));
+    await until(async () => {
+      const g = await agent.getGoal();
+      return g?.criterion?.command === "pnpm test" ? g : null;
+    }, "the goal with its criterion");
+    const card = (await chat()).find((m: Message) => decisionsIn(m.body).length > 0)!;
+    ws.send(JSON.stringify({ type: "message.send", body: "Run it", pick: { messageId: card.id, card: 0 } }));
+    await until(async () => {
+      const g = await agent.getGoal();
+      return g?.fails === 1 ? g : null;
+    }, "the first failed check");
+    // Two more runs, asked for from the banner, make three in a row: the person is asked what to do.
+    for (const fails of [2, 3]) {
+      ws.send(JSON.stringify({ type: "goal.check" }));
+      await until(async () => {
+        const g = await agent.getGoal();
+        return g?.fails === fails ? g : null;
+      }, `failed check ${fails}`);
+    }
+    const failsCard = (await chat()).filter((m: Message) => decisionsIn(m.body).length > 0).at(-1)!;
+    expect(decisionsIn(failsCard.body)[0]!.question).toBe("Should the goal go on?");
+
+    // Reached is the server's call: the command runs again, fails, and the goal stays open.
+    ending = "reached";
+    ws.send(JSON.stringify({ type: "message.send", body: "How is it going?" }));
+    await agent.coordinatorTurn();
+    expect(await agent.getGoal()).not.toBeNull();
+    expect((await chat()).map((m: Message) => m.body)).not.toContain("Bitti.");
+
+    // Giving up is allowed, and ends it.
+    ending = "gave_up";
+    ws.send(JSON.stringify({ type: "message.send", body: "And now?" }));
+    await agent.coordinatorTurn();
+    await until(async () => (await agent.getGoal()) === null || null, "the goal to end");
+    expect((await chat()).map((m: Message) => m.body)).toContain("Vazgeçtim.");
+    ws.close();
+  }, 30_000);
+
+  it("ends a goal as unverified when its check command cannot run on the computer", async () => {
+    let started = false;
+    let ending: "unverified" | null = null;
+    setFakeModel((req) => {
+      if (!isCoordinator(req)) return { text: "", toolCalls: [] };
+      const id = newMessageId(req.prompt);
+      // Only the ask itself opens the goal; the taps on its cards are new messages too.
+      if (id && !started) {
+        started = true;
+        return {
+          text: "",
+          toolCalls: [
+            call("set_goal", {
+              message_id: id,
+              goal: "Keep going until the tests pass.",
+              line: "Devam ediyorum.",
+              criterion: "The tests pass.",
+              check_command: "pnpm test",
+            }),
+          ],
+        };
+      }
+      if (!ending || req.turns > 1) return { text: "", toolCalls: [] };
+      return { text: "", toolCalls: [call("finish_goal", { summary: "Kontrol çalışmadı.", outcome: ending })] };
+    });
+    // A runner too old to run a goal's check command.
+    const { ws, agent } = await setup(() => {}, { features: ["folders", "cancel", "agent"] });
+    const chat = async () => (await agent.getMessagesAfter(0)).messages.filter((m: Message) => m.threadId === null);
+    ws.send(JSON.stringify({ type: "message.send", body: "Keep going until the tests pass (pnpm test)" }));
+    await until(async () => {
+      const g = await agent.getGoal();
+      return g?.criterion?.command === "pnpm test" ? g : null;
+    }, "the goal with its criterion");
+    const card = (await chat()).find((m: Message) => decisionsIn(m.body).length > 0)!;
+    ws.send(JSON.stringify({ type: "message.send", body: "Run it", pick: { messageId: card.id, card: 0 } }));
+    const checked = await until(async () => {
+      const g = await agent.getGoal();
+      return g?.check ? g : null;
+    }, "the check to be tried");
+    // Nothing ran, so it is not a failed check and the person is not asked about it.
+    expect(checked.check).toMatchObject({ ran: false, passed: false, code: null });
+    expect(checked.check!.output).toContain("Update myrel-runner");
+    expect(checked.fails).toBe(0);
+
+    ending = "unverified";
+    ws.send(JSON.stringify({ type: "message.send", body: "Durum nedir?" }));
+    await agent.coordinatorTurn();
+    await until(async () => (await agent.getGoal()) === null || null, "the goal to end");
+    expect((await chat()).map((m: Message) => m.body)).toContain("Kontrol çalışmadı.");
     ws.close();
   }, 30_000);
 

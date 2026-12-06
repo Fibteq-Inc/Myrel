@@ -107,7 +107,21 @@ describe("project state", () => {
   });
 
   it("keeps the standing goal from events, and from a sync only when the server sends one", () => {
-    const goal = { text: "Keep going.", until: now, createdBy: "u1", createdAt: now, wakes: 0, threads: 1, idle: 0, budget: null, spent: { tokens: 0, costMicros: 0 } };
+    const goal = {
+      text: "Keep going.",
+      until: now,
+      createdBy: "u1",
+      createdAt: now,
+      wakes: 0,
+      threads: 1,
+      idle: 0,
+      budget: null,
+      spent: { tokens: 0, costMicros: 0 },
+      criterion: null,
+      check: null,
+      fails: 0,
+      extraWakes: 0,
+    };
     const sync = { type: "sync.result" as const, messages: [], hasMore: false, threads: [], reactions: [], artifacts: [], routines: [] };
     let s = applyEvent(emptyProjectState, { type: "goal.updated", goal });
     expect(s.goal).toEqual(goal);

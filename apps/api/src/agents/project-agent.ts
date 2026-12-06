@@ -19,6 +19,9 @@ import {
   type CoordinatorFallback,
   type CoordinatorFallbackReason,
   type CreateRoutineInput,
+  type GoalCheck,
+  type GoalCriterion,
+  goalMaxWakes,
   createId,
   type DecisionPick,
   decisionsIn,
@@ -124,10 +127,27 @@ import { COORDINATOR_ID, MEMORY_UPKEEP_ID, ROUTINE_ID, SEEN_EMOJI, SYSTEM_ID, TH
 import type { VisualCheckRole } from "../checks/loop";
 import { CODE_REVIEW_ID, type CodeReviewRole } from "../checks/review";
 import { answerLine, relayLine } from "./relay-line";
-import { workspaceClis } from "../runners";
+import { getWorkspace, workspaceClis } from "../runners";
 import { clip, type HomeChatLine, type HomeProjectView, type HomeThreadLine, type HomeThreadView, type ProjectOpenCard } from "../home/view";
 import { type RoutineHost, routineTools } from "./routine-tools";
-import { GOAL_CHECK_SEC, GOAL_MAX_IDLE, GOAL_MAX_THREADS, GOAL_MAX_WAKES, type Goal, goalBudgetOut, type GoalHost, goalSpendText, goalTools } from "./goal";
+import { GOAL_CHECK_SEC, GOAL_MAX_IDLE, GOAL_MAX_THREADS, type Goal, goalBudgetOut, type GoalHost, goalSpendText, goalTools } from "./goal";
+import {
+  clipCheckOutput,
+  criterionAnswer,
+  criterionApprovedLine,
+  criterionCardMessage,
+  criterionDeclinedLine,
+  failsAnswer,
+  failsCardMessage,
+  failsMoreLine,
+  GOAL_CHECK_TIMEOUT_SEC,
+  GOAL_EXTRA_WAKES,
+  GOAL_MAX_FAILS,
+  goalCardForbiddenLine,
+  goalCheckable,
+  type GoalOutcome,
+  reachedRefused,
+} from "./goal-check";
 import { projectBudgets } from "../projects/budgets";
 
 /** Header the API Worker sets after authenticating a WebSocket upgrade. */
@@ -206,7 +226,20 @@ type GoalRow = {
   thread_ids: string;
   /** Its budget ran out and the coordinator was woken to end it. */
   budget_out: number;
+  /** JSON GoalCriterion, or null. */
+  criterion: string | null;
+  /** JSON GoalCheck, or null. */
+  check_result: string | null;
+  /** Checks in a row that ran and failed. */
+  fails: number;
+  /** JSON { id, kind }: the card in the project chat waiting for an answer, or null. */
+  card: string | null;
+  /** Automatic wakes a person allowed beyond GOAL_MAX_WAKES. */
+  extra_wakes: number;
 };
+
+/** The card a goal is waiting on: which message, and what it asks. */
+type GoalCard = { id: string; kind: "criterion" | "fails" };
 
 type RoutineRow = {
   id: string;
@@ -476,6 +509,16 @@ export class ProjectAgent extends Agent<Env> {
       this.sql`ALTER TABLE coordinator_goal ADD COLUMN thread_ids TEXT NOT NULL DEFAULT '[]'`;
       this.sql`ALTER TABLE coordinator_goal ADD COLUMN budget_out INTEGER NOT NULL DEFAULT 0`;
     }
+    // Added with mission mode: what "done" means (JSON GoalCriterion), its command's last result (JSON
+    // GoalCheck), checks in a row that failed, the card waiting for an answer (JSON {id, kind}) and
+    // the wakes a person allowed beyond the limit.
+    if (!this.sql<{ name: string }>`PRAGMA table_info(coordinator_goal)`.some((c) => c.name === "criterion")) {
+      this.sql`ALTER TABLE coordinator_goal ADD COLUMN criterion TEXT`;
+      this.sql`ALTER TABLE coordinator_goal ADD COLUMN check_result TEXT`;
+      this.sql`ALTER TABLE coordinator_goal ADD COLUMN fails INTEGER NOT NULL DEFAULT 0`;
+      this.sql`ALTER TABLE coordinator_goal ADD COLUMN card TEXT`;
+      this.sql`ALTER TABLE coordinator_goal ADD COLUMN extra_wakes INTEGER NOT NULL DEFAULT 0`;
+    }
     // Researches by Claude its threads ran (research/thread.ts): the project's research list.
     this.sql`CREATE TABLE IF NOT EXISTS researches (
       id TEXT PRIMARY KEY,
@@ -600,7 +643,10 @@ export class ProjectAgent extends Agent<Env> {
           send(connection, { type: "message.ack", clientId: event.clientId, messageId: message.id, seq: message.seq });
         }
         if (message.threadId) await this.threadMessageArrived(message, userId);
-        else await this.notifyCoordinator({ kind: "message", messageId: message.id });
+        else {
+          await this.goalCardAnswered(message, userId);
+          await this.notifyCoordinator({ kind: "message", messageId: message.id });
+        }
         return;
       }
       case "message.edit": {
@@ -707,6 +753,34 @@ export class ProjectAgent extends Agent<Env> {
           await this.notifyCoordinator({ kind: "goal", reason: "end" });
         }
         this.goalChanged();
+        return;
+      }
+      case "goal.criterion": {
+        const goal = this.getGoal();
+        if (!goal) return;
+        if (!(await this.mayAnswerGoal(userId, goal))) {
+          return send(connection, { type: "error", code: "forbidden", message: "Only the person who set the goal, or a project owner or admin, can change what counts as done." });
+        }
+        const input = event.criterion;
+        const command = input?.command?.trim() ? input.command.trim() : null;
+        // The command the person already approved stays approved; any other one waits for a new approval.
+        const criterion: GoalCriterion | null = input
+          ? { text: input.text, command, approved: !!command && command === goal.criterion?.command && !!goal.criterion.approved }
+          : null;
+        this.sql`UPDATE coordinator_goal SET criterion = ${criterion ? JSON.stringify(criterion) : null}, check_result = NULL, fails = 0, card = NULL WHERE id = 1`;
+        this.goalChanged();
+        if (!criterion?.command) return;
+        if (criterion.approved) await this.schedule(1, "goalCheckRun", { wake: null }, { idempotent: false });
+        else this.askGoalCard("criterion");
+        return;
+      }
+      case "goal.check": {
+        const goal = this.getGoal();
+        if (!goal) return;
+        if (!(await this.mayAnswerGoal(userId, goal))) {
+          return send(connection, { type: "error", code: "forbidden", message: "Only the person who set the goal, or a project owner or admin, can run its check." });
+        }
+        await this.schedule(1, "goalCheckRun", { wake: null }, { idempotent: false });
         return;
       }
       case "goal.stop": {
@@ -980,7 +1054,10 @@ export class ProjectAgent extends Agent<Env> {
     if (!pick) return { ok: false, error: "That card cannot be answered from here." };
     const message = this.sendMessage({ threadId: target.threadId, authorKind: "user", authorId: userId, body: option.label, pick });
     if (message.threadId) await this.threadMessageArrived(message, userId);
-    else await this.notifyCoordinator({ kind: "message", messageId: message.id });
+    else {
+      await this.goalCardAnswered(message, userId);
+      await this.notifyCoordinator({ kind: "message", messageId: message.id });
+    }
     return { ok: true };
   }
 
@@ -1024,7 +1101,10 @@ export class ProjectAgent extends Agent<Env> {
       this.ctx.storage.kv.put(HOME_WAITS_KEY, waits.slice(-HOME_WAITS_MAX));
     }
     if (threadId) await this.threadMessageArrived(message, userId);
-    else await this.notifyCoordinator({ kind: "message", messageId: message.id });
+    else {
+      await this.goalCardAnswered(message, userId);
+      await this.notifyCoordinator({ kind: "message", messageId: message.id });
+    }
     return { message, threadTitle: thread?.title ?? null };
   }
 
@@ -2197,8 +2277,12 @@ export class ProjectAgent extends Agent<Env> {
     this.sql`INSERT INTO coordinator_inbox (kind, payload) VALUES (${item.kind}, ${JSON.stringify(item)})`;
     // The last open thread finishing is an open goal's cue: the coordinator wakes with its full tools to start what is next.
     if (goal && !othersOpen) {
-      const wake: InboxItem = { kind: "goal", reason: "idle" };
-      this.sql`INSERT INTO coordinator_inbox (kind, payload) VALUES (${wake.kind}, ${JSON.stringify(wake)})`;
+      // With a check command it runs first, in a callback of its own that may take minutes, and the coordinator wakes with its result.
+      if (goalCheckable(goal)) await this.schedule(1, "goalCheckRun", { wake: "idle" }, { idempotent: false });
+      else {
+        const wake: InboxItem = { kind: "goal", reason: "idle" };
+        this.sql`INSERT INTO coordinator_inbox (kind, payload) VALUES (${wake.kind}, ${JSON.stringify(wake)})`;
+      }
     }
     // Threads still open may all sit idle, waiting on the coordinator: a look after this one tells.
     if (goal && othersOpen) await this.lookForIdle();
@@ -2256,6 +2340,10 @@ export class ProjectAgent extends Agent<Env> {
           idle: r.idle,
           budget: r.budget ? (JSON.parse(r.budget) as UsageBudget) : null,
           spent: { tokens: r.spent_tokens ?? 0, costMicros: r.spent_micros ?? 0 },
+          criterion: r.criterion ? (JSON.parse(r.criterion) as GoalCriterion) : null,
+          check: r.check_result ? (JSON.parse(r.check_result) as GoalCheck) : null,
+          fails: r.fails ?? 0,
+          extraWakes: r.extra_wakes ?? 0,
         }
       : null;
   }
@@ -2309,7 +2397,7 @@ export class ProjectAgent extends Agent<Env> {
 
   private goalHost(post: (body: string) => Message): GoalHost {
     return {
-      setGoal: async ({ messageId, text, until, line, budget }) => {
+      setGoal: async ({ messageId, text, until, line, budget, criterion }) => {
         const asked = this.getMessage(messageId);
         if (!asked || asked.threadId || asked.authorKind !== "user") {
           throw new Error(`${messageId} is not a person's project-chat message; set a goal only on a person's ask.`);
@@ -2317,22 +2405,174 @@ export class ProjectAgent extends Agent<Env> {
         const createdAt = new Date().toISOString();
         // Without one the person named, the project's goal budget (off by default).
         const limit = budget === undefined ? (await projectBudgets(this.env, this.name)).goal : budgetOrNull(budget);
-        this.sql`INSERT OR REPLACE INTO coordinator_goal (id, text, until_at, created_by, created_at, wakes, threads, idle, budget, spent_tokens, spent_micros, thread_ids, budget_out)
-          VALUES (1, ${text}, ${until.toISOString()}, ${asked.authorId}, ${createdAt}, 0, 0, 0, ${limit ? JSON.stringify(limit) : null}, 0, 0, '[]', 0)`;
+        // A command the person named is never run before they approve it on a card.
+        const done: GoalCriterion | null = criterion ? { text: criterion.text, command: criterion.command, approved: false } : null;
+        this.sql`INSERT OR REPLACE INTO coordinator_goal (id, text, until_at, created_by, created_at, wakes, threads, idle, budget, spent_tokens, spent_micros, thread_ids, budget_out, criterion, check_result, fails, card, extra_wakes)
+          VALUES (1, ${text}, ${until.toISOString()}, ${asked.authorId}, ${createdAt}, 0, 0, 0, ${limit ? JSON.stringify(limit) : null}, 0, 0, '[]', 0, ${done ? JSON.stringify(done) : null}, NULL, 0, NULL, 0)`;
         this.goalChanged();
         post(line);
+        if (done?.command) this.askGoalCard("criterion");
         // A look at its end time, and every half hour in case a wake was missed; a replaced goal's checks find nothing to do.
         await this.schedule(until, "goalCheck", { createdAt, repeat: false }, { idempotent: false });
         await this.schedule(GOAL_CHECK_SEC, "goalCheck", { createdAt, repeat: true }, { idempotent: false });
         return this.getGoal()!;
       },
-      finishGoal: async (summary) => {
-        if (!this.getGoal()) throw new Error("No goal is open.");
+      finishGoal: async (summary, outcome = "reached") => {
+        const goal = this.getGoal();
+        if (!goal) throw new Error("No goal is open.");
+        // Reached is the server's call when a command proves it: it runs again now, and must pass.
+        if (outcome === "reached" && goal.criterion?.command) {
+          const check = await this.runGoalCheck();
+          if (!check?.ran || !check.passed) throw new Error(reachedRefused(check));
+        }
         this.endGoal();
         post(summary);
       },
       defaultTimezone: this.defaultTimezone(),
     };
+  }
+
+  // ---- Mission mode: a done criterion and its check command ----------------------
+
+  /** Who may answer a goal's cards, change its criterion and run its check: who set it, or an owner or admin. */
+  private async mayAnswerGoal(userId: string, goal: Goal): Promise<boolean> {
+    return goal.createdBy === userId || (await this.managesProject(userId));
+  }
+
+  /** The goal's card waiting for an answer in the project chat, if any. */
+  private goalCard(): GoalCard | null {
+    const [row] = this.sql<Pick<GoalRow, "card">>`SELECT card FROM coordinator_goal WHERE id = 1`;
+    if (!row?.card) return null;
+    try {
+      return JSON.parse(row.card) as GoalCard;
+    } catch {
+      return null;
+    }
+  }
+
+  /** The language of the goal's cards: the person's own words decide, as for a thread's first folder question. */
+  private goalLanguage(goal: Goal): string {
+    return /[çğıöşüÇĞİÖŞÜ]/.test(goal.text) ? "tr" : "en";
+  }
+
+  /** Posts the goal's card in the project chat and remembers it as the one waiting for an answer. */
+  private askGoalCard(kind: GoalCard["kind"]) {
+    const goal = this.getGoal();
+    if (!goal) return;
+    const language = this.goalLanguage(goal);
+    const body = kind === "criterion" ? criterionCardMessage(goal.criterion!, language) : failsCardMessage(goal.check!, language);
+    const message = this.sendMessage({ threadId: null, authorKind: "agent", authorId: COORDINATOR_ID, body });
+    this.sql`UPDATE coordinator_goal SET card = ${JSON.stringify({ id: message.id, kind } satisfies GoalCard)} WHERE id = 1`;
+  }
+
+  /**
+   * A person's message in the project chat answers the goal's open card when it taps it, or its text is
+   * one of the card's options. The answer is acted on here, not by the coordinator: approving a command
+   * is what lets it run on the person's computer.
+   */
+  private async goalCardAnswered(message: Message, userId: string) {
+    if (message.threadId !== null || message.authorKind !== "user") return;
+    const goal = this.getGoal();
+    const card = this.goalCard();
+    if (!goal || !card) return;
+    const cardMessage = this.getMessage(card.id);
+    if (!cardMessage || cardMessage.threadId !== null) return;
+    const key = message.body.trim().toLocaleLowerCase("tr");
+    const tapped = message.pick?.messageId === card.id;
+    const typed = decisionsIn(cardMessage.body).some((d) => d.options.some((o) => o.label.trim().toLocaleLowerCase("tr") === key));
+    if (!tapped && !typed) return;
+    const language = this.goalLanguage(goal);
+    const say = (body: string) => this.sendMessage({ threadId: null, authorKind: "system", authorId: SYSTEM_ID, body });
+    if (!(await this.mayAnswerGoal(userId, goal))) {
+      say(goalCardForbiddenLine(language));
+      return;
+    }
+    if (card.kind === "criterion") {
+      const answer = criterionAnswer(message.body);
+      const criterion = goal.criterion;
+      if (!answer || !criterion?.command) return;
+      const next: GoalCriterion = answer === "approve" ? { ...criterion, approved: true } : { ...criterion, command: null, approved: false };
+      this.sql`UPDATE coordinator_goal SET criterion = ${JSON.stringify(next)}, card = NULL WHERE id = 1`;
+      this.goalChanged();
+      say(answer === "approve" ? criterionApprovedLine(criterion.command, language) : criterionDeclinedLine(language));
+      if (answer === "approve") await this.schedule(1, "goalCheckRun", { wake: null }, { idempotent: false });
+      return;
+    }
+    const answer = failsAnswer(message.body);
+    if (!answer) return;
+    if (answer === "stop") {
+      const { names } = await this.directory();
+      this.endGoal(`${names[userId] ?? "Someone"} stopped the standing goal. The coordinator no longer carries on by itself.`);
+      return;
+    }
+    this.sql`UPDATE coordinator_goal SET extra_wakes = extra_wakes + ${GOAL_EXTRA_WAKES}, card = NULL WHERE id = 1`;
+    this.goalChanged();
+    say(failsMoreLine(language));
+  }
+
+  /**
+   * A goal wake. With an approved check command the command runs first, in a scheduled callback that
+   * may take minutes, and the coordinator wakes with its result; without one it wakes right away.
+   */
+  private async wakeGoal(reason: "idle" | "end") {
+    const goal = this.getGoal();
+    if (reason === "idle" && goal && goalCheckable(goal)) {
+      await this.schedule(1, "goalCheckRun", { wake: reason }, { idempotent: false });
+      return;
+    }
+    await this.notifyCoordinator({ kind: "goal", reason });
+  }
+
+  /** Schedule callback: the goal's check command, then the wake it was to run before (if any). */
+  async goalCheckRun(payload: { wake: "idle" | "end" | null }): Promise<void> {
+    await this.runGoalCheck();
+    if (payload.wake && this.getGoal()) await this.notifyCoordinator({ kind: "goal", reason: payload.wake });
+  }
+
+  /**
+   * Runs the goal's check command on the computer that works on this project and keeps the result: in
+   * a throwaway worktree of the default branch with the goal's open pull requests merged in, so "done"
+   * does not wait for anyone to merge. Null when the goal has no approved command.
+   */
+  private async runGoalCheck(): Promise<GoalCheck | null> {
+    const goal = this.getGoal();
+    if (!goal || !goalCheckable(goal)) return null;
+    const command = goal.criterion!.command!;
+    const [row] = this.sql<Pick<GoalRow, "thread_ids">>`SELECT thread_ids FROM coordinator_goal WHERE id = 1`;
+    const threadIds = new Set(JSON.parse(row?.thread_ids ?? "[]") as string[]);
+    const pulls = await listPullRequests(this.env.DB, this.name).catch(() => [] as PullRequest[]);
+    const branches = [...new Set(pulls.filter((p) => p.state === "open" && threadIds.has(p.threadId)).map((p) => p.branch).filter((b) => b))];
+    const ref = `the default branch + ${branches.length} branch${branches.length === 1 ? "" : "es"}`;
+    const at = () => new Date().toISOString();
+    let check: GoalCheck;
+    const workspace = await getWorkspace(this.env, this.name);
+    if (!workspace) {
+      check = { at: at(), ran: false, passed: false, code: null, output: "No computer is connected to this project.", ref };
+    } else {
+      try {
+        const answer = await (await getAgentByName(this.env.RUNNER_AGENT, workspace.runnerId)).runGoalCheck({
+          folder: workspace.path,
+          branches,
+          command,
+          timeoutSec: GOAL_CHECK_TIMEOUT_SEC,
+        });
+        check = answer.ok
+          ? { at: at(), ran: answer.ran, passed: answer.passed, code: answer.code, output: clipCheckOutput(answer.output), ref: answer.ref || ref }
+          : { at: at(), ran: false, passed: false, code: null, output: answer.reason, ref };
+      } catch (err) {
+        check = { at: at(), ran: false, passed: false, code: null, output: err instanceof Error ? err.message : String(err), ref };
+      }
+    }
+    // A command that could not run is not a failed check: nothing was learned, and the person is not asked about it.
+    const fails = !check.ran || check.passed ? 0 : goal.fails + 1;
+    // The goal this ran for may be gone or replaced by now: its result belongs to that one only.
+    const [still] = this.sql<Pick<GoalRow, "created_at">>`SELECT created_at FROM coordinator_goal WHERE id = 1`;
+    if (still?.created_at !== goal.createdAt) return check;
+    this.sql`UPDATE coordinator_goal SET check_result = ${JSON.stringify(check)}, fails = ${fails} WHERE id = 1`;
+    this.goalChanged();
+    // Checks that keep failing are the person's call: stop, or allow more wakes.
+    if (check.ran && !check.passed && fails >= GOAL_MAX_FAILS && !this.goalCard()) this.askGoalCard("fails");
+    return check;
   }
 
   /** Schedule callback: the goal's end time came, or its fallback look while no thread is open. */
@@ -2344,7 +2584,7 @@ export class ProjectAgent extends Agent<Env> {
       return;
     }
     if (!payload.repeat) return;
-    if (await this.goalStalled()) await this.notifyCoordinator({ kind: "goal", reason: "idle" });
+    if (await this.goalStalled()) await this.wakeGoal("idle");
     await this.schedule(GOAL_CHECK_SEC, "goalCheck", payload, { idempotent: false });
   }
 
@@ -2381,7 +2621,7 @@ export class ProjectAgent extends Agent<Env> {
     if (!idle) return;
     const waiting = idle.filter((t) => !threadWaitsOnPerson(t));
     if (this.openGoal()) {
-      if (idle.length === 0 || waiting.length > 0) await this.notifyCoordinator({ kind: "goal", reason: "idle" });
+      if (idle.length === 0 || waiting.length > 0) await this.wakeGoal("idle");
       return;
     }
     await this.wakeForStall(waiting);
@@ -2444,7 +2684,7 @@ export class ProjectAgent extends Agent<Env> {
     if (wakes.length === 0 || !goal) return null;
     this.sql`UPDATE coordinator_goal SET wakes = wakes + 1 WHERE id = 1`;
     this.goalChanged();
-    const over = wakes.includes("end") || Date.parse(goal.until) <= Date.now() || goal.wakes + 1 >= GOAL_MAX_WAKES || goalBudgetOut(goal);
+    const over = wakes.includes("end") || Date.parse(goal.until) <= Date.now() || goal.wakes + 1 >= goalMaxWakes(goal) || goalBudgetOut(goal);
     return over ? "end" : "idle";
   }
 
@@ -2900,7 +3140,7 @@ export class ProjectAgent extends Agent<Env> {
       },
       startThread: async ({ rootMessageId, title, brief, ack, projectAck, cli, runner }) => {
         const goal = this.openGoal();
-        if (goal && (goal.threads >= GOAL_MAX_THREADS || goal.wakes >= GOAL_MAX_WAKES || goalBudgetOut(goal))) {
+        if (goal && (goal.threads >= GOAL_MAX_THREADS || goal.wakes >= goalMaxWakes(goal) || goalBudgetOut(goal))) {
           throw new Error("The standing goal reached its limit. Start no more threads for it; call finish_goal with a summary for the person.");
         }
         const threadId = createId("thread");

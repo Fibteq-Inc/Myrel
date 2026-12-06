@@ -409,6 +409,10 @@ export async function startRunner(opts: StartOptions = {}): Promise<RunnerHandle
         : await claudeSettings.write(config, frame);
       return send({ type: "claude.settings", requestId, ...file });
     }
+    // Not built yet: this runner does not say it has the "goal-check" feature, so Myrel never asks.
+    if (frame.type === "goal.check") {
+      return send({ type: "request.failed", requestId: frame.requestId, message: "This runner does not run a goal's check command yet. Update myrel-runner." });
+    }
     config = await loadConfig();
     if (frame.type === "settings.set") {
       applySettings(config, frame.settings);
