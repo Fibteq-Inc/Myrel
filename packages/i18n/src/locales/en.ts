@@ -392,6 +392,7 @@ export const en = {
   "goal.checkFailed": "Check failed {time}",
   "goal.checkNotRun": "Check could not run: {reason}",
   "goal.checkNone": "No check ran yet",
+  "goal.checkRunning": "check running…",
   "goal.checkNow": "Check now",
   "goal.criterionAdd": "Add a done criterion",
   "goal.criterionEdit": "Edit",

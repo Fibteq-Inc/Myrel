@@ -260,6 +260,11 @@ export class RunnerAgent extends Agent<Env> {
         await this.finish(task, frame.ok, frame.result, frame.cancelled);
         return;
       }
+      case "goal.check": {
+        const { type: _t, requestId, ...result } = frame;
+        void this.finishGoalCheck(requestId, result);
+        return;
+      }
       case "folders":
         // Saved now, so the web app sees the change as soon as its request returns.
         await this.saveInfo({ folders: frame.folders });
@@ -282,7 +287,6 @@ export class RunnerAgent extends Agent<Env> {
       case "claude.cancelled":
       case "claude.settings":
       case "task.steered":
-      case "goal.check":
       case "ssh.key":
       case "ssh.keylist":
       case "ssh.hostkeylist":
@@ -492,19 +496,54 @@ export class RunnerAgent extends Agent<Env> {
     return { ok: true, file };
   }
 
+  /** Goal checks waiting for the computer's answer, by request id. */
+  private goalChecks = new Map<string, { projectId: string; timer: ReturnType<typeof setTimeout> }>();
+
   /**
-   * Runs a standing goal's check command on the computer (feature "goal-check"): in a throwaway
+   * Starts a standing goal's check command on the computer (feature "goal-check"): in a throwaway
    * worktree of the repository's default branch with the goal's branches merged in, so the goal can
-   * tell whether it is done without anyone merging a pull request. Callable over RPC.
+   * tell whether it is done without anyone merging a pull request. It returns at once: the command
+   * may run for minutes, and nothing may wait for it here. The answer reaches the project's agent as
+   * goalCheckDone, also when the computer does not answer in time. Callable over RPC.
    */
-  async runGoalCheck(input: { folder: string; branches: string[]; command: string; timeoutSec: number }): Promise<
-    RunnerResult<{ ran: boolean; passed: boolean; code: number | null; output: string; ref: string }>
-  > {
-    const answer = await this.ask({ type: "goal.check", ...input }, "goal-check", input.timeoutSec * 1000 + 30_000);
-    if (answer.ok === false) return answer;
-    if (answer.type !== "goal.check") return { ok: false, reason: "Unexpected answer from the computer." };
-    const { type: _t, requestId: _r, ...result } = answer;
-    return { ok: true, ...result };
+  async startGoalCheck(input: {
+    projectId: string;
+    folder: string;
+    branches: string[];
+    command: string;
+    timeoutSec: number;
+  }): Promise<{ ok: true } | { ok: false; reason: string }> {
+    const [connection] = this.getConnections();
+    if (!connection) return { ok: false, reason: "The computer is offline. Start myrel-runner on it first." };
+    const [row] = await createDb(this.env.DB)
+      .select({ info: schema.runners.info })
+      .from(schema.runners)
+      .where(eq(schema.runners.id, this.name));
+    if (!parseInfo(row?.info ?? null)?.features.includes("goal-check")) {
+      return { ok: false, reason: "Update myrel-runner on this computer to run a goal's check command from here (npx myrel-runner@latest update)." };
+    }
+    const { projectId, ...frame } = input;
+    const requestId = crypto.randomUUID();
+    const timer = setTimeout(
+      () => void this.finishGoalCheck(requestId, { ran: false, passed: false, code: null, output: "The computer did not answer in time.", ref: "" }),
+      input.timeoutSec * 1000 + 30_000,
+    );
+    this.goalChecks.set(requestId, { projectId, timer });
+    send(connection, { type: "goal.check", requestId, ...frame });
+    return { ok: true };
+  }
+
+  /** A goal check the computer answered (or never did): pass it on to the project that started it. */
+  private async finishGoalCheck(requestId: string, result: { ran: boolean; passed: boolean; code: number | null; output: string; ref: string }) {
+    const pending = this.goalChecks.get(requestId);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    this.goalChecks.delete(requestId);
+    try {
+      await (await getAgentByName(this.env.PROJECT_AGENT, pending.projectId)).goalCheckDone(result);
+    } catch (err) {
+      console.error("passing a goal check result on failed", err);
+    }
   }
 
   /** Shares or stops sharing a folder on the computer. Callable over RPC. */

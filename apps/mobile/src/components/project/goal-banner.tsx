@@ -21,12 +21,18 @@ export function GoalBanner({
   onBudget,
   onCriterion,
   onCheck,
+  canEdit,
+  canCommand,
 }: {
   goal: Goal;
   onStop: () => void;
   onBudget: (budget: UsageBudget | null) => void;
   onCriterion: (criterion: CriterionDraft | null) => void;
   onCheck: () => void;
+  /** The person who set the goal, or an owner or admin: they may change what counts as done and run the check. */
+  canEdit: boolean;
+  /** The person who set the goal: only they name the command, since it runs on their computer. */
+  canCommand: boolean;
 }) {
   const { t, locale } = useI18n();
   const colors = useColors();
@@ -79,14 +85,19 @@ export function GoalBanner({
             {!goal.criterion.approved ? ` · ${t("goal.checkWaiting")}` : ""}
           </Text>
         )}
-        {checkLine && <Text style={[styles.meta, check?.ran && !check.passed && { color: colors.warn }]}>{checkLine}</Text>}
+        {goal.checking && <Text style={styles.meta}>{t("goal.checkRunning")}</Text>}
+        {checkLine && (
+          <Text numberOfLines={2} style={[styles.meta, check?.ran && !check.passed && { color: colors.warn }]}>
+            {checkLine}
+          </Text>
+        )}
         <View style={styles.links}>
-          {goal.criterion?.command && goal.criterion.approved && !criterion && (
-            <Pressable accessibilityRole="button" onPress={onCheck} hitSlop={8}>
-              <Text style={styles.link}>{t("goal.checkNow")}</Text>
+          {canEdit && goal.criterion?.command && goal.criterion.approved && !criterion && (
+            <Pressable accessibilityRole="button" disabled={goal.checking} onPress={onCheck} hitSlop={8}>
+              <Text style={[styles.link, goal.checking && { color: colors.muted }]}>{t("goal.checkNow")}</Text>
             </Pressable>
           )}
-          {!criterion && (
+          {canEdit && !criterion && (
             <Pressable
               accessibilityRole="button"
               onPress={() => setCriterion({ text: goal.criterion?.text ?? "", command: goal.criterion?.command ?? "" })}
@@ -100,20 +111,26 @@ export function GoalBanner({
           <View style={{ marginTop: 6, gap: 8 }}>
             <Text style={styles.meta}>{t("goal.criterionText")}</Text>
             <Input value={criterion.text} onChangeText={(text) => setCriterion({ ...criterion, text })} accessibilityLabel={t("goal.criterionText")} />
-            <Text style={styles.meta}>{t("goal.criterionCommand")}</Text>
-            <Input
-              value={criterion.command ?? ""}
-              onChangeText={(command) => setCriterion({ ...criterion, command })}
-              autoCapitalize="none"
-              autoCorrect={false}
-              accessibilityLabel={t("goal.criterionCommand")}
-            />
-            <Text style={styles.meta}>{t("goal.criterionHint")}</Text>
+            {canCommand && (
+              <>
+                <Text style={styles.meta}>{t("goal.criterionCommand")}</Text>
+                <Input
+                  value={criterion.command ?? ""}
+                  onChangeText={(command) => setCriterion({ ...criterion, command })}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  accessibilityLabel={t("goal.criterionCommand")}
+                />
+                <Text style={styles.meta}>{t("goal.criterionHint")}</Text>
+              </>
+            )}
             <View style={styles.links}>
               <Button
                 disabled={!criterion.text.trim()}
                 onPress={() => {
-                  onCriterion({ text: criterion.text.trim(), command: criterion.command?.trim() || null });
+                  // Someone who may not name a command keeps the one there is, if any.
+                  const command = canCommand ? criterion.command?.trim() || null : (goal.criterion?.command ?? null);
+                  onCriterion({ text: criterion.text.trim(), command });
                   setCriterion(null);
                 }}
               >

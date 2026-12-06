@@ -61,14 +61,20 @@ export function mcp(start: TaskStart, body: unknown, bearer = start.agent!.token
 type GoalCheckAnswer = { ran: boolean; passed: boolean; code: number | null; output: string; ref: string };
 const PASSING: GoalCheckAnswer = { ran: true, passed: true, code: 0, output: "All checks passed.", ref: "origin/main + 1 branch" };
 let goalCheck: GoalCheckAnswer = PASSING;
+let goalCheckDelay = 0;
 
-/** Makes the fake computer's next answers to "goal.check" pass or fail; resetFakeGoalCheck passes again. */
-export function setFakeGoalCheck(answer: Partial<GoalCheckAnswer>) {
+/**
+ * Makes the fake computer's next answers to "goal.check" pass or fail, after `delayMs` (a command
+ * that takes a while); resetFakeGoalCheck passes again, at once.
+ */
+export function setFakeGoalCheck(answer: Partial<GoalCheckAnswer>, delayMs = 0) {
   goalCheck = { ...PASSING, ...answer };
+  goalCheckDelay = delayMs;
 }
 
 export function resetFakeGoalCheck() {
   goalCheck = PASSING;
+  goalCheckDelay = 0;
 }
 
 /** Fake computers' connections still open (see closeRunners). */
@@ -122,7 +128,9 @@ export async function agentProject(
     const frame = JSON.parse(e.data as string) as ServerToRunner;
     frames.push(frame);
     if (frame.type === "goal.check") {
-      send({ type: "goal.check", requestId: frame.requestId, ...goalCheck });
+      const answer = { type: "goal.check", requestId: frame.requestId, ...goalCheck };
+      if (goalCheckDelay) setTimeout(() => send(answer), goalCheckDelay);
+      else send(answer);
       return;
     }
     if (frame.type !== "task.start" || !frame.agent) return;

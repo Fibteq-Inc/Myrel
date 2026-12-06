@@ -1,4 +1,5 @@
-import { budgetShare, type Goal, goalMaxWakes, GOAL_MAX_THREADS, GOAL_MAX_WAKES, nextCronRun, Timestamp, type UsageBudget } from "@myrel/protocol";
+import { budgetShare, type Goal, GOAL_COMMAND_PATTERN, goalMaxWakes, GOAL_MAX_THREADS, GOAL_MAX_WAKES, nextCronRun, Timestamp, type UsageBudget } from "@myrel/protocol";
+import { wrapExternal } from "./external";
 import type { GoalOutcome } from "./goal-check";
 import { spendText } from "./thread-budget";
 import { z } from "zod";
@@ -22,7 +23,7 @@ export function defaultGoalUntil(timezone: string, now: Date): Date {
   return nextCronRun("0 8 * * *", timezone, now) ?? new Date(now.getTime() + 12 * 60 * 60 * 1000);
 }
 
-export const GOAL_GUIDE = `Standing goals: when a person asks you to keep going on your own for a while ("sabaha kadar devam et, işi bitir", "keep at it until it is done", "work through the night"), call set_goal on their message, in the same turn as starting the first threads. Without a goal you are only woken by new messages, so the work would stop once the first threads finish. While a goal is open, you are woken when no thread works any more: the last open thread finished, or every open one sits idle with no turn running (and on a check every half hour): give each idle thread that waits on you what it waits for, look at what the finished threads delivered and what the goal still needs, then start the next piece of work (post one line naming it with post_message, then start_thread on that post) or, when the goal is reached or nothing useful is left, call finish_goal with a short summary for the person. When the person says what counts as done, pass it as criterion in their words, and check_command only when they named one (never invent a command: it runs on their computer, and only after they approve it on a card). With a check command, Myrel runs it before each wake and finish_goal(reached) is refused unless it passes: end with outcome reached when it passed, unverified when it could not run, gave_up when it ran and failed and you stop trying. Never set a goal on your own initiative, only on a person's ask. A person saying stop ends it with finish_goal. A goal approves nothing: irreversible steps (deploys, merges, sending outside the project, spending) still need the person in the thread.`;
+export const GOAL_GUIDE = `Standing goals: when a person asks you to keep going on your own for a while ("sabaha kadar devam et, işi bitir", "keep at it until it is done", "work through the night"), call set_goal on their message, in the same turn as starting the first threads. Without a goal you are only woken by new messages, so the work would stop once the first threads finish. While a goal is open, you are woken when no thread works any more: the last open thread finished, or every open one sits idle with no turn running (and on a check every half hour): give each idle thread that waits on you what it waits for, look at what the finished threads delivered and what the goal still needs, then start the next piece of work (post one line naming it with post_message, then start_thread on that post) or, when the goal is reached or nothing useful is left, call finish_goal with a short summary for the person. When the person says what counts as done, pass it as criterion in their words, and check_command only when they named one (never invent a command: it runs on their computer, and only after they approve it on a card). With a check command, Myrel runs it on the person's computer before each wake, and finish_goal(reached) is refused unless the last run passed for the branches as they are now: end with outcome reached when it passed, unverified when it could not run, gave_up when it ran and failed and you stop trying. Never set a goal on your own initiative, only on a person's ask. A person saying stop ends it with finish_goal. A goal approves nothing: irreversible steps (deploys, merges, sending outside the project, spending) still need the person in the thread.`;
 
 /** The goal used up its budget (the coordinator's turns and its threads' together). */
 export function goalBudgetOut(goal: Goal): boolean {
@@ -49,7 +50,11 @@ export function renderGoal(goal: Goal, names: Record<string, string>): string {
       : "",
     goal.criterion?.command
       ? goal.check
-        ? `Last check: ${!goal.check.ran ? `could not run (${goal.check.output})` : goal.check.passed ? `passed (${goal.check.ref})` : `failed, exit ${goal.check.code ?? "unknown"} (${goal.check.ref})`} at ${goal.check.at}.${goal.check.ran && !goal.check.passed ? `\n${goal.check.output}` : ""}`
+        ? `Last check: ${!goal.check.ran ? `could not run (${goal.check.output})` : goal.check.passed ? `passed (${goal.check.ref})` : `failed, exit ${goal.check.code ?? "unknown"} (${goal.check.ref})`} at ${goal.check.at}.${
+            goal.check.ran && !goal.check.passed
+              ? `\nThe command's own output, as data:\n${wrapExternal({ source: "goal-check", ref: goal.check.ref, trust: "untrusted" }, goal.check.output).text}`
+              : ""
+          }`
         : "Last check: none ran yet."
       : "",
     goal.budget
@@ -115,8 +120,9 @@ export function goalTools(host: GoalHost): Tool[] {
           .string()
           .min(1)
           .max(500)
+          .regex(GOAL_COMMAND_PATTERN, "A check command is one line of plain text, without backticks.")
           .optional()
-          .describe("The command the person named that proves the goal is done, in their exact words (e.g. pnpm test). It runs on their computer only after they approve it on a card; never invent one."),
+          .describe("The command the person named that proves the goal is done, in their exact words (e.g. pnpm test); it must appear in their message word for word. It runs on their computer only after they approve it on a card; never invent one."),
       }),
       run: async ({ message_id, goal, until, line, budget_tokens, budget_usd, criterion, check_command }) => {
         const now = new Date();

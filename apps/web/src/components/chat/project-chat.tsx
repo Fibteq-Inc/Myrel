@@ -74,6 +74,8 @@ export function ProjectChat({ me, className = "" }: { me: string; className?: st
             onBudget={(budget) => emit({ type: "goal.budget", budget })}
             onCriterion={(criterion) => emit({ type: "goal.criterion", criterion })}
             onCheck={() => emit({ type: "goal.check" })}
+            canEdit={state.goal.createdBy === me || project.role === "owner" || project.role === "admin"}
+            canCommand={state.goal.createdBy === me}
           />
         </div>
       )}

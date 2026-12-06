@@ -121,6 +121,7 @@ describe("project state", () => {
       check: null,
       fails: 0,
       extraWakes: 0,
+      checking: false,
     };
     const sync = { type: "sync.result" as const, messages: [], hasMore: false, threads: [], reactions: [], artifacts: [], routines: [] };
     let s = applyEvent(emptyProjectState, { type: "goal.updated", goal });

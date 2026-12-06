@@ -389,6 +389,7 @@ export const tr: Catalog = {
   "goal.checkFailed": "Kontrol geçmedi {time}",
   "goal.checkNotRun": "Kontrol çalıştırılamadı: {reason}",
   "goal.checkNone": "Henüz kontrol çalışmadı",
+  "goal.checkRunning": "kontrol sürüyor…",
   "goal.checkNow": "Şimdi kontrol et",
   "goal.criterionAdd": "Bitti kriteri ekle",
   "goal.criterionEdit": "Düzenle",

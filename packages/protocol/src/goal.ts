@@ -7,8 +7,14 @@ import { UsageBudget } from "./budget";
  * thread finishes, so the work goes on without anyone writing. At most one per project.
  */
 /**
+ * A check command is one line of plain text: no line break, no backtick and no control character, so
+ * the card that asks for it shows all of it and nothing can hide in the rest of a line.
+ */
+export const GOAL_COMMAND_PATTERN = /^[^`\n\r\u0000-\u001f\u007f]+$/;
+
+/**
  * What "done" means for a goal: the person's words, and the command that proves it. The command runs
- * on the person's computer, so it does so only once they approved it (approved).
+ * on the computer of the person who set the goal, so it does so only once they approved it (approved).
  */
 export const GoalCriterion = z.object({
   text: z.string(),
@@ -22,7 +28,7 @@ export type GoalCriterion = z.infer<typeof GoalCriterion>;
 /** What a person sends to change a goal's criterion; whether the command is approved is the server's. */
 export const GoalCriterionInput = z.object({
   text: z.string().trim().min(1).max(2000),
-  command: z.string().trim().max(500).nullable().default(null),
+  command: z.string().trim().max(500).regex(GOAL_COMMAND_PATTERN, "A check command is one line without backticks.").nullable().default(null),
 });
 export type GoalCriterionInput = z.infer<typeof GoalCriterionInput>;
 
@@ -67,6 +73,8 @@ export const Goal = z.object({
   fails: z.number().int().nonnegative().default(0),
   /** Automatic wakes the person allowed beyond GOAL_MAX_WAKES. Older servers never send it. */
   extraWakes: z.number().int().nonnegative().default(0),
+  /** Its check command is running on the computer right now. Older servers never send it. */
+  checking: z.boolean().default(false),
 });
 export type Goal = z.infer<typeof Goal>;
 

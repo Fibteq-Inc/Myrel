@@ -20,12 +20,18 @@ export function GoalBanner({
   onBudget,
   onCriterion,
   onCheck,
+  canEdit,
+  canCommand,
 }: {
   goal: Goal;
   onStop: () => void;
   onBudget: (budget: UsageBudget | null) => void;
   onCriterion: (criterion: CriterionDraft | null) => void;
   onCheck: () => void;
+  /** The person who set the goal, or an owner or admin: they may change what counts as done and run the check. */
+  canEdit: boolean;
+  /** The person who set the goal: only they name the command, since it runs on their computer. */
+  canCommand: boolean;
 }) {
   const { t, locale } = useI18n();
   const fmt = useFormat();
@@ -47,7 +53,9 @@ export function GoalBanner({
   const editCriterion = () => setCriterion({ text: goal.criterion?.text ?? "", command: goal.criterion?.command ?? "" });
   const saveCriterion = () => {
     if (!criterion?.text.trim()) return;
-    onCriterion({ text: criterion.text.trim(), command: criterion.command?.trim() || null });
+    // Someone who may not name a command keeps the one there is, if any.
+    const command = canCommand ? criterion.command?.trim() || null : (goal.criterion?.command ?? null);
+    onCriterion({ text: criterion.text.trim(), command });
     setCriterion(null);
   };
   const check = goal.check;
@@ -92,26 +100,27 @@ export function GoalBanner({
           )}
         </p>
         {goal.criterion?.command && (
-          <p className="mt-0.5 text-xs text-muted">
+          <p className="mt-0.5 line-clamp-2 text-xs text-muted">
             <code className="rounded bg-hover px-1">{goal.criterion.command}</code>
             {!goal.criterion.approved && <> · {t("goal.checkWaiting")}</>}
+            {goal.checking && <> · {t("goal.checkRunning")}</>}
             {checkLine && (
               <>
                 {" · "}
                 <span className={check?.ran && !check.passed ? "text-warn" : undefined}>{checkLine}</span>
               </>
             )}
-            {goal.criterion.approved && !criterion && (
+            {canEdit && goal.criterion.approved && !criterion && (
               <>
                 {" · "}
-                <button type="button" onClick={onCheck} className="rounded text-link hover:underline">
+                <button type="button" disabled={goal.checking} onClick={onCheck} className="rounded text-link hover:underline disabled:text-muted">
                   {t("goal.checkNow")}
                 </button>
               </>
             )}
           </p>
         )}
-        {!criterion && (
+        {canEdit && !criterion && (
           <p className="mt-0.5 text-xs text-muted">
             <button type="button" onClick={editCriterion} className="rounded text-link hover:underline">
               {goal.criterion ? t("goal.criterionEdit") : t("goal.criterionAdd")}
@@ -124,11 +133,15 @@ export function GoalBanner({
               <span className="block text-xs text-muted">{t("goal.criterionText")}</span>
               <Input value={criterion.text} onChange={(e) => setCriterion({ ...criterion, text: e.target.value })} />
             </label>
-            <label className="block space-y-1">
-              <span className="block text-xs text-muted">{t("goal.criterionCommand")}</span>
-              <Input value={criterion.command ?? ""} onChange={(e) => setCriterion({ ...criterion, command: e.target.value })} />
-            </label>
-            <p className="text-xs text-muted">{t("goal.criterionHint")}</p>
+            {canCommand && (
+              <>
+                <label className="block space-y-1">
+                  <span className="block text-xs text-muted">{t("goal.criterionCommand")}</span>
+                  <Input value={criterion.command ?? ""} onChange={(e) => setCriterion({ ...criterion, command: e.target.value })} />
+                </label>
+                <p className="text-xs text-muted">{t("goal.criterionHint")}</p>
+              </>
+            )}
             <div className="flex flex-wrap gap-2">
               <Button type="button" disabled={!criterion.text.trim()} onClick={saveCriterion}>
                 {t("goal.criterionSave")}
