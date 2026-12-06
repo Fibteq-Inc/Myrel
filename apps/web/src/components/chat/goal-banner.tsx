@@ -100,7 +100,7 @@ export function GoalBanner({
           )}
         </p>
         {goal.criterion?.command && (
-          <p className="mt-0.5 line-clamp-2 text-xs text-muted">
+          <p className="mt-0.5 line-clamp-2 text-xs text-muted" title={goal.criterion.command}>
             <code className="rounded bg-hover px-1">{goal.criterion.command}</code>
             {!goal.criterion.approved && <> · {t("goal.checkWaiting")}</>}
             {goal.checking && <> · {t("goal.checkRunning")}</>}

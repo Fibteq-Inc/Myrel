@@ -567,6 +567,8 @@ export const RunnerToServer = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("goal.check"),
     requestId: RunnerRequestId,
+    /** Which check of the goal this answers; the server drops an answer for any other. */
+    checkId: z.string().min(1).max(64),
     ran: z.boolean(),
     passed: z.boolean(),
     code: z.number().int().nullable(),
@@ -702,6 +704,8 @@ export const ServerToRunner = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("goal.check"),
     requestId: RunnerRequestId,
+    /** Which check of the goal this is; the answer carries it back. */
+    checkId: z.string().min(1).max(64),
     folder: z.string().min(1).max(1024),
     branches: z.array(z.string().min(1).max(200)).max(60),
     command: z.string().min(1).max(500),

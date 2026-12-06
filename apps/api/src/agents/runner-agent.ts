@@ -78,6 +78,8 @@ export type RunnerResult<T> = ({ ok: true } & T) | { ok: false; reason: string }
 
 /** How long the web app waits for the computer to answer a folder request. */
 const REQUEST_TIMEOUT_MS = 15_000;
+/** Storage key of the goal checks waiting for the computer's answer. */
+const GOAL_CHECKS_KEY = "goal_checks";
 /** How long a thread's claim on a project's shared folder holds before its task starts (see claimFolder). */
 const CLAIM_MS = 2 * 60_000;
 
@@ -496,8 +498,11 @@ export class RunnerAgent extends Agent<Env> {
     return { ok: true, file };
   }
 
-  /** Goal checks waiting for the computer's answer, by request id. */
-  private goalChecks = new Map<string, { projectId: string; timer: ReturnType<typeof setTimeout> }>();
+  /**
+   * Goal checks waiting for the computer's answer, by request id. They are kept in this object's
+   * storage and their timeouts are scheduled, so an answer still reaches the project after a restart.
+   */
+  private goalChecks: Map<string, { projectId: string; checkId: string }> | null = null;
 
   /**
    * Starts a standing goal's check command on the computer (feature "goal-check"): in a throwaway
@@ -508,6 +513,7 @@ export class RunnerAgent extends Agent<Env> {
    */
   async startGoalCheck(input: {
     projectId: string;
+    checkId: string;
     folder: string;
     branches: string[];
     command: string;
@@ -524,23 +530,40 @@ export class RunnerAgent extends Agent<Env> {
     }
     const { projectId, ...frame } = input;
     const requestId = crypto.randomUUID();
-    const timer = setTimeout(
-      () => void this.finishGoalCheck(requestId, { ran: false, passed: false, code: null, output: "The computer did not answer in time.", ref: "" }),
-      input.timeoutSec * 1000 + 30_000,
-    );
-    this.goalChecks.set(requestId, { projectId, timer });
+    const pending = await this.loadGoalChecks();
+    pending.set(requestId, { projectId, checkId: input.checkId });
+    await this.saveGoalChecks();
+    await this.schedule(input.timeoutSec + 30, "goalCheckTimeout", { requestId });
     send(connection, { type: "goal.check", requestId, ...frame });
     return { ok: true };
   }
 
+  private async loadGoalChecks(): Promise<Map<string, { projectId: string; checkId: string }>> {
+    if (!this.goalChecks) {
+      const saved = await this.ctx.storage.kv.get<[string, { projectId: string; checkId: string }][]>(GOAL_CHECKS_KEY);
+      this.goalChecks = new Map(saved ?? []);
+    }
+    return this.goalChecks;
+  }
+
+  private async saveGoalChecks() {
+    await this.ctx.storage.kv.put(GOAL_CHECKS_KEY, [...(this.goalChecks ?? [])]);
+  }
+
+  /** Schedule callback: the computer never answered a goal check; the project hears that too. */
+  async goalCheckTimeout(payload: { requestId: string }): Promise<void> {
+    await this.finishGoalCheck(payload.requestId, { ran: false, passed: false, code: null, output: "The computer did not answer in time.", ref: "" });
+  }
+
   /** A goal check the computer answered (or never did): pass it on to the project that started it. */
   private async finishGoalCheck(requestId: string, result: { ran: boolean; passed: boolean; code: number | null; output: string; ref: string }) {
-    const pending = this.goalChecks.get(requestId);
+    const pending = (await this.loadGoalChecks()).get(requestId);
     if (!pending) return;
-    clearTimeout(pending.timer);
-    this.goalChecks.delete(requestId);
+    this.goalChecks!.delete(requestId);
+    await this.saveGoalChecks();
     try {
-      await (await getAgentByName(this.env.PROJECT_AGENT, pending.projectId)).goalCheckDone(result);
+      // The id of the check this was started for, so the project can tell it from any other run.
+      await (await getAgentByName(this.env.PROJECT_AGENT, pending.projectId)).goalCheckDone({ checkId: pending.checkId, ...result });
     } catch (err) {
       console.error("passing a goal check result on failed", err);
     }

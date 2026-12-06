@@ -1339,8 +1339,11 @@ describe("coordinator and thread agent", () => {
     await new Promise((r) => setTimeout(r, 200));
     expect(await agent.getGoal()).toMatchObject({ criterion: { command: "pnpm lint", approved: false }, check: null });
 
-    // Their own answer, written as a message rather than a tap, approves the card that shows it.
+    // Saying the label is not answering: only a tap on the card that shows the command is.
     ws.send(JSON.stringify({ type: "message.send", body: "Run it" }));
+    await new Promise((r) => setTimeout(r, 200));
+    expect(await agent.getGoal()).toMatchObject({ criterion: { command: "pnpm lint", approved: false }, check: null });
+    ws.send(JSON.stringify({ type: "message.send", body: "Run it", pick: { messageId: second.id, card: 0 } }));
     const approved = await until(async () => {
       const g = await agent.getGoal();
       return g?.criterion?.approved ? g : null;
@@ -1433,6 +1436,107 @@ describe("coordinator and thread agent", () => {
       return g?.check?.passed && !g.checking ? g : null;
     }, "the second result");
     await agent.coordinatorTurn();
+    ws.close();
+  }, 30_000);
+
+  it("runs the check again for the criterion's new words when a result for the old ones comes in, and keeps the wake it ran before", async () => {
+    setFakeGoalCheck({}, 400);
+    let started = false;
+    let idleWakes = 0;
+    setFakeModel((req) => {
+      if (!isCoordinator(req)) return { text: "", toolCalls: [] };
+      // The goal's idle wake: the coordinator is told that no thread works and the goal is open.
+      if (req.prompt.includes("and the standing goal is still open")) idleWakes++;
+      if (req.turns > 1) return { text: "", toolCalls: [] };
+      const id = newMessageId(req.prompt);
+      if (!id || started || !req.prompt.includes("Keep going until pnpm test passes, word for word")) return { text: "", toolCalls: [] };
+      started = true;
+      return {
+        text: "",
+        toolCalls: [call("set_goal", { message_id: id, goal: "Keep going.", line: "Devam ediyorum.", criterion: "The tests pass.", check_command: "pnpm test" })],
+      };
+    });
+    const { ws, agent, frames } = await setup();
+    const chat = async () => (await agent.getMessagesAfter(0)).messages.filter((m: Message) => m.threadId === null);
+    ws.send(JSON.stringify({ type: "message.send", body: "Keep going until pnpm test passes, word for word" }));
+    const card = await until(async () => (await chat()).find((m: Message) => decisionsIn(m.body).length > 0) ?? null, "the card");
+    ws.send(JSON.stringify({ type: "message.send", body: "Run it", pick: { messageId: card.id, card: 0 } }));
+    await until(async () => ((await agent.getGoal())?.checking ? true : null), "the first check to start");
+    // The fallback look asks for the goal's idle wake while the check runs.
+    const createdAt = (await agent.getGoal())!.createdAt;
+    await agent.goalCheck({ createdAt, repeat: true });
+    // The criterion's words change meanwhile, with the same approved command.
+    ws.send(JSON.stringify({ type: "goal.criterion", criterion: { text: "The tests pass, and so does the lint.", command: "pnpm test" } }));
+    // The old result says nothing about the new words: the check runs again, and the wake it ran before is kept.
+    await until(async () => frames.filter((f) => f.type === "goal.check").length === 2 || null, "the second check");
+    await until(async () => {
+      const g = await agent.getGoal();
+      return g?.check?.passed && !g.checking ? g : null;
+    }, "the result for the new criterion");
+    // The wake the first check was to run before still comes, once, with the new result.
+    await until(() => (idleWakes === 1 ? true : null), "the coordinator to be woken for the goal");
+    ws.close();
+  }, 30_000);
+
+  it("wakes the coordinator for the goal when the run that was asked for during a check is the one to wake it", async () => {
+    setFakeGoalCheck({}, 400);
+    let started = false;
+    let idleWakes = 0;
+    setFakeModel((req) => {
+      if (!isCoordinator(req)) return { text: "", toolCalls: [] };
+      if (req.prompt.includes("and the standing goal is still open")) idleWakes++;
+      if (req.turns > 1) return { text: "", toolCalls: [] };
+      const id = newMessageId(req.prompt);
+      if (!id || started || !req.prompt.includes("Keep going until pnpm test passes, once more")) return { text: "", toolCalls: [] };
+      started = true;
+      return {
+        text: "",
+        toolCalls: [call("set_goal", { message_id: id, goal: "Keep going.", line: "Devam ediyorum.", criterion: "The tests pass.", check_command: "pnpm test" })],
+      };
+    });
+    const { ws, agent, frames } = await setup();
+    const chat = async () => (await agent.getMessagesAfter(0)).messages.filter((m: Message) => m.threadId === null);
+    ws.send(JSON.stringify({ type: "message.send", body: "Keep going until pnpm test passes, once more" }));
+    const card = await until(async () => (await chat()).find((m: Message) => decisionsIn(m.body).length > 0) ?? null, "the card");
+    ws.send(JSON.stringify({ type: "message.send", body: "Run it", pick: { messageId: card.id, card: 0 } }));
+    await until(async () => ((await agent.getGoal())?.checking ? true : null), "the first check to start");
+    // While it runs, the fallback look asks for the goal's idle wake, and the person asks for another run.
+    const createdAt = (await agent.getGoal())!.createdAt;
+    await agent.goalCheck({ createdAt, repeat: true });
+    ws.send(JSON.stringify({ type: "goal.check" }));
+    // The first result comes in; the run asked for follows it, and it carries the wake.
+    await until(async () => frames.filter((f) => f.type === "goal.check").length === 2 || null, "the second check");
+    await until(async () => {
+      const g = await agent.getGoal();
+      return g?.check?.passed && !g.checking ? g : null;
+    }, "the second result");
+    await until(() => (idleWakes === 1 ? true : null), "the coordinator to be woken for the goal");
+    ws.close();
+  }, 30_000);
+
+  it("drops a result for a check that is not the running one, and closes an open card when the goal ends", async () => {
+    let started = false;
+    setFakeModel((req) => {
+      if (!isCoordinator(req) || req.turns > 1) return { text: "", toolCalls: [] };
+      const id = newMessageId(req.prompt);
+      if (!id || started || !req.prompt.includes("Keep going until pnpm test passes, one last time")) return { text: "", toolCalls: [] };
+      started = true;
+      return {
+        text: "",
+        toolCalls: [call("set_goal", { message_id: id, goal: "Keep going.", line: "Devam ediyorum.", criterion: "The tests pass.", check_command: "pnpm test" })],
+      };
+    });
+    const { ws, agent } = await setup();
+    const chat = async () => (await agent.getMessagesAfter(0)).messages.filter((m: Message) => m.threadId === null);
+    ws.send(JSON.stringify({ type: "message.send", body: "Keep going until pnpm test passes, one last time" }));
+    const card = await until(async () => (await chat()).find((m: Message) => decisionsIn(m.body).length > 0) ?? null, "the card");
+    // An answer for no run of this goal changes nothing: no result, no failed check.
+    await agent.goalCheckDone({ checkId: "not-a-run", ran: true, passed: true, code: 0, output: "All good.", ref: "origin/main" });
+    expect(await agent.getGoal()).toMatchObject({ check: null, fails: 0 });
+    // The goal ends with its card still open: nobody is left to answer it.
+    ws.send(JSON.stringify({ type: "goal.stop" }));
+    await until(async () => (await agent.getGoal()) === null || null, "the goal to end");
+    expect((await chat()).find((m: Message) => m.id === card.id)!.body).toBe("This question is closed: the goal ended.");
     ws.close();
   }, 30_000);
 

@@ -148,6 +148,7 @@ import {
   GOAL_EXTRA_WAKES,
   GOAL_MAX_FAILS,
   goalCardForbiddenLine,
+  goalEndedCardLine,
   goalCheckable,
   goalCheckBrief,
   goalOutcomeLine,
@@ -259,8 +260,8 @@ type GoalRow = {
 /** The card a goal is waiting on: which message, and what it asks. */
 type GoalCard = { id: string; kind: "criterion" | "fails" };
 
-/** What a check proves: the criterion it ran for, the head commits of the branches it merged, and when it started. */
-type GoalCheckKey = { criterion: string; heads: string[]; ref: string; startedAt: string };
+/** What a check proves: which run it is, the criterion it ran for, the head commits it merged, and when it started. */
+type GoalCheckKey = { id: string; criterion: string; heads: string[]; ref: string; startedAt: string };
 
 type RoutineRow = {
   id: string;
@@ -2419,6 +2420,9 @@ export class ProjectAgent extends Agent<Env> {
   }
 
   private endGoal(notice?: string) {
+    // A card nobody answered must not stay open in the chat once the goal is gone.
+    const goal = this.getGoal();
+    if (goal && this.goalCard()) this.closeGoalCard(goalEndedCardLine(this.goalLanguage(goal)));
     this.sql`DELETE FROM coordinator_goal WHERE id = 1`;
     this.goalChanged();
     if (notice) this.sendMessage({ threadId: null, authorKind: "system", authorId: SYSTEM_ID, body: notice });
@@ -2440,6 +2444,9 @@ export class ProjectAgent extends Agent<Env> {
           throw new Error("The check command must be in the person's own message, word for word. Without one, set the criterion without a command.");
         }
         const done: GoalCriterion | null = criterion ? { text: criterion.text, command: criterion.command, approved: false } : null;
+        // The goal this replaces may still have a card open: it asked about the old goal.
+        const before = this.getGoal();
+        if (before && this.goalCard()) this.closeGoalCard(goalEndedCardLine(this.goalLanguage(before)));
         this.sql`INSERT OR REPLACE INTO coordinator_goal (id, text, until_at, created_by, created_at, wakes, threads, idle, budget, spent_tokens, spent_micros, thread_ids, budget_out, criterion, check_result, fails, card, extra_wakes, checking, check_key, result_key, check_wake, check_wanted)
           VALUES (1, ${text}, ${until.toISOString()}, ${asked.authorId}, ${createdAt}, 0, 0, 0, ${limit ? JSON.stringify(limit) : null}, 0, 0, '[]', 0, ${done ? JSON.stringify(done) : null}, NULL, 0, NULL, 0, 0, NULL, NULL, NULL, 0)`;
         this.goalChanged();
@@ -2459,7 +2466,9 @@ export class ProjectAgent extends Agent<Env> {
           if (outcome === "reached") {
             const verdict = await this.goalCheckVerdict(goal);
             if (verdict !== "passed") {
-              if (verdict === "stale" || verdict === "none") await this.startGoalCheck(null);
+              // The coordinator is woken with the result, so it can try again: this turn was not idle.
+              this.coordinatorWork++;
+              if (verdict === "stale" || verdict === "none") await this.startGoalCheck("idle");
               throw new Error(reachedRefused(verdict));
             }
           } else if (outcome === "unverified" && goal.check?.ran) {
@@ -2540,10 +2549,10 @@ export class ProjectAgent extends Agent<Env> {
    * Starts the goal's check command on the computer of the person who set the goal: in a throwaway
    * worktree of the default branch with the goal's open pull requests merged in, so "done" does not
    * wait for anyone to merge. It returns at once; the result comes back as goalCheckDone, so no
-   * scheduled job waits for a command that may run for minutes. One command at a time on that
-   * computer: a request while one runs only notes that another is wanted.
+   * scheduled job waits for a command that may run for minutes. One check at a time for the goal:
+   * a request while one runs only notes that another is wanted.
    */
-  private async startGoalCheck(wake: "idle" | null): Promise<void> {
+  private async startGoalCheck(wake: "idle" | "end" | null): Promise<void> {
     const goal = this.getGoal();
     if (!goal || !goalCheckable(goal)) return;
     const [row] = this.sql<Pick<GoalRow, "checking" | "check_wake" | "check_key">>`SELECT checking, check_wake, check_key FROM coordinator_goal WHERE id = 1`;
@@ -2553,22 +2562,22 @@ export class ProjectAgent extends Agent<Env> {
       this.sql`UPDATE coordinator_goal SET check_wanted = 1, check_wake = ${wake ?? row.check_wake} WHERE id = 1`;
       return;
     }
-    const { branches, heads } = await this.goalHeads(goal);
-    const key: GoalCheckKey = {
-      criterion: JSON.stringify(goal.criterion),
-      heads,
-      ref: `the default branch + ${branches.length} branch${branches.length === 1 ? "" : "es"}`,
-      startedAt: new Date().toISOString(),
-    };
-    this.sql`UPDATE coordinator_goal SET checking = 1, check_key = ${JSON.stringify(key)}, check_wake = ${wake}, check_wanted = 0 WHERE id = 1`;
+    // Claim the one check of this goal before anything is awaited: a second request arriving meanwhile
+    // must not start a second command. The heads are filled in below, when they are read.
+    const claimed: GoalCheckKey = { id: crypto.randomUUID(), criterion: JSON.stringify(goal.criterion), heads: [], ref: "", startedAt: new Date().toISOString() };
+    this.sql`UPDATE coordinator_goal SET checking = 1, check_key = ${JSON.stringify(claimed)}, check_wake = ${wake}, check_wanted = 0 WHERE id = 1`;
     this.goalChanged();
-    const fail = (output: string) => this.goalCheckDone({ ran: false, passed: false, code: null, output, ref: key.ref });
+    const { branches, heads } = await this.goalHeads(goal);
+    const key: GoalCheckKey = { ...claimed, heads, ref: `the default branch + ${branches.length} branch${branches.length === 1 ? "" : "es"}` };
+    this.sql`UPDATE coordinator_goal SET check_key = ${JSON.stringify(key)} WHERE id = 1`;
+    const fail = (output: string) => this.goalCheckDone({ checkId: claimed.id, ran: false, passed: false, code: null, output, ref: key.ref });
     // Only the computer of the person who set the goal runs it: nobody else's.
     const [workspace] = await listWorkspaces(this.env, this.name, goal.createdBy);
     if (!workspace) return void (await fail("The person who set this goal has no computer connected to this project."));
     try {
       const started = await (await getAgentByName(this.env.RUNNER_AGENT, workspace.runnerId)).startGoalCheck({
         projectId: this.name,
+        checkId: key.id,
         folder: workspace.path,
         branches,
         command: goal.criterion!.command!,
@@ -2585,15 +2594,18 @@ export class ProjectAgent extends Agent<Env> {
    * Keeps the result for the criterion it ran for, counts the failures, and lets the loop go on:
    * another run if one was wanted, else the wake the check ran before. Callable over RPC.
    */
-  async goalCheckDone(answer: { ran: boolean; passed: boolean; code: number | null; output: string; ref: string }): Promise<void> {
+  async goalCheckDone(answer: { checkId: string; ran: boolean; passed: boolean; code: number | null; output: string; ref: string }): Promise<void> {
     const goal = this.getGoal();
     if (!goal) return;
     const [row] = this.sql<Pick<GoalRow, "check_key" | "check_wake" | "check_wanted" | "criterion" | "fails">>`
       SELECT check_key, check_wake, check_wanted, criterion, fails FROM coordinator_goal WHERE id = 1`;
     if (!row) return;
     const key = row.check_key ? (JSON.parse(row.check_key) as GoalCheckKey) : null;
+    // Only the check that is running now may write a result: an answer for a run that was replaced
+    // (the goal was set again, the flag expired) or for no run at all is dropped.
+    if (!key || key.id !== answer.checkId) return;
     // A result for a criterion that changed while it ran belongs to the old one: it is dropped.
-    const mine = !key || key.criterion === (row.criterion ?? "");
+    const mine = key.criterion === (row.criterion ?? "");
     const check: GoalCheck = {
       at: new Date().toISOString(),
       ran: answer.ran,
@@ -2609,13 +2621,20 @@ export class ProjectAgent extends Agent<Env> {
       if (check.passed && this.goalCard()?.kind === "fails") this.closeGoalCard(failsClosedLine(this.goalLanguage(goal)));
       // Checks that keep failing are the person's call: the loop stops until they answer.
       else if (check.ran && !check.passed && fails >= GOAL_MAX_FAILS && !this.goalCard()) this.askGoalCard("fails");
+      this.goalChanged();
     } else {
-      this.sql`UPDATE coordinator_goal SET checking = 0, check_key = NULL, check_wake = NULL, check_wanted = 0 WHERE id = 1`;
+      // The criterion changed while it ran. What was asked for stays: the wake the check ran before,
+      // and a new run for the criterion as it is now (the words may be all that changed).
+      this.sql`UPDATE coordinator_goal SET checking = 0, check_key = NULL WHERE id = 1`;
+      this.goalChanged();
+      const now = this.getGoal();
+      if (now && goalCheckable(now)) await this.startGoalCheck(row.check_wake);
+      else if (row.check_wake) await this.notifyCoordinator({ kind: "goal", reason: row.check_wake });
+      return;
     }
-    this.goalChanged();
-    if (!mine) return;
     if (this.goalCard()?.kind === "fails") return;
-    if (row.check_wanted) return void (await this.startGoalCheck(null));
+    // Another run was asked for while this one ran: it runs now, before the wake it was to run before.
+    if (row.check_wanted) return void (await this.startGoalCheck(row.check_wake));
     if (row.check_wake) await this.notifyCoordinator({ kind: "goal", reason: row.check_wake });
   }
 
@@ -2654,9 +2673,11 @@ export class ProjectAgent extends Agent<Env> {
   }
 
   /**
-   * A person's message in the project chat answers the goal's open card when it taps it, or its text is
-   * one of the card's options. The answer is acted on here, not by the coordinator: approving a command
-   * is what lets it run on the computer of the person who set the goal, and only they may.
+   * A person's tap on the goal's open card answers it. Only a tap does: a message that merely says one
+   * of the labels is not an answer, since a tap on an older card (whose own card is closed by now)
+   * arrives as such a message, and it must never approve a command the person never saw. The answer
+   * is acted on here, not by the coordinator: approving a command is what lets it run on the computer
+   * of the person who set the goal, and only they may.
    */
   private async goalCardAnswered(message: Message, userId: string) {
     if (message.threadId !== null || message.authorKind !== "user") return;
@@ -2665,12 +2686,8 @@ export class ProjectAgent extends Agent<Env> {
     if (!goal || !card) return;
     const cardMessage = this.getMessage(card.id);
     if (!cardMessage || cardMessage.threadId !== null) return;
-    const key = message.body.trim().toLocaleLowerCase("tr");
-    const tapped = message.pick?.messageId === card.id;
-    // A tap names the card it was made on, and answers that card only: never another one that happens
-    // to share a label (an older card for another command, or any other card in the chat).
-    const typed = !message.pick && decisionsIn(cardMessage.body).some((d) => d.options.some((o) => o.label.trim().toLocaleLowerCase("tr") === key));
-    if (!tapped && !typed) return;
+    // The tap names the card it was made on: it answers that card only.
+    if (message.pick?.messageId !== card.id) return;
     const language = this.goalLanguage(goal);
     const say = (body: string) => this.sendMessage({ threadId: null, authorKind: "system", authorId: SYSTEM_ID, body });
     if (card.kind === "criterion") {

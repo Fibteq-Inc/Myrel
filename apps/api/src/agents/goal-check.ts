@@ -84,6 +84,7 @@ export function criterionCardMessage(criterion: GoalCriterion, language: string)
     options: [CRITERION_LABELS[l].approve, CRITERION_LABELS[l].decline],
     recommended: 0,
   };
+  // Only a tap on this card answers it: a message that merely says one of the labels does not.
   return `${intro}\n\n\`\`\`sh\n${criterion.command}\n\`\`\`\n\n${note}\n\n${formatDecision(decision)}`;
 }
 
@@ -111,6 +112,9 @@ export const criterionDeclinedLine = (language: string): string =>
 
 export const criterionChangedLine = (language: string): string =>
   lang(language) === "tr" ? "Kriter değiştiği için bu soru kapandı." : "This question is closed: the criterion changed.";
+
+export const goalEndedCardLine = (language: string): string =>
+  lang(language) === "tr" ? "Hedef bittiği için bu soru kapandı." : "This question is closed: the goal ended.";
 
 export const failsMoreLine = (language: string): string =>
   lang(language) === "tr" ? `Hedef ${GOAL_EXTRA_WAKES} uyanma daha kazandı ve kaldığı yerden sürüyor.` : `The goal may wake ${GOAL_EXTRA_WAKES} more times, and goes on where it stopped.`;
@@ -175,11 +179,11 @@ export function reachedRefused(verdict: Exclude<GoalVerdict, "passed">): string 
     case "unapproved":
       return 'The goal\'s check command is not approved yet, so nothing ran. It is not reached: end the goal with outcome "unverified" and say the command was never approved.';
     case "none":
-      return 'The goal\'s check command has not run yet. It is not reached: a check is starting now; call finish_goal again when its result is in, or end the goal with outcome "unverified".';
+      return 'The goal\'s check command has not run yet. It is not reached: a check is starting now and you will be woken with its result; call finish_goal again then, or end the goal with outcome "unverified".';
     case "not-run":
       return 'The goal\'s check command could not run on the computer of the person who set the goal. It is not reached: end the goal with outcome "unverified" and say why.';
     case "stale":
-      return 'The goal\'s branches or its criterion changed since the last check, so that result proves nothing any more. It is not reached: a new check is starting now; call finish_goal again when its result is in, or end the goal with outcome "gave_up".';
+      return 'The goal\'s branches or its criterion changed since the last check, so that result proves nothing any more. It is not reached: a new check is starting now and you will be woken with its result; call finish_goal again then, or end the goal with outcome "gave_up".';
     default:
       return 'The goal\'s check command failed. It is not reached: start the work that makes it pass, or end the goal with outcome "gave_up".';
   }

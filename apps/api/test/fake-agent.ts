@@ -128,7 +128,7 @@ export async function agentProject(
     const frame = JSON.parse(e.data as string) as ServerToRunner;
     frames.push(frame);
     if (frame.type === "goal.check") {
-      const answer = { type: "goal.check", requestId: frame.requestId, ...goalCheck };
+      const answer = { type: "goal.check", requestId: frame.requestId, checkId: frame.checkId, ...goalCheck };
       if (goalCheckDelay) setTimeout(() => send(answer), goalCheckDelay);
       else send(answer);
       return;
