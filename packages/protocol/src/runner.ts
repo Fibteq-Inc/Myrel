@@ -713,7 +713,17 @@ export const ServerToRunner = z.discriminatedUnion("type", [
     /** Which check of the goal this is; the answer carries it back. */
     checkId: z.string().min(1).max(64),
     folder: z.string().min(1).max(1024),
-    branches: z.array(z.object({ name: z.string().min(1).max(200), sha: z.string().max(64) })).max(60),
+    branches: z
+      .array(
+        z.object({
+          // A git branch name: never one that git could read as an option.
+          name: z.string().min(1).max(200).regex(/^[^-\s][^\s]*$/),
+          sha: z.string().max(64),
+          /** Its pull request's number, to fetch it from refs/pull/<n>/head when it lives on a fork. */
+          pull: z.number().int().positive().optional(),
+        }),
+      )
+      .max(60),
     command: z.string().min(1).max(500),
     timeoutSec: z.number().int().positive().max(900),
   }),

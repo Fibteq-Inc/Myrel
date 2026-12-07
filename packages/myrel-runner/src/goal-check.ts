@@ -1,5 +1,5 @@
 import { execFile, spawn } from "node:child_process";
-import { mkdir, realpath, rm } from "node:fs/promises";
+import { mkdir, readdir, realpath, rm } from "node:fs/promises";
 import { basename, join, relative } from "node:path";
 import { promisify } from "node:util";
 import { childEnv, runnerHome } from "./config";
@@ -16,8 +16,8 @@ export type GoalCheckInput = {
   checkId: string;
   /** The project's shared folder, already checked against this computer's shared folders. */
   folder: string;
-  /** The goal's pull request branches, each at the commit its pull request is at ("" when unknown). */
-  branches: { name: string; sha: string }[];
+  /** The goal's pull request branches, each at the commit its pull request is at ("" when unknown), with its number. */
+  branches: { name: string; sha: string; pull?: number }[];
   command: string;
   timeoutSec: number;
 };
@@ -31,6 +31,15 @@ const git = (cwd: string, args: string[], timeout = 60_000) =>
   run("git", ["-C", cwd, ...args], { maxBuffer: 4 * 1024 * 1024, env: gitEnv(), timeout }).then((r) => r.stdout.trim());
 const commitOf = (cwd: string, ref: string) => git(cwd, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]).catch(() => null);
 const ident = ["-c", "user.name=myrel-runner", "-c", "user.email=runner@localhost", "-c", "commit.gpgSign=false"];
+
+/**
+ * Fetches one branch of origin into its remote-tracking ref. The full refspec keeps a name from ever
+ * being read as an option; a name git would not accept as a branch is not fetched at all.
+ */
+async function fetchBranch(root: string, name: string): Promise<void> {
+  await git(root, ["check-ref-format", "--branch", name]);
+  await git(root, ["fetch", "--no-tags", "--quiet", "origin", `+refs/heads/${name}:refs/remotes/origin/${name}`], FETCH_MS);
+}
 
 const tail = (text: string) => (text.length <= OUTPUT_CHARS ? text : `…${text.slice(-OUTPUT_CHARS)}`);
 
@@ -64,7 +73,7 @@ export async function runGoalCheck(input: GoalCheckInput): Promise<GoalCheckOutc
   const name = await defaultBranch(root);
   const notes: string[] = [];
   if (name) {
-    await git(root, ["fetch", "--no-tags", "--quiet", "origin", name], FETCH_MS).catch(() =>
+    await fetchBranch(root, name).catch(() =>
       notes.push(`Could not fetch ${name} from origin; checked it as last fetched on this computer.`),
     );
   }
@@ -77,7 +86,11 @@ export async function runGoalCheck(input: GoalCheckInput): Promise<GoalCheckOutc
   for (const b of input.branches) {
     let sha = b.sha && (await commitOf(root, b.sha));
     if (!sha) {
-      await git(root, ["fetch", "--no-tags", "--quiet", "origin", b.name], FETCH_MS).catch(() => {});
+      await fetchBranch(root, b.name).catch(() => {});
+      // A pull request from a fork: its branch is not on origin, but GitHub keeps its head there.
+      if (b.pull && b.sha && !(await commitOf(root, b.sha))) {
+        await git(root, ["fetch", "--no-tags", "--quiet", "origin", `refs/pull/${b.pull}/head`], FETCH_MS).catch(() => {});
+      }
       sha = b.sha
         ? await commitOf(root, b.sha)
         : ((await commitOf(root, `refs/remotes/origin/${b.name}`)) ?? (await commitOf(root, `refs/heads/${b.name}`)));
@@ -123,7 +136,45 @@ export async function runGoalCheck(input: GoalCheckInput): Promise<GoalCheckOutc
   }
 }
 
-/** Runs `command` in a shell; its output (both streams) and exit code; code null when it was stopped at `limitMs`. */
+/**
+ * Removes what checks left behind when the runner stopped during one (each check removes its own
+ * worktree otherwise): the folders under goal-checks and their entries in each repository. Called at
+ * start, when no check runs.
+ */
+export async function cleanGoalChecks(): Promise<void> {
+  const parent = join(runnerHome(), "goal-checks");
+  const left = await readdir(parent).catch(() => [] as string[]);
+  for (const name of left) {
+    const path = join(parent, name);
+    // The repository the worktree belongs to, so its record of the worktree goes too.
+    const common = await git(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"]).catch(() => null);
+    await rm(path, { recursive: true, force: true }).catch(() => {});
+    if (common) await run("git", ["--git-dir", common, "worktree", "prune"], { env: gitEnv(), timeout: 60_000 }).catch(() => {});
+  }
+}
+
+/** How long output may still arrive after the shell exits, from processes that escaped its group. */
+const DRAIN_MS = 2_000;
+
+/** Stops the command's whole process group (on Windows, its process tree). */
+function stopTree(pid: number | undefined): void {
+  if (!pid) return;
+  if (process.platform === "win32") {
+    execFile("taskkill", ["/pid", String(pid), "/T", "/F"], () => {});
+    return;
+  }
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    // Already gone.
+  }
+}
+
+/**
+ * Runs `command` in a shell; its output (both streams) and exit code; code null when it was stopped at
+ * `limitMs`. The result is the shell's exit: whatever the command left running in the background is
+ * stopped then, so it neither holds the result back nor runs on after the worktree is removed.
+ */
 function runCommand(command: string, cwd: string, limitMs: number): Promise<{ code: number | null; output: string }> {
   return new Promise((resolve) => {
     let output = "";
@@ -132,28 +183,36 @@ function runCommand(command: string, cwd: string, limitMs: number): Promise<{ co
       // Only the end is kept; the front is dropped as it grows.
       if (output.length > OUTPUT_CHARS * 2) output = output.slice(-OUTPUT_CHARS);
     };
-    // Its own process group (not on Windows), so stopping it also stops what it started.
+    // The person approved this command on a card in Myrel to run on this computer: running it is the
+    // feature. Its own process group (not on Windows), so stopping it also stops what it started.
     const child = spawn(command, { cwd, shell: true, env: childEnv({ CI: "1" }), stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
     child.stdout.on("data", add);
     child.stderr.on("data", add);
-    let stopped = false;
+    let settled = false;
+    const finish = (code: number | null, note = "") => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.stdout.destroy();
+      child.stderr.destroy();
+      resolve({ code, output: `${output}${note ? `\n${note}` : ""}`.trim() });
+    };
     const timer = setTimeout(() => {
-      stopped = true;
-      try {
-        if (process.platform !== "win32" && child.pid) process.kill(-child.pid, "SIGKILL");
-        else child.kill("SIGKILL");
-      } catch {
-        // Already gone.
-      }
+      stopTree(child.pid);
+      finish(null, `Stopped after ${Math.round(limitMs / 60_000)} minutes.`);
     }, limitMs);
-    child.on("error", (err) => {
-      clearTimeout(timer);
-      resolve({ code: 127, output: `${output}\n${err.message}`.trim() });
-    });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      if (stopped) return resolve({ code: null, output: `${output}\nStopped after ${Math.round(limitMs / 60_000)} minutes.`.trim() });
-      resolve({ code: code ?? 1, output: output.trim() });
+    child.on("error", (err) => finish(127, err.message));
+    child.on("exit", (code, signal) => {
+      // Ended by the time limit: finish has already run.
+      if (settled) return;
+      const exit = code ?? (signal ? 128 : 1);
+      // What it started in the background goes with it; the output still in the pipes is read first.
+      stopTree(child.pid);
+      const drained = setTimeout(() => finish(exit), DRAIN_MS);
+      child.on("close", () => {
+        clearTimeout(drained);
+        finish(exit);
+      });
     });
   });
 }

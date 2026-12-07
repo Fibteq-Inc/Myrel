@@ -27,7 +27,7 @@ import { StatsSampler } from "./stats";
 import { sharedFolder, TaskRunner } from "./tasks";
 import { CONFIRM_MS, Updater } from "./updater";
 import { pruneWorktrees } from "./worktrees";
-import { type GoalCheckOutcome, runGoalCheck } from "./goal-check";
+import { cleanGoalChecks, type GoalCheckOutcome, runGoalCheck } from "./goal-check";
 
 export const RUNNER_VERSION = "0.49.0";
 
@@ -293,6 +293,8 @@ export async function startRunner(opts: StartOptions = {}): Promise<RunnerHandle
       .then((removed) => removed.forEach((w) => log(`Removed the finished worktree ${w.path} (${w.branch})`)))
       .catch(() => {});
   prune();
+  // Worktrees of goal checks the runner stopped in the middle of; none runs yet.
+  void cleanGoalChecks();
   const pruning = setInterval(prune, 6 * 60 * 60 * 1000);
   pruning.unref?.();
   // Auto-update (background runner only): a while after starting, then every few hours.
@@ -413,6 +415,8 @@ export async function startRunner(opts: StartOptions = {}): Promise<RunnerHandle
     }
     // A standing goal's check command, approved by this computer's owner on a card in Myrel. It may run
     // for minutes, so its answer comes as its own frame; every way out answers, so Myrel never waits on it.
+    // Only read access refuses it: under edit and auto the approval card is the asking (İsmail, 2026-12-07),
+    // and the card says it runs unprotected at every check.
     if (frame.type === "goal.check") {
       const { requestId, checkId } = frame;
       const answerCheck = (outcome: GoalCheckOutcome & { reason?: "read-only" }) => send({ type: "goal.check", requestId, checkId, ...outcome });

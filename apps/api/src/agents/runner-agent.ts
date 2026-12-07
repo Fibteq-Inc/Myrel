@@ -531,7 +531,7 @@ export class RunnerAgent extends Agent<Env> {
     projectId: string;
     checkId: string;
     folder: string;
-    branches: { name: string; sha: string }[];
+    branches: { name: string; sha: string; pull?: number }[];
     command: string;
     timeoutSec: number;
   }): Promise<{ ok: true } | { ok: false; reason: string; code: "offline" | "outdated" }> {

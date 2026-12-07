@@ -403,7 +403,7 @@ export const en = {
   "goal.criterionEdit": "Edit",
   "goal.criterionText": "What counts as done",
   "goal.criterionCommand": "Check command (optional)",
-  "goal.criterionHint": "The command runs on your computer, only after you approve it, in a clean copy of the default branch with the goal's pull requests merged in. Nothing is installed there: add the install to the command if it needs one (e.g. pnpm install && pnpm test).",
+  "goal.criterionHint": "The command runs on your computer, only after you approve it, in a clean copy of the default branch with the goal's pull requests merged in. Nothing is installed there: add the install to the command if it needs one (e.g. pnpm install && pnpm test). It runs at every check without asking again, unprotected whatever your access level, and runs the pull requests' code too.",
   "goal.criterionSave": "Save",
   "goal.criterionRemove": "Remove",
 

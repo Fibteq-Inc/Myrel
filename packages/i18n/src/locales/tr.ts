@@ -400,7 +400,7 @@ export const tr: Catalog = {
   "goal.criterionEdit": "Düzenle",
   "goal.criterionText": "Ne zaman bitti sayılır",
   "goal.criterionCommand": "Kontrol komutu (isteğe bağlı)",
-  "goal.criterionHint": "Komut yalnızca sen onayladıktan sonra, senin bilgisayarında, varsayılan dalın hedefin PR'ları birleştirilmiş temiz bir kopyasında çalışır. Orada hiçbir şey kurulu değildir: gerekiyorsa kurulumu komuta ekle (ör. pnpm install && pnpm test).",
+  "goal.criterionHint": "Komut yalnızca sen onayladıktan sonra, senin bilgisayarında, varsayılan dalın hedefin PR'ları birleştirilmiş temiz bir kopyasında çalışır. Orada hiçbir şey kurulu değildir: gerekiyorsa kurulumu komuta ekle (ör. pnpm install && pnpm test). Her kontrolde yeniden sormadan, erişim düzeyin ne olursa olsun korumasız çalışır ve PR'lardaki kodu da çalıştırır.",
   "goal.criterionSave": "Kaydet",
   "goal.criterionRemove": "Kaldır",
 

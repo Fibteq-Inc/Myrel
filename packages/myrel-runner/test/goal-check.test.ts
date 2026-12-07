@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readdir, realpath, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { runGoalCheck } from "../src/goal-check";
+import { cleanGoalChecks, runGoalCheck } from "../src/goal-check";
 
 const git = (cwd: string, ...args: string[]) =>
   execFileSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgSign=false", ...args], { encoding: "utf8" }).trim();
@@ -104,5 +104,42 @@ describe.skipIf(process.platform === "win32")("a goal's check command", { timeou
     const out = await check({ command: "test -f web/a.txt" });
     expect(out).toMatchObject({ ran: true, passed: true });
     expect(out.output).toContain("Could not fetch main");
+  });
+  it("ends with the command, stopping what it left running in the background", async () => {
+    const started = Date.now();
+    const out = await check({ command: `(sleep 3; echo late > ${join(home, "late.txt")}) & echo done`, timeoutSec: 20 });
+    expect(out).toMatchObject({ ran: true, passed: true, code: 0 });
+    expect(out.output).toContain("done");
+    expect(Date.now() - started).toBeLessThan(10_000);
+    // The background job went with it, so it did not run on after the worktree was removed.
+    await new Promise((r) => setTimeout(r, 4_000));
+    await expect(readFile(join(home, "late.txt"), "utf8")).rejects.toThrow();
+  });
+
+  it("fetches a fork's pull request from its pull ref", async () => {
+    // A fork's branch is not on origin; GitHub keeps its head at refs/pull/<n>/head.
+    git(other, "checkout", "-q", "-B", "fork-work", "origin/main");
+    await writeFile(join(other, "web", "fork.txt"), "fork\n");
+    git(other, "add", ".");
+    git(other, "commit", "-qm", "fork");
+    const sha = git(other, "rev-parse", "HEAD");
+    git(other, "push", "-q", "origin", "HEAD:refs/pull/7/head");
+    const out = await check({ branches: [{ name: "fork-work", sha, pull: 7 }], command: "test -f web/fork.txt" });
+    expect(out).toMatchObject({ ran: true, passed: true, branches: 1 });
+  });
+
+  it("does not fetch a branch name git could read as an option", async () => {
+    const out = await check({ branches: [{ name: "--upload-pack=touch pwned", sha: "" }] });
+    expect(out.ran).toBe(false);
+    expect(await readdir(repo)).not.toContain("pwned");
+  });
+
+  it("removes at start what a check stopped in the middle left behind", async () => {
+    const left = join(home, ".runner", "goal-checks", "repo-old");
+    await mkdir(join(home, ".runner", "goal-checks"), { recursive: true });
+    git(repo, "worktree", "add", "-q", "--detach", left);
+    await cleanGoalChecks();
+    expect(await readdir(join(home, ".runner", "goal-checks"))).toEqual([]);
+    expect(git(repo, "worktree", "list")).not.toContain("goal-checks");
   });
 });

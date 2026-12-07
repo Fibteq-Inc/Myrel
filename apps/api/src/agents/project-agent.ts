@@ -2467,9 +2467,12 @@ export class ProjectAgent extends Agent<Env> {
           if (outcome === "reached") {
             const verdict = await this.goalCheckVerdict(goal);
             if (verdict !== "passed") {
-              // The coordinator is woken with the result, so it can try again: this turn was not idle.
-              this.coordinatorWork++;
-              if (verdict === "stale" || verdict === "none") await this.startGoalCheck("idle");
+              // A check starts and wakes the coordinator with its result, so this turn was not idle.
+              // Any other refusal leaves nothing to wait for: the turn counts as idle as usual.
+              if (verdict === "stale" || verdict === "none") {
+                this.coordinatorWork++;
+                await this.startGoalCheck("idle");
+              }
               throw new Error(reachedRefused(verdict));
             }
           } else if (outcome === "unverified" && goal.check?.ran) {
@@ -2529,9 +2532,15 @@ export class ProjectAgent extends Agent<Env> {
   }
 
   /** The goal's open pull requests: the branch and the head commit each one is at. */
-  private async goalPulls(): Promise<{ threadId: string; branch: string; sha: string }[]> {
+  private async goalPulls(): Promise<{ threadId: string; branch: string; sha: string; number: number }[]> {
     const rows = await createDb(this.env.DB)
-      .select({ threadId: schema.pullRequests.threadId, branch: schema.pullRequests.headRef, sha: schema.pullRequests.headSha, state: schema.pullRequests.state })
+      .select({
+        threadId: schema.pullRequests.threadId,
+        branch: schema.pullRequests.headRef,
+        sha: schema.pullRequests.headSha,
+        number: schema.pullRequests.number,
+        state: schema.pullRequests.state,
+      })
       .from(schema.pullRequests)
       .where(eq(schema.pullRequests.projectId, this.name))
       .catch(() => []);
@@ -2539,12 +2548,13 @@ export class ProjectAgent extends Agent<Env> {
   }
 
   /** What a check of this goal merges: the branches of its threads' open pull requests, each at its head commit. */
-  private async goalHeads(goal: Goal): Promise<{ branches: { name: string; sha: string }[]; heads: string[] }> {
+  private async goalHeads(goal: Goal): Promise<{ branches: { name: string; sha: string; pull: number }[]; heads: string[] }> {
     const [row] = this.sql<Pick<GoalRow, "thread_ids">>`SELECT thread_ids FROM coordinator_goal WHERE id = 1`;
     const threadIds = new Set(JSON.parse(row?.thread_ids ?? "[]") as string[]);
-    const open = (await this.goalPulls()).filter((p) => threadIds.has(p.threadId) && p.branch);
-    const branches = new Map(open.map((p) => [p.branch, p.sha ?? ""]));
-    return { branches: [...branches].map(([name, sha]) => ({ name, sha })), heads: [...new Set(open.map((p) => p.sha))].sort() };
+    // A name git could read as an option is never sent (git refuses such branch names anyway).
+    const open = (await this.goalPulls()).filter((p) => threadIds.has(p.threadId) && p.branch && !p.branch.startsWith("-") && !/\s/.test(p.branch));
+    const branches = new Map(open.map((p) => [p.branch, { name: p.branch, sha: p.sha ?? "", pull: p.number }]));
+    return { branches: [...branches.values()], heads: [...new Set(open.map((p) => p.sha))].sort() };
   }
 
   /**

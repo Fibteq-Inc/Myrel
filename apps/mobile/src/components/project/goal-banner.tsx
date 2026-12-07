@@ -11,7 +11,6 @@ import { Button, Input } from "../ui";
 /** What a person edits a goal's done criterion to: the words, and the command that proves it (or none). */
 export type CriterionDraft = { text: string; command: string | null };
 
-
 /** Why a check could not run, when Myrel knows: shown in the reader's language. */
 const NOT_RUN = {
   "no-computer": "goal.notRun.no-computer",
