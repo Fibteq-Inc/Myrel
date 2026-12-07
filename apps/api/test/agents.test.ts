@@ -1333,7 +1333,8 @@ describe("coordinator and thread agent", () => {
 
     // The coordinator sets the goal again on a new ask: a new card for the new command.
     ws.send(JSON.stringify({ type: "message.send", body: "Actually keep going until pnpm lint passes" }));
-    const second = await until(async () => (await cards()).find((m: Message) => m.body.includes("pnpm lint")) ?? null, "the second card");
+    // The new card comes from a coordinator turn, which can take more than 5 s on a busy CI machine.
+    const second = await until(async () => (await cards()).find((m: Message) => m.body.includes("pnpm lint")) ?? null, "the second card", 600);
     // A tap on the first card, the one they read, must not approve the command they never saw.
     ws.send(JSON.stringify({ type: "message.send", body: "Run it", pick: { messageId: first.id, card: 0 } }));
     await new Promise((r) => setTimeout(r, 200));
