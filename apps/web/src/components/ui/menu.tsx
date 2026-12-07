@@ -3,9 +3,19 @@ import { createPortal } from "react-dom";
 import { cn } from "../../lib/ui";
 
 /**
+ * Where a floating panel opened from `el` is rendered: the modal dialog `el` sits in, else the page.
+ * A modal dialog (showModal) is drawn in the top layer and makes everything outside it inert, so a
+ * panel portalled to the page would open behind the dialog and take no clicks.
+ */
+export function portalTarget(el: Element | null): Element {
+  return el?.closest("dialog[open]") ?? document.body;
+}
+
+/**
  * A button that opens a floating panel below it. The panel is rendered in a portal with fixed
  * positioning, so a card or list with overflow hidden cannot clip it; it opens upward when there
- * is no room below. Closes on outside click, Escape, scrolling, or when `children` calls `close`.
+ * is no room below. Inside a modal dialog the portal is that dialog (see portalTarget). Closes on
+ * outside click, Escape, scrolling, or when `children` calls `close`.
  */
 export function Menu({
   trigger,
@@ -98,7 +108,7 @@ export function Menu({
           >
             {children(() => setOpen(false))}
           </div>,
-          document.body,
+          portalTarget(ref.current),
         )}
     </div>
   );
