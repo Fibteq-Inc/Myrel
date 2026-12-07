@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from "node:fs/
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { cleanGoalChecks, runGoalCheck } from "../src/goal-check";
+import { cleanGoalChecks, goalCheckCleanup, runGoalCheck } from "../src/goal-check";
 
 const git = (cwd: string, ...args: string[]) =>
   execFileSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgSign=false", ...args], { encoding: "utf8" }).trim();
@@ -52,6 +52,8 @@ describe.skipIf(process.platform === "win32")("a goal's check command", { timeou
     const out = await check({ branches: [{ name: "feat", sha }], command: "test -f web/main.txt && test -f web/feat.txt && echo both there" });
     expect(out).toMatchObject({ ran: true, passed: true, code: 0, branches: 1, base: `main@${main.slice(0, 7)}` });
     expect(out.output).toContain("both there");
+    // The worktree goes after the answer.
+    await goalCheckCleanup();
     expect(await readdir(join(home, ".runner", "goal-checks"))).toEqual([]);
     expect(git(repo, "worktree", "list")).not.toContain("goal-checks");
     // The person's own checkout is left as it was.
@@ -82,6 +84,7 @@ describe.skipIf(process.platform === "win32")("a goal's check command", { timeou
     expect(out.ran).toBe(false);
     expect(out.output).toContain("two does not merge cleanly");
     expect(out.output).toContain("web/a.txt");
+    await goalCheckCleanup();
     expect(await readdir(join(home, ".runner", "goal-checks"))).toEqual([]);
   });
 
@@ -153,12 +156,39 @@ describe.skipIf(process.platform === "win32")("a goal's check command", { timeou
     expect(Date.now() - started).toBeLessThan(6_000);
   });
 
-  it("does not start the command when preparing it used up the limit", async () => {
+  it("still starts a quick command with the little time preparing left", async () => {
+    // A fetch that takes 2 s out of a 3 s limit: about a second is left, enough for a quick command.
     const hook = join(home, "slow-upload-pack");
-    await writeFile(hook, "#!/bin/sh\nsleep 4\nexec git-upload-pack \"$@\"\n", { mode: 0o755 });
+    await writeFile(hook, "#!/bin/sh\nsleep 2\nexec git-upload-pack \"$@\"\n", { mode: 0o755 });
     git(repo, "config", "remote.origin.uploadpack", hook);
-    const out = await check({ command: "touch ran", timeoutSec: 5 });
+    const out = await check({ command: "echo quick", timeoutSec: 3 });
+    expect(out).toMatchObject({ ran: true, passed: true, code: 0 });
+    expect(out.output).toContain("quick");
+  });
+
+  it("does not start the command when preparing it used up the limit", async () => {
+    // The fetch is stopped at the limit, and nothing after it starts.
+    const hook = join(home, "slow-upload-pack");
+    await writeFile(hook, "#!/bin/sh\nsleep 5\nexec git-upload-pack \"$@\"\n", { mode: 0o755 });
+    git(repo, "config", "remote.origin.uploadpack", hook);
+    const started = Date.now();
+    const out = await check({ command: "touch ran", timeoutSec: 2 });
     expect(out.ran).toBe(false);
-    expect(out.output).toContain("did not start");
+    expect(out.output).toContain("used up its 2-second limit");
+    expect(Date.now() - started).toBeLessThan(4_000);
+  });
+
+  it("stops making the worktree at the limit and answers without waiting for its removal", async () => {
+    // Making the worktree runs the repository's post-checkout hook: here a slow one.
+    const hooks = join(repo, ".git", "hooks");
+    await mkdir(hooks, { recursive: true });
+    await writeFile(join(hooks, "post-checkout"), "#!/bin/sh\nsleep 5\n", { mode: 0o755 });
+    const started = Date.now();
+    const out = await check({ command: "touch ran", timeoutSec: 2 });
+    expect(out.ran).toBe(false);
+    expect(out.output).toContain("used up its 2-second limit");
+    expect(Date.now() - started).toBeLessThan(4_000);
+    await goalCheckCleanup();
+    expect(git(repo, "worktree", "list")).not.toContain("goal-checks");
   });
 });

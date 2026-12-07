@@ -10,8 +10,8 @@ const run = promisify(execFile);
 const OUTPUT_CHARS = 16_000;
 /** How long fetching the default branch or one of the goal's branches may take, at most. */
 const FETCH_MS = 120_000;
-/** The least time worth starting the command with (or a quarter of a shorter limit); less left after preparing = not run. */
-const MIN_COMMAND_MS = 5_000;
+/** The most a single local git step (worktree, merge) may take; never more than the check has left. */
+const GIT_STEP_MS = 60_000;
 
 /** What the server asks for (ServerToRunner "goal.check"), less its request id. */
 export type GoalCheckInput = {
@@ -61,17 +61,26 @@ async function defaultBranch(root: string): Promise<string | null> {
  * merged in at the commits their pull requests are at, so "done" does not wait for anyone to merge.
  * The command gets the same environment as the CLIs (none of the runner's own secrets), runs in the
  * same subfolder of the worktree as `folder` is of the repository. The time limit covers the whole
- * request, fetches and merges included, since Myrel stops waiting for the answer soon after it: the
- * command gets what is left. The worktree is removed afterwards. Never throws: anything that keeps the
- * command from running comes back as ran: false with the reason.
+ * request, fetches, the worktree and merges included, since Myrel stops waiting for the answer soon
+ * after it: no step starts once it is used up and the command gets whatever is left. The worktree is
+ * removed after the answer, not before it (see goalCheckCleanup). Never throws: anything that keeps
+ * the command from running comes back as ran: false with the reason.
  */
 export async function runGoalCheck(input: GoalCheckInput): Promise<GoalCheckOutcome> {
   const limitMs = input.timeoutSec * 1000;
   const deadline = Date.now() + limitMs;
   const left = () => deadline - Date.now();
-  /** A fetch gets at most FETCH_MS, and never more than the time left. */
-  const fetchMs = () => Math.max(1_000, Math.min(FETCH_MS, left()));
+  /** A fetch gets at most FETCH_MS, a local git step GIT_STEP_MS, and never more than the time left. */
+  const fetchMs = () => Math.max(1, Math.min(FETCH_MS, left()));
+  const stepMs = () => Math.max(1, Math.min(GIT_STEP_MS, left()));
   const notRun = (output: string, base = ""): GoalCheckOutcome => ({ ran: false, passed: false, code: null, output, base, branches: 0 });
+  const usedUp = (base: string) =>
+    notRun(`Preparing the check (fetching, the worktree, merging) used up its ${minutes(limitMs)} limit, so the command did not start.`, base);
+  // A check waits for the cleanup of the one before, so two do not touch the repository's worktrees at
+  // once; never past its own limit, though.
+  let waited: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([cleanup, new Promise((r) => (waited = setTimeout(r, limitMs)))]);
+  clearTimeout(waited);
   const root = await git(input.folder, ["rev-parse", "--show-toplevel"])
     .then((r) => realpath(r))
     .catch(() => null);
@@ -80,7 +89,7 @@ export async function runGoalCheck(input: GoalCheckInput): Promise<GoalCheckOutc
   // The default branch as it is on the remote now; offline, as last fetched.
   const name = await defaultBranch(root);
   const notes: string[] = [];
-  if (name) {
+  if (name && left() > 0) {
     await fetchBranch(root, name, fetchMs()).catch(() =>
       notes.push(`Could not fetch ${name} from origin; checked it as last fetched on this computer.`),
     );
@@ -93,10 +102,11 @@ export async function runGoalCheck(input: GoalCheckInput): Promise<GoalCheckOutc
   const merges: { name: string; sha: string }[] = [];
   for (const b of input.branches) {
     let sha = b.sha && (await commitOf(root, b.sha));
+    if (!sha && left() <= 0) return usedUp(base);
     if (!sha) {
       await fetchBranch(root, b.name, fetchMs()).catch(() => {});
       // A pull request from a fork: its branch is not on origin, but GitHub keeps its head there.
-      if (b.pull && b.sha && !(await commitOf(root, b.sha))) {
+      if (b.pull && b.sha && left() > 0 && !(await commitOf(root, b.sha))) {
         await git(root, ["fetch", "--no-tags", "--quiet", "origin", `refs/pull/${b.pull}/head`], fetchMs()).catch(() => {});
       }
       sha = b.sha
@@ -116,16 +126,21 @@ export async function runGoalCheck(input: GoalCheckInput): Promise<GoalCheckOutc
   await mkdir(parent, { recursive: true, mode: 0o700 });
   const path = join(await realpath(parent), `${basename(root)}-${input.checkId.replace(/[^\w-]/g, "").slice(0, 12) || "check"}`);
   await rm(path, { recursive: true, force: true });
+  if (left() <= 0) return usedUp(base);
   try {
-    await git(root, ["worktree", "add", "--detach", path, baseSha]);
+    await git(root, ["worktree", "add", "--detach", path, baseSha], stepMs());
   } catch (err) {
+    removeLater(root, path);
+    if (left() <= 0) return usedUp(base);
     return notRun(`Could not make a worktree for the check: ${err instanceof Error ? err.message : String(err)}`, base);
   }
   try {
     for (const m of merges) {
+      if (left() <= 0) return usedUp(base);
       try {
-        await git(path, [...ident, "merge", "--no-edit", "--no-ff", "-m", `Goal check: merge ${m.name}`, m.sha]);
+        await git(path, [...ident, "merge", "--no-edit", "--no-ff", "-m", `Goal check: merge ${m.name}`, m.sha], stepMs());
       } catch {
+        if (left() <= 0) return usedUp(base);
         const files = await git(path, ["diff", "--name-only", "--diff-filter=U"]).catch(() => "");
         return notRun(
           `The branch ${m.name} does not merge cleanly onto ${base}${files ? ` (conflicts in ${files.split("\n").slice(0, 10).join(", ")})` : ""}. Bring the default branch into it first.`,
@@ -134,18 +149,33 @@ export async function runGoalCheck(input: GoalCheckInput): Promise<GoalCheckOutc
       }
     }
     const cwd = join(path, relative(root, await realpath(input.folder)));
+    // Whatever is left, however little: a quick command still fits in a second.
     const remaining = left();
-    if (remaining < Math.min(MIN_COMMAND_MS, limitMs / 4)) {
-      return notRun(`Fetching and merging the branches used up the check's ${minutes(limitMs)} limit, so the command did not start.`, base);
-    }
+    if (remaining <= 0) return usedUp(base);
     const result = await runCommand(input.command, cwd, remaining, limitMs);
     const output = [...notes, result.output].filter(Boolean).join("\n");
     return { ran: true, passed: result.code === 0, code: result.code, output: tail(output), base, branches: merges.length };
   } finally {
+    // After the answer: a slow removal must not hold back a result Myrel stops waiting for.
+    removeLater(root, path);
+  }
+}
+
+/** The removal of the last check's worktree, still running after its answer went out. */
+let cleanup: Promise<void> = Promise.resolve();
+
+/** Settles once the last check's worktree is gone (for the next check, and tests). */
+export function goalCheckCleanup(): Promise<void> {
+  return cleanup;
+}
+
+/** Removes a check's worktree in the background, after the ones before it. */
+function removeLater(root: string, path: string): void {
+  cleanup = cleanup.then(async () => {
     await git(root, ["worktree", "remove", "--force", path]).catch(() => {});
     await rm(path, { recursive: true, force: true }).catch(() => {});
     await git(root, ["worktree", "prune"]).catch(() => {});
-  }
+  });
 }
 
 /**
