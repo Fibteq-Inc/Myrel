@@ -70,9 +70,9 @@ describe.skipIf(process.platform === "win32")("a goal's check command", { timeou
   });
 
   it("stops a command at its time limit and counts it as failed", async () => {
-    const out = await check({ command: "sleep 30", timeoutSec: 1 });
+    const out = await check({ command: "sleep 30", timeoutSec: 3 });
     expect(out).toMatchObject({ ran: true, passed: false, code: null });
-    expect(out.output).toContain("Stopped after");
+    expect(out.output).toContain("Stopped at the check's 3-second limit");
   });
 
   it("does not run when a branch does not merge cleanly", async () => {
@@ -141,5 +141,24 @@ describe.skipIf(process.platform === "win32")("a goal's check command", { timeou
     await cleanGoalChecks();
     expect(await readdir(join(home, ".runner", "goal-checks"))).toEqual([]);
     expect(git(repo, "worktree", "list")).not.toContain("goal-checks");
+  });
+  it("counts fetching and merging toward the time limit, giving the command only what is left", async () => {
+    // A fetch that takes 2 s out of a 4 s limit: a 3 s command no longer fits, though it would alone.
+    const hook = join(home, "slow-upload-pack");
+    await writeFile(hook, "#!/bin/sh\nsleep 2\nexec git-upload-pack \"$@\"\n", { mode: 0o755 });
+    git(repo, "config", "remote.origin.uploadpack", hook);
+    const started = Date.now();
+    const out = await check({ command: "sleep 3", timeoutSec: 4 });
+    expect(out).toMatchObject({ ran: true, passed: false, code: null });
+    expect(Date.now() - started).toBeLessThan(6_000);
+  });
+
+  it("does not start the command when preparing it used up the limit", async () => {
+    const hook = join(home, "slow-upload-pack");
+    await writeFile(hook, "#!/bin/sh\nsleep 4\nexec git-upload-pack \"$@\"\n", { mode: 0o755 });
+    git(repo, "config", "remote.origin.uploadpack", hook);
+    const out = await check({ command: "touch ran", timeoutSec: 5 });
+    expect(out.ran).toBe(false);
+    expect(out.output).toContain("did not start");
   });
 });

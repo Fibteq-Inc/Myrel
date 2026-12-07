@@ -18,8 +18,9 @@ export function api(path: string, init: RequestInit & { token?: string } = {}) {
   return exports.default.fetch(new Request(`${BASE}${path}`, { ...init, headers }));
 }
 
-export async function until<T>(fn: () => T | Promise<T>, what: string): Promise<NonNullable<T>> {
-  for (let i = 0; i < 200; i++) {
+/** Polls `fn` every 25 ms until it returns something, for about `tries` × 25 ms (5 s by default). */
+export async function until<T>(fn: () => T | Promise<T>, what: string, tries = 200): Promise<NonNullable<T>> {
+  for (let i = 0; i < tries; i++) {
     const v = await fn();
     if (v) return v as NonNullable<T>;
     await new Promise((r) => setTimeout(r, 25));
