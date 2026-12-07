@@ -215,6 +215,7 @@ export const RunnerFeature = z.enum([
   "coordinator",
   "mkdir",
   "claude-manage",
+  "goal-check",
 ]);
 
 /**
@@ -559,6 +560,27 @@ export const RunnerToServer = z.discriminatedUnion("type", [
   z.object({ type: z.literal("update.accepted"), requestId: RunnerRequestId, update: RunnerUpdateState }),
   /** How an update goes on; null once there is nothing to show any more. */
   z.object({ type: z.literal("update.status"), update: RunnerUpdateState.nullable() }),
+  /**
+   * Answers "goal.check": how a standing goal's check command ended (feature "goal-check"). `ran` is
+   * false when nothing could be run (no git repository, a branch that would not merge). Always sent,
+   * also when the check fails early, so the server never waits for its own time limit.
+   */
+  z.object({
+    type: z.literal("goal.check"),
+    requestId: RunnerRequestId,
+    /** Which check of the goal this answers; the server drops an answer for any other. */
+    checkId: z.string().min(1).max(64),
+    ran: z.boolean(),
+    passed: z.boolean(),
+    code: z.number().int().nullable(),
+    output: z.string().max(20_000),
+    /** The default branch it started from, e.g. "main@1a2b3c4"; "" when there was none. */
+    base: z.string().max(300),
+    /** How many branches were merged onto it. */
+    branches: z.number().int().nonnegative(),
+    /** "read-only": the computer gives Myrel read-only access, so it runs no commands. */
+    reason: z.enum(["read-only"]).nullable().optional(),
+  }),
   /** Answers "task.steer": whether the running CLI took the message (feature "steer"). */
   z.object({ type: z.literal("task.steered"), requestId: RunnerRequestId, taken: z.boolean() }),
   // Answers to the server's SSH requests (feature "ssh"); never a private key or a passphrase.
@@ -679,6 +701,31 @@ export const ServerToRunner = z.discriminatedUnion("type", [
     folders: z.array(z.string().min(1).max(1024)).min(1).max(51),
     threadId: ThreadId.optional(),
     worktrees: z.boolean().optional(),
+  }),
+  /**
+   * Run a standing goal's check command (feature "goal-check"): in a throwaway worktree of the
+   * repository's default branch with `branches` merged in (each at the commit its pull request is
+   * at), inside the project's folder `folder`. Answered with "goal.check".
+   */
+  z.object({
+    type: z.literal("goal.check"),
+    requestId: RunnerRequestId,
+    /** Which check of the goal this is; the answer carries it back. */
+    checkId: z.string().min(1).max(64),
+    folder: z.string().min(1).max(1024),
+    branches: z
+      .array(
+        z.object({
+          // A git branch name: never one that git could read as an option.
+          name: z.string().min(1).max(200).regex(/^[^-\s][^\s]*$/),
+          sha: z.string().max(64),
+          /** Its pull request's number, to fetch it from refs/pull/<n>/head when it lives on a fork. */
+          pull: z.number().int().positive().optional(),
+        }),
+      )
+      .max(60),
+    command: z.string().min(1).max(500),
+    timeoutSec: z.number().int().positive().max(900),
   }),
   /** Change some of the runner's settings (feature "settings"). Answered with "settings". */
   z.object({ type: z.literal("settings.set"), requestId: RunnerRequestId, settings: RunnerSettingsInput }),

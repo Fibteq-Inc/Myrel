@@ -114,7 +114,7 @@ export default function ProjectScreen() {
         ]}
       />
       {tab === "chat" ? (
-        <ChatTab owner={project.data?.role === "owner"} />
+        <ChatTab owner={project.data?.role === "owner"} role={project.data?.role ?? "member"} />
       ) : tab === "threads" ? (
         <ThreadsTab />
       ) : tab === "issues" ? (
@@ -130,7 +130,7 @@ export default function ProjectScreen() {
   );
 }
 
-function ChatTab({ owner }: { owner: boolean }) {
+function ChatTab({ owner, role }: { owner: boolean; role: string }) {
   const t = useT();
   const styles = useStyles();
   const { user, api } = useSession();
@@ -184,7 +184,17 @@ function ChatTab({ owner }: { owner: boolean }) {
           <>
             {asked && <StarterList projectId={projectId} owner={owner} asked folded />}
             {asked && ready && <ComputerTip threads={Object.values(state.threads)} />}
-            {state.goal && <GoalBanner goal={state.goal} onStop={() => emit({ type: "goal.stop" })} onBudget={(budget) => emit({ type: "goal.budget", budget })} />}
+            {state.goal && (
+              <GoalBanner
+                goal={state.goal}
+                onStop={() => emit({ type: "goal.stop" })}
+                onBudget={(budget) => emit({ type: "goal.budget", budget })}
+                onCriterion={(criterion) => emit({ type: "goal.criterion", criterion })}
+                onCheck={() => emit({ type: "goal.check" })}
+                canEdit={state.goal.createdBy === (user?.id ?? "") || role === "owner" || role === "admin"}
+                canCommand={state.goal.createdBy === (user?.id ?? "")}
+              />
+            )}
           </>
         ) : undefined
       }

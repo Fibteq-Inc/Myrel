@@ -1,5 +1,6 @@
 import { createDb, schema } from "@myrel/db";
 import {
+  type GoalCheckReason,
   type AgentStart,
   type TaskGithub,
   type TaskModel,
@@ -78,6 +79,18 @@ export type RunnerResult<T> = ({ ok: true } & T) | { ok: false; reason: string }
 
 /** How long the web app waits for the computer to answer a folder request. */
 const REQUEST_TIMEOUT_MS = 15_000;
+/** How a goal check ended, as the project's agent takes it (ProjectAgent.goalCheckDone). */
+type GoalCheckAnswer = {
+  ran: boolean;
+  passed: boolean;
+  code: number | null;
+  output: string;
+  base: string;
+  branches: number;
+  reason?: GoalCheckReason | null;
+};
+/** Storage key of the goal checks waiting for the computer's answer. */
+const GOAL_CHECKS_KEY = "goal_checks";
 /** How long a thread's claim on a project's shared folder holds before its task starts (see claimFolder). */
 const CLAIM_MS = 2 * 60_000;
 
@@ -260,6 +273,12 @@ export class RunnerAgent extends Agent<Env> {
         await this.finish(task, frame.ok, frame.result, frame.cancelled);
         return;
       }
+      case "goal.check": {
+        // The check id comes from what this object kept, never from the computer's answer.
+        const { type: _t, requestId, checkId: _c, ...result } = frame;
+        void this.finishGoalCheck(requestId, result);
+        return;
+      }
       case "folders":
         // Saved now, so the web app sees the change as soon as its request returns.
         await this.saveInfo({ folders: frame.folders });
@@ -288,6 +307,10 @@ export class RunnerAgent extends Agent<Env> {
       case "ssh.result":
       case "request.failed":
         this.waiting.get(frame.requestId)?.(frame);
+        // A goal check the computer refused outright: the project hears it now, not at the time limit.
+        if (frame.type === "request.failed" && (await this.loadGoalChecks()).has(frame.requestId)) {
+          await this.finishGoalCheck(frame.requestId, { ran: false, passed: false, code: null, output: frame.message, base: "", branches: 0 });
+        }
         return;
     }
   }
@@ -491,6 +514,77 @@ export class RunnerAgent extends Agent<Env> {
     return { ok: true, file };
   }
 
+  /**
+   * Goal checks waiting for the computer's answer, by request id. They are kept in this object's
+   * storage and their timeouts are scheduled, so an answer still reaches the project after a restart.
+   */
+  private goalChecks: Map<string, { projectId: string; checkId: string }> | null = null;
+
+  /**
+   * Starts a standing goal's check command on the computer (feature "goal-check"): in a throwaway
+   * worktree of the repository's default branch with the goal's branches merged in, so the goal can
+   * tell whether it is done without anyone merging a pull request. It returns at once: the command
+   * may run for minutes, and nothing may wait for it here. The answer reaches the project's agent as
+   * goalCheckDone, also when the computer does not answer in time. Callable over RPC.
+   */
+  async startGoalCheck(input: {
+    projectId: string;
+    checkId: string;
+    folder: string;
+    branches: { name: string; sha: string; pull?: number }[];
+    command: string;
+    timeoutSec: number;
+  }): Promise<{ ok: true } | { ok: false; reason: string; code: "offline" | "outdated" }> {
+    const [connection] = this.getConnections();
+    if (!connection) return { ok: false, reason: "The computer is offline. Start myrel-runner on it first.", code: "offline" };
+    const [row] = await createDb(this.env.DB)
+      .select({ info: schema.runners.info })
+      .from(schema.runners)
+      .where(eq(schema.runners.id, this.name));
+    if (!parseInfo(row?.info ?? null)?.features.includes("goal-check")) {
+      return { ok: false, reason: "Update myrel-runner on this computer to run a goal's check command from here (npx myrel-runner@latest update).", code: "outdated" };
+    }
+    const { projectId, ...frame } = input;
+    const requestId = crypto.randomUUID();
+    const pending = await this.loadGoalChecks();
+    pending.set(requestId, { projectId, checkId: input.checkId });
+    await this.saveGoalChecks();
+    await this.schedule(input.timeoutSec + 30, "goalCheckTimeout", { requestId });
+    send(connection, { type: "goal.check", requestId, ...frame });
+    return { ok: true };
+  }
+
+  private async loadGoalChecks(): Promise<Map<string, { projectId: string; checkId: string }>> {
+    if (!this.goalChecks) {
+      const saved = await this.ctx.storage.kv.get<[string, { projectId: string; checkId: string }][]>(GOAL_CHECKS_KEY);
+      this.goalChecks = new Map(saved ?? []);
+    }
+    return this.goalChecks;
+  }
+
+  private async saveGoalChecks() {
+    await this.ctx.storage.kv.put(GOAL_CHECKS_KEY, [...(this.goalChecks ?? [])]);
+  }
+
+  /** Schedule callback: the computer never answered a goal check; the project hears that too. */
+  async goalCheckTimeout(payload: { requestId: string }): Promise<void> {
+    await this.finishGoalCheck(payload.requestId, { ran: false, passed: false, code: null, output: "The computer did not answer in time.", base: "", branches: 0, reason: "no-answer" });
+  }
+
+  /** A goal check the computer answered (or never did): pass it on to the project that started it. */
+  private async finishGoalCheck(requestId: string, result: GoalCheckAnswer) {
+    const pending = (await this.loadGoalChecks()).get(requestId);
+    if (!pending) return;
+    this.goalChecks!.delete(requestId);
+    await this.saveGoalChecks();
+    try {
+      // The id of the check this was started for, so the project can tell it from any other run.
+      await (await getAgentByName(this.env.PROJECT_AGENT, pending.projectId)).goalCheckDone({ ...result, checkId: pending.checkId });
+    } catch (err) {
+      console.error("passing a goal check result on failed", err);
+    }
+  }
+
   /** Shares or stops sharing a folder on the computer. Callable over RPC. */
   async setShared(path: string, shared: boolean): Promise<RunnerResult<{ folders: RunnerFolder[] }>> {
     const answer = await this.ask({ type: shared ? "folder.share" : "folder.unshare", path });
@@ -639,7 +733,9 @@ export class RunnerAgent extends Agent<Env> {
                     ? "Update myrel-runner on this computer to make new folders from here (npx myrel-runner@latest update)."
                     : feature === "claude-manage"
                       ? "Update myrel-runner on this computer to manage Claude Code accounts and settings from here (npx myrel-runner@latest update)."
-                      : "Update myrel-runner on this computer to add folders from here (npx myrel-runner@latest update).",
+                      : feature === "goal-check"
+                        ? "Update myrel-runner on this computer to run a goal's check command from here (npx myrel-runner@latest update)."
+                        : "Update myrel-runner on this computer to add folders from here (npx myrel-runner@latest update).",
       };
     }
     const requestId = crypto.randomUUID();

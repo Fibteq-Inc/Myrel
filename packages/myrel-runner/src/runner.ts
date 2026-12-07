@@ -24,11 +24,12 @@ import { forgetKey, listKeys, makeKey, runSsh, scanHostKeys, testSsh } from "./s
 import { applySettings, assertRemote, settingsOf, updateMode } from "./self-update";
 import { relaunchService, upgradeService } from "./service";
 import { StatsSampler } from "./stats";
-import { TaskRunner } from "./tasks";
+import { sharedFolder, TaskRunner } from "./tasks";
 import { CONFIRM_MS, Updater } from "./updater";
 import { pruneWorktrees } from "./worktrees";
+import { cleanGoalChecks, type GoalCheckOutcome, runGoalCheck } from "./goal-check";
 
-export const RUNNER_VERSION = "0.48.4";
+export const RUNNER_VERSION = "0.49.0";
 
 /** How often a background runner with auto-update on looks for a newer version. */
 const AUTO_UPDATE_EVERY_MS = 6 * 60 * 60 * 1000;
@@ -229,6 +230,7 @@ export async function startRunner(opts: StartOptions = {}): Promise<RunnerHandle
         "coordinator",
         "mkdir",
         "claude-manage",
+        "goal-check",
         ...(updates === "service" ? (["update"] as const) : []),
         ...(statsOn() ? (["stats"] as const) : []),
       ],
@@ -291,6 +293,8 @@ export async function startRunner(opts: StartOptions = {}): Promise<RunnerHandle
       .then((removed) => removed.forEach((w) => log(`Removed the finished worktree ${w.path} (${w.branch})`)))
       .catch(() => {});
   prune();
+  // Worktrees of goal checks the runner stopped in the middle of; none runs yet.
+  void cleanGoalChecks();
   const pruning = setInterval(prune, 6 * 60 * 60 * 1000);
   pruning.unref?.();
   // Auto-update (background runner only): a while after starting, then every few hours.
@@ -408,6 +412,28 @@ export async function startRunner(opts: StartOptions = {}): Promise<RunnerHandle
         ? await claudeSettings.read(config, frame.account)
         : await claudeSettings.write(config, frame);
       return send({ type: "claude.settings", requestId, ...file });
+    }
+    // A standing goal's check command, approved by this computer's owner on a card in Myrel. It may run
+    // for minutes, so its answer comes as its own frame; every way out answers, so Myrel never waits on it.
+    // Only read access refuses it: under edit and auto the approval card is the asking (İsmail, 2026-12-07),
+    // and the card says it runs unprotected at every check.
+    if (frame.type === "goal.check") {
+      const { requestId, checkId } = frame;
+      const answerCheck = (outcome: GoalCheckOutcome & { reason?: "read-only" }) => send({ type: "goal.check", requestId, checkId, ...outcome });
+      const current = await loadConfig();
+      if (current.access === "read") {
+        return answerCheck({ ran: false, passed: false, code: null, output: "This computer gives Myrel read-only access, so it runs no commands.", base: "", branches: 0, reason: "read-only" });
+      }
+      const folder = await sharedFolder(current, frame.folder);
+      if (!folder) {
+        return answerCheck({ ran: false, passed: false, code: null, output: `The folder ${frame.folder} is not shared on this computer.`, base: "", branches: 0 });
+      }
+      log(`Running a goal's check command in ${folder}: ${frame.command}`);
+      const outcome = await runGoalCheck({ checkId, folder, branches: frame.branches, command: frame.command, timeoutSec: frame.timeoutSec }).catch(
+        (err: unknown): GoalCheckOutcome => ({ ran: false, passed: false, code: null, output: errorText(err), base: "", branches: 0 }),
+      );
+      log(outcome.ran ? `${outcome.passed ? "✓" : "✗"} The goal's check ${outcome.passed ? "passed" : `failed (exit ${outcome.code ?? "none"})`}` : `✗ The goal's check could not run: ${outcome.output.slice(0, 200)}`);
+      return answerCheck(outcome);
     }
     config = await loadConfig();
     if (frame.type === "settings.set") {

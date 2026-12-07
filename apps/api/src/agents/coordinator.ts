@@ -307,9 +307,17 @@ export function coordinatorPrompt(input: {
     relays.length ? `## Notes already relayed between threads, newest last\n${relays.join("\n")}` : "",
     `Current time: ${input.now.toISOString()} (default time zone ${input.defaultTimezone})`,
     input.goal && input.goalWake === "end"
-      ? "The standing goal's time, its limit of automatic turns or its budget ran out. Start no new work for it: call finish_goal with a short summary of what got done (with thread links) and what is left."
+      ? `The standing goal's time, its limit of automatic turns or its budget ran out. Start no new work for it: call finish_goal with a short summary of what got done (with thread links) and what is left.${
+          input.goal.criterion?.command
+            ? " The goal has a check command: pass the outcome that fits its last result (reached only when it passed, unverified when it could not run, gave_up when it failed), so the server does not have to refuse the default."
+            : ""
+        }`
       : input.goal && input.goalWake === "idle"
-        ? `No thread is working now (none is open, or every open one is idle with no turn running) and the standing goal is still open, so nobody else will move it forward. First give each open thread that waits on you (a note, an answer, a go-ahead it said it waits for) what it waits for with relay_to_thread or message_thread, when what it waits for is done. Then look at what the finished threads delivered and what the goal still needs, and start the next piece of work now (post_message one line naming it, then start_thread on that post), or call finish_goal with a short summary when it is reached or nothing useful is left. After ${GOAL_MAX_IDLE} such turns in a row that neither start nor wake any work, the goal ends on its own.`
+        ? `No thread is working now (none is open, or every open one is idle with no turn running) and the standing goal is still open, so nobody else will move it forward. First give each open thread that waits on you (a note, an answer, a go-ahead it said it waits for) what it waits for with relay_to_thread or message_thread, when what it waits for is done. Then look at what the finished threads delivered and what the goal still needs, and start the next piece of work now (post_message one line naming it, then start_thread on that post), or call finish_goal with a short summary when it is reached or nothing useful is left. After ${GOAL_MAX_IDLE} such turns in a row that neither start nor wake any work, the goal ends on its own.${
+            input.goal.criterion
+              ? " The goal has a done criterion: start the work that makes it met, or end the goal with finish_goal's outcome (reached when it is met; with a check command the server runs it and refuses reached unless it passes, unverified when it could not run, gave_up when it failed and you stop trying)."
+              : ""
+          }`
         : "",
     onlyThreadUpdates && input.inbox.some((i) => i.kind === "stalled")
       ? "Nothing new in the project chat, no thread is working now and no standing goal is open: every open thread is idle with no turn running, and their last messages are under Thread updates. If one waits on you for something that is now done or decided (a note, a go-ahead, an answer, another thread's result), give it that now: relay_to_thread from the thread whose work it is, or message_thread when it waits on you yourself. Start no new work and post nothing in the project chat. When nothing waits on you, or what it waits for is not done yet, call no tools."

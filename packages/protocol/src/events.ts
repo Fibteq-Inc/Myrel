@@ -5,7 +5,7 @@ import { Artifact } from "./artifacts";
 import { DecisionPick } from "./decision";
 import { Routine, RoutineId } from "./routines";
 import { UsageBudget } from "./budget";
-import { Goal } from "./goal";
+import { Goal, GoalCriterionInput } from "./goal";
 import { CliAccountId, CliId, RunnerId } from "./runner";
 import { CLOUD_RUNNER, MAX_MESSAGE_LENGTH, MAX_THREAD_CLIS, Message, PullRequest, Reaction, Task, TaskId, TerminalLine, Thread, ThreadCloseReason, ThreadId } from "./models";
 
@@ -110,6 +110,10 @@ export const ClientEvent = z.discriminatedUnion("type", [
   z.object({ type: z.literal("goal.stop") }),
   /** The person who set the standing goal, or a project owner or admin, changes its budget; null: none. */
   z.object({ type: z.literal("goal.budget"), budget: UsageBudget.nullable() }),
+  /** The same people change what "done" means for the goal; null: the coordinator's own judgement again. */
+  z.object({ type: z.literal("goal.criterion"), criterion: GoalCriterionInput.nullable() }),
+  /** The same people ask for the criterion's command to run now. */
+  z.object({ type: z.literal("goal.check") }),
   z.object({
     type: z.literal("sync"),
     /** Return messages with seq strictly greater than this. 0 = from the start. */

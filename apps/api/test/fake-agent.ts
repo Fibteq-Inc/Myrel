@@ -57,6 +57,26 @@ export function mcp(start: TaskStart, body: unknown, bearer = start.agent!.token
   return api(start.agent!.mcpPath, { method: "POST", headers: { authorization: `Bearer ${bearer}` }, body: JSON.stringify(body) });
 }
 
+/** How the fake computer answers when a goal's check command runs; setFakeGoalCheck changes it. */
+type GoalCheckAnswer = { ran: boolean; passed: boolean; code: number | null; output: string; base: string; branches: number };
+const PASSING: GoalCheckAnswer = { ran: true, passed: true, code: 0, output: "All checks passed.", base: "main@1a2b3c4", branches: 1 };
+let goalCheck: GoalCheckAnswer = PASSING;
+let goalCheckDelay = 0;
+
+/**
+ * Makes the fake computer's next answers to "goal.check" pass or fail, after `delayMs` (a command
+ * that takes a while); resetFakeGoalCheck passes again, at once.
+ */
+export function setFakeGoalCheck(answer: Partial<GoalCheckAnswer>, delayMs = 0) {
+  goalCheck = { ...PASSING, ...answer };
+  goalCheckDelay = delayMs;
+}
+
+export function resetFakeGoalCheck() {
+  goalCheck = PASSING;
+  goalCheckDelay = 0;
+}
+
 /** Fake computers' connections still open (see closeRunners). */
 const openRunners = new Set<WebSocket>();
 
@@ -107,6 +127,12 @@ export async function agentProject(
   ws.addEventListener("message", (e) => {
     const frame = JSON.parse(e.data as string) as ServerToRunner;
     frames.push(frame);
+    if (frame.type === "goal.check") {
+      const answer = { type: "goal.check", requestId: frame.requestId, checkId: frame.checkId, ...goalCheck };
+      if (goalCheckDelay) setTimeout(() => send(answer), goalCheckDelay);
+      else send(answer);
+      return;
+    }
     if (frame.type !== "task.start" || !frame.agent) return;
     let rpc = 0;
     const turn: Turn = {
@@ -141,7 +167,7 @@ export async function agentProject(
     platform: "darwin",
     folders: [{ path: FOLDER, name: "myrel" }],
     clis: [cli, ...(opts.clis ?? []).filter((c) => c !== cli)].map((id) => ({ id, version: id === "claude" ? "2.1.0" : "0.164.0" })),
-    features: opts.features ?? ["folders", "cancel", "agent"],
+    features: opts.features ?? ["folders", "cancel", "agent", "goal-check"],
     running: [],
     ...opts.hello,
   });
