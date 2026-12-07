@@ -8,8 +8,10 @@ const run = promisify(execFile);
 
 /** The longest output sent back: its end, where a failure is. The protocol allows 20,000 characters. */
 const OUTPUT_CHARS = 16_000;
-/** How long fetching the default branch or one of the goal's branches may take. */
+/** How long fetching the default branch or one of the goal's branches may take, at most. */
 const FETCH_MS = 120_000;
+/** The least time worth starting the command with (or a quarter of a shorter limit); less left after preparing = not run. */
+const MIN_COMMAND_MS = 5_000;
 
 /** What the server asks for (ServerToRunner "goal.check"), less its request id. */
 export type GoalCheckInput = {
@@ -36,9 +38,9 @@ const ident = ["-c", "user.name=myrel-runner", "-c", "user.email=runner@localhos
  * Fetches one branch of origin into its remote-tracking ref. The full refspec keeps a name from ever
  * being read as an option; a name git would not accept as a branch is not fetched at all.
  */
-async function fetchBranch(root: string, name: string): Promise<void> {
+async function fetchBranch(root: string, name: string, ms: number): Promise<void> {
   await git(root, ["check-ref-format", "--branch", name]);
-  await git(root, ["fetch", "--no-tags", "--quiet", "origin", `+refs/heads/${name}:refs/remotes/origin/${name}`], FETCH_MS);
+  await git(root, ["fetch", "--no-tags", "--quiet", "origin", `+refs/heads/${name}:refs/remotes/origin/${name}`], ms);
 }
 
 const tail = (text: string) => (text.length <= OUTPUT_CHARS ? text : `…${text.slice(-OUTPUT_CHARS)}`);
@@ -58,11 +60,17 @@ async function defaultBranch(root: string): Promise<string | null> {
  * repository's default branch as it is on the remote now, with the goal's pull request branches
  * merged in at the commits their pull requests are at, so "done" does not wait for anyone to merge.
  * The command gets the same environment as the CLIs (none of the runner's own secrets), runs in the
- * same subfolder of the worktree as `folder` is of the repository, and is stopped after its time
- * limit. The worktree is removed afterwards. Never throws: anything that keeps the command from
- * running comes back as ran: false with the reason.
+ * same subfolder of the worktree as `folder` is of the repository. The time limit covers the whole
+ * request, fetches and merges included, since Myrel stops waiting for the answer soon after it: the
+ * command gets what is left. The worktree is removed afterwards. Never throws: anything that keeps the
+ * command from running comes back as ran: false with the reason.
  */
 export async function runGoalCheck(input: GoalCheckInput): Promise<GoalCheckOutcome> {
+  const limitMs = input.timeoutSec * 1000;
+  const deadline = Date.now() + limitMs;
+  const left = () => deadline - Date.now();
+  /** A fetch gets at most FETCH_MS, and never more than the time left. */
+  const fetchMs = () => Math.max(1_000, Math.min(FETCH_MS, left()));
   const notRun = (output: string, base = ""): GoalCheckOutcome => ({ ran: false, passed: false, code: null, output, base, branches: 0 });
   const root = await git(input.folder, ["rev-parse", "--show-toplevel"])
     .then((r) => realpath(r))
@@ -73,7 +81,7 @@ export async function runGoalCheck(input: GoalCheckInput): Promise<GoalCheckOutc
   const name = await defaultBranch(root);
   const notes: string[] = [];
   if (name) {
-    await fetchBranch(root, name).catch(() =>
+    await fetchBranch(root, name, fetchMs()).catch(() =>
       notes.push(`Could not fetch ${name} from origin; checked it as last fetched on this computer.`),
     );
   }
@@ -86,10 +94,10 @@ export async function runGoalCheck(input: GoalCheckInput): Promise<GoalCheckOutc
   for (const b of input.branches) {
     let sha = b.sha && (await commitOf(root, b.sha));
     if (!sha) {
-      await fetchBranch(root, b.name).catch(() => {});
+      await fetchBranch(root, b.name, fetchMs()).catch(() => {});
       // A pull request from a fork: its branch is not on origin, but GitHub keeps its head there.
       if (b.pull && b.sha && !(await commitOf(root, b.sha))) {
-        await git(root, ["fetch", "--no-tags", "--quiet", "origin", `refs/pull/${b.pull}/head`], FETCH_MS).catch(() => {});
+        await git(root, ["fetch", "--no-tags", "--quiet", "origin", `refs/pull/${b.pull}/head`], fetchMs()).catch(() => {});
       }
       sha = b.sha
         ? await commitOf(root, b.sha)
@@ -126,7 +134,11 @@ export async function runGoalCheck(input: GoalCheckInput): Promise<GoalCheckOutc
       }
     }
     const cwd = join(path, relative(root, await realpath(input.folder)));
-    const result = await runCommand(input.command, cwd, input.timeoutSec * 1000);
+    const remaining = left();
+    if (remaining < Math.min(MIN_COMMAND_MS, limitMs / 4)) {
+      return notRun(`Fetching and merging the branches used up the check's ${minutes(limitMs)} limit, so the command did not start.`, base);
+    }
+    const result = await runCommand(input.command, cwd, remaining, limitMs);
     const output = [...notes, result.output].filter(Boolean).join("\n");
     return { ran: true, passed: result.code === 0, code: result.code, output: tail(output), base, branches: merges.length };
   } finally {
@@ -147,7 +159,13 @@ export async function cleanGoalChecks(): Promise<void> {
   for (const name of left) {
     const path = join(parent, name);
     // The repository the worktree belongs to, so its record of the worktree goes too.
-    const common = await git(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"]).catch(() => null);
+    // Only the folder itself: a leftover that is no worktree must not find a repository above it.
+    const common = await run("git", ["-C", path, "rev-parse", "--path-format=absolute", "--git-common-dir"], {
+      env: { ...gitEnv(), GIT_CEILING_DIRECTORIES: parent },
+      timeout: 60_000,
+    })
+      .then((r) => r.stdout.trim())
+      .catch(() => null);
     await rm(path, { recursive: true, force: true }).catch(() => {});
     if (common) await run("git", ["--git-dir", common, "worktree", "prune"], { env: gitEnv(), timeout: 60_000 }).catch(() => {});
   }
@@ -156,7 +174,13 @@ export async function cleanGoalChecks(): Promise<void> {
 /** How long output may still arrive after the shell exits, from processes that escaped its group. */
 const DRAIN_MS = 2_000;
 
-/** Stops the command's whole process group (on Windows, its process tree). */
+const minutes = (ms: number) => (ms % 60_000 === 0 ? `${ms / 60_000}-minute` : `${Math.round(ms / 1000)}-second`);
+
+/**
+ * Stops the command's whole process group. On Windows only the shell's own tree while it runs (the
+ * time limit): once the shell has exited, taskkill can no longer reach what it left running in the
+ * background, which then runs on until it ends by itself.
+ */
 function stopTree(pid: number | undefined): void {
   if (!pid) return;
   if (process.platform === "win32") {
@@ -171,11 +195,12 @@ function stopTree(pid: number | undefined): void {
 }
 
 /**
- * Runs `command` in a shell; its output (both streams) and exit code; code null when it was stopped at
- * `limitMs`. The result is the shell's exit: whatever the command left running in the background is
- * stopped then, so it neither holds the result back nor runs on after the worktree is removed.
+ * Runs `command` in a shell; its output (both streams) and exit code; code null when it was stopped
+ * after `ms` (what was left of the check's limit, `limitMs`). The result is the shell's exit: whatever
+ * the command left running in the background is stopped then (not on Windows, see stopTree), so it
+ * neither holds the result back nor runs on after the worktree is removed.
  */
-function runCommand(command: string, cwd: string, limitMs: number): Promise<{ code: number | null; output: string }> {
+function runCommand(command: string, cwd: string, ms: number, limitMs: number): Promise<{ code: number | null; output: string }> {
   return new Promise((resolve) => {
     let output = "";
     const add = (chunk: Buffer) => {
@@ -199,8 +224,8 @@ function runCommand(command: string, cwd: string, limitMs: number): Promise<{ co
     };
     const timer = setTimeout(() => {
       stopTree(child.pid);
-      finish(null, `Stopped after ${Math.round(limitMs / 60_000)} minutes.`);
-    }, limitMs);
+      finish(null, `Stopped at the check's ${minutes(limitMs)} limit.`);
+    }, ms);
     child.on("error", (err) => finish(127, err.message));
     child.on("exit", (code, signal) => {
       // Ended by the time limit: finish has already run.
