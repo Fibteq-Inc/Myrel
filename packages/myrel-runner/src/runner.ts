@@ -29,7 +29,7 @@ import { CONFIRM_MS, Updater } from "./updater";
 import { pruneWorktrees } from "./worktrees";
 import { cleanGoalChecks, type GoalCheckOutcome, runGoalCheck } from "./goal-check";
 
-export const RUNNER_VERSION = "0.49.1";
+export const RUNNER_VERSION = "0.49.2";
 
 /** How often a background runner with auto-update on looks for a newer version. */
 const AUTO_UPDATE_EVERY_MS = 6 * 60 * 60 * 1000;
