@@ -1355,6 +1355,48 @@ describe("coordinator and thread agent", () => {
     ws.close();
   }, 30_000);
 
+  it("opens a goal from the person's own goal form, runs the command they allowed and wakes the coordinator", async () => {
+    const prompts: string[] = [];
+    setFakeModel((req) => {
+      if (isCoordinator(req) && req.turns === 1) prompts.push(req.prompt);
+      return { text: "", toolCalls: [] };
+    });
+    const { ws, events, agent } = await setup();
+    const end = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+    const form = {
+      type: "goal.set",
+      body: "Goal from the form: fix the checkout bugs",
+      text: "Fix the checkout bugs",
+      until: end,
+      budget: { tokens: 5_000_000, costMicros: null },
+      criterion: { text: "The checkout tests pass.", command: "pnpm test" },
+    };
+    // A command without the person's consent in the form: refused, and nothing opens.
+    ws.send(JSON.stringify(form));
+    await until(() => events.find((e) => e.type === "error" && e.code === "invalid_goal") ?? null, "the refusal");
+    expect(await agent.getGoal()).toBeFalsy();
+
+    ws.send(JSON.stringify({ ...form, approve: true, clientId: "goal-form" }));
+    const goal = await until(async () => {
+      const g = await agent.getGoal();
+      return g?.check?.passed ? g : null;
+    }, "the goal's first check");
+    expect(goal).toMatchObject({
+      text: "Fix the checkout bugs",
+      until: end,
+      budget: { tokens: 5_000_000, costMicros: null },
+      criterion: { text: "The checkout tests pass.", command: "pnpm test", approved: true },
+    });
+    const chat = (await agent.getMessagesAfter(0)).messages.filter((m: Message) => m.threadId === null);
+    const asked = chat.find((m: Message) => m.body === form.body);
+    expect(asked).toMatchObject({ authorKind: "user", authorId: goal.createdBy });
+    // The consent in the form is the approval: no card asks for it again.
+    expect(chat.some((m: Message) => decisionsIn(m.body).length > 0)).toBe(false);
+    expect(events.some((e) => e.type === "message.ack" && e.clientId === "goal-form")).toBe(true);
+    await until(() => prompts.some((p) => p.includes(form.body)) || null, "the coordinator's turn on the message");
+    ws.close();
+  }, 30_000);
+
   it("keeps an approved command when only the criterion's words change, and asks again for another one", async () => {
     let started = false;
     setFakeModel((req) => {

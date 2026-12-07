@@ -131,7 +131,7 @@ import { answerLine, relayLine } from "./relay-line";
 import { listWorkspaces, workspaceClis } from "../runners";
 import { clip, type HomeChatLine, type HomeProjectView, type HomeThreadLine, type HomeThreadView, type ProjectOpenCard } from "../home/view";
 import { type RoutineHost, routineTools } from "./routine-tools";
-import { GOAL_CHECK_SEC, GOAL_MAX_IDLE, GOAL_MAX_THREADS, type Goal, goalBudgetOut, type GoalHost, goalSpendText, goalTools } from "./goal";
+import { GOAL_CHECK_SEC, GOAL_MAX_IDLE, GOAL_MAX_MS, GOAL_MAX_THREADS, type Goal, goalBudgetOut, type GoalHost, goalSpendText, goalTools } from "./goal";
 import {
   clipCheckOutput,
   criterionAnswer,
@@ -818,6 +818,29 @@ export class ProjectAgent extends Agent<Env> {
           return send(connection, { type: "error", code: "forbidden", message: "Only the person who set the goal, or a project owner or admin, can run its check." });
         }
         await this.startGoalCheck(null);
+        return;
+      }
+      case "goal.set": {
+        const now = Date.now();
+        const end = new Date(event.until).getTime();
+        if (end <= now) return send(connection, { type: "error", code: "invalid_goal", message: "That end time is already in the past." });
+        const command = event.criterion?.command?.trim() || null;
+        // The command runs on the sender's computer at every check: only with their consent in the form.
+        if (command && !event.approve) {
+          return send(connection, { type: "error", code: "invalid_goal", message: "A check command runs on your computer: allow it in the form, or leave it out." });
+        }
+        const message = this.sendMessage({ threadId: null, authorKind: "user", authorId: userId, body: event.body });
+        if (event.clientId) send(connection, { type: "message.ack", clientId: event.clientId, messageId: message.id, seq: message.seq });
+        await this.startGoal({
+          createdBy: userId,
+          text: event.text,
+          until: new Date(Math.min(end, now + GOAL_MAX_MS)),
+          budget: budgetOrNull(event.budget),
+          criterion: event.criterion ? { text: event.criterion.text, command, approved: !!command } : null,
+        });
+        if (command) await this.startGoalCheck(null);
+        // The coordinator starts its first threads on the message, with the goal already open.
+        await this.notifyCoordinator({ kind: "message", messageId: message.id });
         return;
       }
       case "goal.stop": {
@@ -2429,6 +2452,25 @@ export class ProjectAgent extends Agent<Env> {
     if (notice) this.sendMessage({ threadId: null, authorKind: "system", authorId: SYSTEM_ID, body: notice });
   }
 
+  /**
+   * Opens the goal, replacing any open one, and arms its checks: from set_goal on a person's ask, or
+   * from the person's own goal form.
+   */
+  private async startGoal(input: { createdBy: string; text: string; until: Date; budget: UsageBudget | null; criterion: GoalCriterion | null }): Promise<Goal> {
+    const { createdBy, text, until, budget, criterion } = input;
+    const createdAt = new Date().toISOString();
+    // The goal this replaces may still have a card open: it asked about the old goal.
+    const before = this.getGoal();
+    if (before && this.goalCard()) this.closeGoalCard(goalEndedCardLine(this.goalLanguage(before)));
+    this.sql`INSERT OR REPLACE INTO coordinator_goal (id, text, until_at, created_by, created_at, wakes, threads, idle, budget, spent_tokens, spent_micros, thread_ids, budget_out, criterion, check_result, fails, card, extra_wakes, checking, check_key, result_key, check_wake, check_wanted)
+      VALUES (1, ${text}, ${until.toISOString()}, ${createdBy}, ${createdAt}, 0, 0, 0, ${budget ? JSON.stringify(budget) : null}, 0, 0, '[]', 0, ${criterion ? JSON.stringify(criterion) : null}, NULL, 0, NULL, 0, 0, NULL, NULL, NULL, 0)`;
+    this.goalChanged();
+    // A look at its end time, and every half hour in case a wake was missed; a replaced goal's checks find nothing to do.
+    await this.schedule(until, "goalCheck", { createdAt, repeat: false }, { idempotent: false });
+    await this.schedule(GOAL_CHECK_SEC, "goalCheck", { createdAt, repeat: true }, { idempotent: false });
+    return this.getGoal()!;
+  }
+
   private goalHost(post: (body: string) => Message): GoalHost {
     return {
       setGoal: async ({ messageId, text, until, line, budget, criterion }) => {
@@ -2436,7 +2478,6 @@ export class ProjectAgent extends Agent<Env> {
         if (!asked || asked.threadId || asked.authorKind !== "user") {
           throw new Error(`${messageId} is not a person's project-chat message; set a goal only on a person's ask.`);
         }
-        const createdAt = new Date().toISOString();
         // Without one the person named, the project's goal budget (off by default).
         const limit = budget === undefined ? (await projectBudgets(this.env, this.name)).goal : budgetOrNull(budget);
         // A command the person named is never run before they approve it on a card, and only one they
@@ -2445,18 +2486,10 @@ export class ProjectAgent extends Agent<Env> {
           throw new Error("The check command must be in the person's own message, word for word. Without one, set the criterion without a command.");
         }
         const done: GoalCriterion | null = criterion ? { text: criterion.text, command: criterion.command, approved: false } : null;
-        // The goal this replaces may still have a card open: it asked about the old goal.
-        const before = this.getGoal();
-        if (before && this.goalCard()) this.closeGoalCard(goalEndedCardLine(this.goalLanguage(before)));
-        this.sql`INSERT OR REPLACE INTO coordinator_goal (id, text, until_at, created_by, created_at, wakes, threads, idle, budget, spent_tokens, spent_micros, thread_ids, budget_out, criterion, check_result, fails, card, extra_wakes, checking, check_key, result_key, check_wake, check_wanted)
-          VALUES (1, ${text}, ${until.toISOString()}, ${asked.authorId}, ${createdAt}, 0, 0, 0, ${limit ? JSON.stringify(limit) : null}, 0, 0, '[]', 0, ${done ? JSON.stringify(done) : null}, NULL, 0, NULL, 0, 0, NULL, NULL, NULL, 0)`;
-        this.goalChanged();
+        const goal = await this.startGoal({ createdBy: asked.authorId, text, until, budget: limit, criterion: done });
         post(line);
         if (done?.command) this.askGoalCard("criterion");
-        // A look at its end time, and every half hour in case a wake was missed; a replaced goal's checks find nothing to do.
-        await this.schedule(until, "goalCheck", { createdAt, repeat: false }, { idempotent: false });
-        await this.schedule(GOAL_CHECK_SEC, "goalCheck", { createdAt, repeat: true }, { idempotent: false });
-        return this.getGoal()!;
+        return goal;
       },
       finishGoal: async (summary, outcome = "reached") => {
         const goal = this.getGoal();

@@ -12,11 +12,14 @@ import {
   useState,
 } from "react";
 import { useDraft } from "../../lib/drafts";
-import { errorMessage } from "../../lib/ui";
+import { cn, errorMessage } from "../../lib/ui";
 import { PendingAttachments } from "../files";
 
 /** `text` is set for a long paste that was turned into a file, so it can go back into the message. */
 type Pending = { id: string; name: string; file?: ProjectFile; error?: string; text?: string };
+
+/** A command typed as "/name rest" in the box: picking it runs it with the rest instead of sending. */
+export type SlashCommand = { name: string; description: string; icon?: ReactNode; run: (rest: string) => void };
 
 /** Lets a parent put text in the box, e.g. an example task picked from an empty chat. */
 export type ComposerHandle = {
@@ -31,7 +34,8 @@ export type ComposerHandle = {
  * (paperclip, paste or drop); they upload right away and are sent by path.
  * A long text paste is attached as a .txt file the same way, with a way to
  * put it back into the message. With `draftKey`, unsent text is kept on this
- * device under that key and comes back when the composer opens again.
+ * device under that key and comes back when the composer opens again. With `commands`, typing "/"
+ * lists them above the box; Enter or a click runs the one picked with the rest of the text.
  */
 export function Composer({
   placeholder,
@@ -42,6 +46,7 @@ export function Composer({
   autoFocus,
   handle,
   draftKey,
+  commands,
 }: {
   placeholder: string;
   /** `attachments` are paths of files already uploaded with `onUpload`. */
@@ -53,6 +58,7 @@ export function Composer({
   handle?: Ref<ComposerHandle>;
   /** Where the unsent text is kept, from `draftKey()`. */
   draftKey?: string;
+  commands?: SlashCommand[];
 }) {
   const t = useT();
   const [draft, setDraft] = useDraft(draftKey);
@@ -120,21 +126,81 @@ export function Composer({
     setPending([]);
   }
 
+  // "/go" lists the commands that start so; "/goal fix it" keeps only the one named, with its rest.
+  const slash = /^\/(\S*)(?:\s+([\s\S]*))?$/.exec(draft);
+  const [dismissed, setDismissed] = useState<string | null>(null);
+  const [active, setActive] = useState(0);
+  const matches =
+    slash && commands && dismissed !== draft
+      ? commands.filter((c) => (slash[2] === undefined ? c.name.startsWith(slash[1]!) : c.name === slash[1]))
+      : [];
+  const picked = matches[Math.min(active, matches.length - 1)];
+
+  function run(command: SlashCommand) {
+    const rest = (slash?.[2] ?? "").trim();
+    setDraft("");
+    setActive(0);
+    command.run(rest);
+  }
+
   function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (picked && !e.nativeEvent.isComposing) {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const step = e.key === "ArrowDown" ? 1 : -1;
+        setActive((i) => (Math.min(i, matches.length - 1) + step + matches.length) % matches.length);
+        return;
+      }
+      if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+        e.preventDefault();
+        run(picked);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setDismissed(draft);
+        return;
+      }
+    }
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) submit(e);
   }
 
   return (
     <form
       onSubmit={submit}
-      className="px-4 pb-4 pt-2 sm:px-5"
       onDragOver={(e) => onUpload && e.preventDefault()}
       onDrop={(e) => {
         if (!onUpload || e.dataTransfer.files.length === 0) return;
         e.preventDefault();
         attach([...e.dataTransfer.files]);
       }}
+      className="relative px-4 pb-4 pt-2 sm:px-5"
     >
+      {picked && (
+        <div
+          role="listbox"
+          aria-label={t("composer.commands")}
+          className="absolute inset-x-4 bottom-full z-10 -mb-1 overflow-hidden rounded-xl border border-edge bg-ground p-1 shadow-2xl sm:inset-x-5"
+        >
+          {matches.map((c) => (
+            <button
+              key={c.name}
+              type="button"
+              role="option"
+              aria-selected={c === picked}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => run(c)}
+              onMouseEnter={() => setActive(matches.indexOf(c))}
+              className={cn("flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm", c === picked && "bg-hover")}
+            >
+              <span className={cn("flex-none", c === picked ? "text-accent" : "text-subtle")}>{c.icon}</span>
+              <span className="flex-none font-mono text-[13px] text-fg">/{c.name}</span>
+              <span className="min-w-0 truncate text-muted">{c.description}</span>
+              {c === picked && <span className="ml-auto hidden flex-none text-xs text-subtle sm:inline">Enter</span>}
+            </button>
+          ))}
+        </div>
+      )}
       <div
         className="flex cursor-text flex-col gap-1 rounded-2xl border border-edge bg-raised px-3.5 pb-2 pt-3 shadow-[0_8px_24px_rgba(0,0,0,0.25)] light:shadow-[0_8px_24px_rgba(20,20,30,0.08)] transition-colors focus-within:border-edge-strong"
         onClick={() => ref.current?.focus()}

@@ -1,14 +1,15 @@
 import { conversationState, draftKey, projectChat, threadByCard, threadChildren, threadReplyCount } from "@myrel/client";
 import { useT } from "@myrel/i18n/react";
 import { type CliId, decisionState, type Message } from "@myrel/protocol";
-import { MessagesSquare } from "lucide-react";
+import { MessagesSquare, Target } from "lucide-react";
 import { type ReactNode, useCallback, useRef, useState } from "react";
 import { api } from "../../lib/api";
 import { useProjectContext } from "../../lib/project-context";
 import { cn } from "../../lib/ui";
 import { ArtifactCards } from "../artifacts";
 import { AskCliPicker, OfferedClis, usePickableClis } from "./cli-picker";
-import { Composer, type ComposerHandle } from "./composer";
+import { Composer, type ComposerHandle, type SlashCommand } from "./composer";
+import { GoalForm } from "./goal-form";
 import { GoalBanner } from "./goal-banner";
 import { ConversationFind, type FindSource, MESSAGE_ATTR } from "./find";
 import { EarlierMessages, LaterMessages, useHistoryWindow } from "./history";
@@ -45,6 +46,11 @@ export function ProjectChat({ me, className = "" }: { me: string; className?: st
   const pickable = usePickableClis(project);
   const [clis, setClis] = useState<CliId[]>([]);
   const composer = useRef<ComposerHandle>(null);
+  // The goal form takes the message box's place while open; what was typed in the box stays its draft.
+  const [goalForm, setGoalForm] = useState<{ text: string } | null>(null);
+  const commands: SlashCommand[] = [
+    { name: "goal", description: t("goalForm.openTitle"), icon: <Target size={16} />, run: (text) => setGoalForm({ text }) },
+  ];
   const asked = chat.length > 0;
   // The strip beside the chat and search inside it reach messages not loaded yet through the server.
   const find: FindSource = {
@@ -133,18 +139,49 @@ export function ProjectChat({ me, className = "" }: { me: string; className?: st
       </ScrollToEnd>
 
       <div className="mx-auto w-full max-w-[808px]">
-        <Composer
-          placeholder={t("chat.placeholder")}
-          onSend={(body, attachments) => {
-            send(body, null, attachments, pickable ? clis : []);
-            setClis([]);
-          }}
-          onUpload={(file) => api.upload(project.id, file.name, file)}
-          tools={pickable && <AskCliPicker pickable={pickable} value={clis} onChange={setClis} />}
-          autoFocus
-          handle={composer}
-          draftKey={draftKey(project.id)}
-        />
+        {goalForm ? (
+          <GoalForm
+            projectId={project.id}
+            initialText={goalForm.text}
+            replaces={!!state.goal}
+            onClose={() => setGoalForm(null)}
+            onSubmit={(goal) => {
+              emit({ type: "goal.set", ...goal });
+              setGoalForm(null);
+            }}
+          />
+        ) : (
+          <Composer
+            placeholder={t("chat.placeholder")}
+            onSend={(body, attachments) => {
+              send(body, null, attachments, pickable ? clis : []);
+              setClis([]);
+            }}
+            onUpload={(file) => api.upload(project.id, file.name, file)}
+            tools={
+              <>
+                {pickable && <AskCliPicker pickable={pickable} value={clis} onChange={setClis} />}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setGoalForm({ text: "" });
+                  }}
+                  title={t("goalForm.openTitle")}
+                  aria-label={t("goalForm.open")}
+                  className="flex h-8 flex-none items-center gap-1.5 rounded-lg px-2 text-[13px] text-muted hover:bg-hover hover:text-fg"
+                >
+                  <Target size={16} aria-hidden="true" />
+                  <span className="max-sm:hidden">{t("goalForm.open")}</span>
+                </button>
+              </>
+            }
+            autoFocus
+            handle={composer}
+            draftKey={draftKey(project.id)}
+            commands={commands}
+          />
+        )}
       </div>
     </div>
   );

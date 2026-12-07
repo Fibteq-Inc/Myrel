@@ -2,7 +2,7 @@ import { conversationState, draftKey, projectChat, splitRoutines, threadByCard, 
 import { useT } from "@myrel/i18n/react";
 import { useQuery } from "@tanstack/react-query";
 import { type Href, Stack, useRouter } from "expo-router";
-import { AlarmClock, Settings } from "lucide-react-native";
+import { AlarmClock, Settings, Target } from "lucide-react-native";
 import type { CliId, DecisionPick, ProjectIssue } from "@myrel/protocol";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
@@ -14,6 +14,7 @@ import { FilesTab } from "../../../../components/project/files-tab";
 import { IssuesTab } from "../../../../components/project/issues-tab";
 import { ProjectBadge } from "../../../../components/project-badge";
 import { GoalBanner } from "../../../../components/project/goal-banner";
+import { GoalSheet } from "../../../../components/project/goal-sheet";
 import { StarterExamples, StarterList } from "../../../../components/project/starter";
 import { Tabs } from "../../../../components/project/tabs";
 import { ThreadsTab } from "../../../../components/project/threads-tab";
@@ -133,6 +134,7 @@ export default function ProjectScreen() {
 function ChatTab({ owner, role }: { owner: boolean; role: string }) {
   const t = useT();
   const styles = useStyles();
+  const colors = useColors();
   const { user, api } = useSession();
   const { projectId, state, status, ready, send, emit, loadConversation } = useProject();
   const names = useNames(projectId);
@@ -145,8 +147,12 @@ function ChatTab({ owner, role }: { owner: boolean; role: string }) {
   const [clis, setClis] = useState<CliId[]>([]);
   const composer = useRef<ComposerHandle>(null);
   const asked = messages.length > 0;
+  // The goal sheet, opened by the Goal button or by sending "/goal" with what is to be done after it.
+  const [goalSheet, setGoalSheet] = useState<{ text: string } | null>(null);
   const onSend = useCallback(
     (body: string, attachments?: string[]) => {
+      const slash = /^\/goal(?:\s+([\s\S]*))?$/.exec(body.trim());
+      if (slash && !attachments?.length) return setGoalSheet({ text: slash[1]?.trim() ?? "" });
       send(body, null, attachments, pickable ? clis : []);
       setClis([]);
     },
@@ -177,7 +183,32 @@ function ChatTab({ owner, role }: { owner: boolean; role: string }) {
       onSend={onSend}
       onPick={onPick}
       onEdit={(messageId, body) => emit({ type: "message.edit", messageId, body })}
-      tools={pickable && <AskCliPicker pickable={pickable} value={clis} onChange={setClis} />}
+      tools={
+        <>
+          {pickable && <AskCliPicker pickable={pickable} value={clis} onChange={setClis} />}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("goalForm.openTitle")}
+            onPress={() => setGoalSheet({ text: "" })}
+            hitSlop={6}
+            style={({ pressed }) => [styles.goalButton, pressed && { opacity: 0.7 }]}
+          >
+            <Target size={16} color={colors.muted} />
+            <Text style={styles.goalButtonText}>{t("goalForm.open")}</Text>
+          </Pressable>
+          <GoalSheet
+            projectId={projectId}
+            open={!!goalSheet}
+            initialText={goalSheet?.text ?? ""}
+            replaces={!!state.goal}
+            onClose={() => setGoalSheet(null)}
+            onSubmit={(goal) => {
+              emit({ type: "goal.set", ...goal });
+              setGoalSheet(null);
+            }}
+          />
+        </>
+      }
       composer={composer}
       header={
         asked || state.goal ? (
@@ -226,6 +257,8 @@ function ChatTab({ owner, role }: { owner: boolean; role: string }) {
 const useStyles = makeStyles((colors) =>
   StyleSheet.create({
     title: { alignItems: "center" },
+    goalButton: { flexDirection: "row", alignItems: "center", gap: 6, height: 32, paddingHorizontal: 8, borderRadius: 8 },
+    goalButtonText: { color: colors.muted, fontSize: 13 },
     titleRow: { flexDirection: "row", alignItems: "center", gap: 8 },
     titleText: { color: colors.fg, fontSize: 17, fontWeight: "600", maxWidth: 240 },
     status: { color: colors.subtle, fontSize: 12 },

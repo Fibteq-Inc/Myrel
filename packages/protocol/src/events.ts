@@ -7,7 +7,7 @@ import { Routine, RoutineId } from "./routines";
 import { UsageBudget } from "./budget";
 import { Goal, GoalCriterionInput } from "./goal";
 import { CliAccountId, CliId, RunnerId } from "./runner";
-import { CLOUD_RUNNER, MAX_MESSAGE_LENGTH, MAX_THREAD_CLIS, Message, PullRequest, Reaction, Task, TaskId, TerminalLine, Thread, ThreadCloseReason, ThreadId } from "./models";
+import { CLOUD_RUNNER, MAX_MESSAGE_LENGTH, MAX_THREAD_CLIS, Message, PullRequest, Reaction, Task, TaskId, TerminalLine, Thread, ThreadCloseReason, ThreadId, Timestamp } from "./models";
 
 export const SYNC_PAGE_SIZE = 200;
 
@@ -114,6 +114,24 @@ export const ClientEvent = z.discriminatedUnion("type", [
   z.object({ type: z.literal("goal.criterion"), criterion: GoalCriterionInput.nullable() }),
   /** The same people ask for the criterion's command to run now. */
   z.object({ type: z.literal("goal.check") }),
+  /**
+   * A person opens a standing goal themselves, from the goal form, instead of asking the coordinator
+   * to: `body` goes into the project chat as their message, the goal opens on it (replacing any open
+   * one) and the coordinator is woken to start its work. A check command runs only with `approve`, the
+   * person's own consent in the form, since it runs on their computer.
+   */
+  z.object({
+    type: z.literal("goal.set"),
+    clientId: z.string().max(64).optional(),
+    body: z.string().trim().min(1).max(MAX_MESSAGE_LENGTH),
+    text: z.string().trim().min(1).max(2000),
+    /** When it ends on its own; the server keeps it within a day from now. */
+    until: Timestamp,
+    /** What it may use in all; null: no limit. */
+    budget: UsageBudget.nullable(),
+    criterion: GoalCriterionInput.nullable(),
+    approve: z.boolean().default(false),
+  }),
   z.object({
     type: z.literal("sync"),
     /** Return messages with seq strictly greater than this. 0 = from the start. */
