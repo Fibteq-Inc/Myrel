@@ -20,6 +20,7 @@ import {
   type CoordinatorFallbackReason,
   type CreateRoutineInput,
   type GoalCheck,
+  type GoalCheckReason,
   type GoalCriterion,
   goalMaxWakes,
   createId,
@@ -261,7 +262,7 @@ type GoalRow = {
 type GoalCard = { id: string; kind: "criterion" | "fails" };
 
 /** What a check proves: which run it is, the criterion it ran for, the head commits it merged, and when it started. */
-type GoalCheckKey = { id: string; criterion: string; heads: string[]; ref: string; startedAt: string };
+type GoalCheckKey = { id: string; criterion: string; heads: string[]; startedAt: string };
 
 type RoutineRow = {
   id: string;
@@ -2537,12 +2538,13 @@ export class ProjectAgent extends Agent<Env> {
     return rows.filter((r) => r.state === "open");
   }
 
-  /** What a check of this goal merges: the branches of its threads' open pull requests, and their head commits. */
-  private async goalHeads(goal: Goal): Promise<{ branches: string[]; heads: string[] }> {
+  /** What a check of this goal merges: the branches of its threads' open pull requests, each at its head commit. */
+  private async goalHeads(goal: Goal): Promise<{ branches: { name: string; sha: string }[]; heads: string[] }> {
     const [row] = this.sql<Pick<GoalRow, "thread_ids">>`SELECT thread_ids FROM coordinator_goal WHERE id = 1`;
     const threadIds = new Set(JSON.parse(row?.thread_ids ?? "[]") as string[]);
     const open = (await this.goalPulls()).filter((p) => threadIds.has(p.threadId) && p.branch);
-    return { branches: [...new Set(open.map((p) => p.branch))], heads: [...new Set(open.map((p) => p.sha))].sort() };
+    const branches = new Map(open.map((p) => [p.branch, p.sha ?? ""]));
+    return { branches: [...branches].map(([name, sha]) => ({ name, sha })), heads: [...new Set(open.map((p) => p.sha))].sort() };
   }
 
   /**
@@ -2564,16 +2566,17 @@ export class ProjectAgent extends Agent<Env> {
     }
     // Claim the one check of this goal before anything is awaited: a second request arriving meanwhile
     // must not start a second command. The heads are filled in below, when they are read.
-    const claimed: GoalCheckKey = { id: crypto.randomUUID(), criterion: JSON.stringify(goal.criterion), heads: [], ref: "", startedAt: new Date().toISOString() };
+    const claimed: GoalCheckKey = { id: crypto.randomUUID(), criterion: JSON.stringify(goal.criterion), heads: [], startedAt: new Date().toISOString() };
     this.sql`UPDATE coordinator_goal SET checking = 1, check_key = ${JSON.stringify(claimed)}, check_wake = ${wake}, check_wanted = 0 WHERE id = 1`;
     this.goalChanged();
     const { branches, heads } = await this.goalHeads(goal);
-    const key: GoalCheckKey = { ...claimed, heads, ref: `the default branch + ${branches.length} branch${branches.length === 1 ? "" : "es"}` };
+    const key: GoalCheckKey = { ...claimed, heads };
     this.sql`UPDATE coordinator_goal SET check_key = ${JSON.stringify(key)} WHERE id = 1`;
-    const fail = (output: string) => this.goalCheckDone({ checkId: claimed.id, ran: false, passed: false, code: null, output, ref: key.ref });
+    const fail = (output: string, reason: GoalCheckReason | null = null) =>
+      this.goalCheckDone({ checkId: claimed.id, ran: false, passed: false, code: null, output, base: "", branches: branches.length, reason });
     // Only the computer of the person who set the goal runs it: nobody else's.
     const [workspace] = await listWorkspaces(this.env, this.name, goal.createdBy);
-    if (!workspace) return void (await fail("The person who set this goal has no computer connected to this project."));
+    if (!workspace) return void (await fail("The person who set this goal has no computer connected to this project.", "no-computer"));
     try {
       const started = await (await getAgentByName(this.env.RUNNER_AGENT, workspace.runnerId)).startGoalCheck({
         projectId: this.name,
@@ -2583,7 +2586,7 @@ export class ProjectAgent extends Agent<Env> {
         command: goal.criterion!.command!,
         timeoutSec: GOAL_CHECK_TIMEOUT_SEC,
       });
-      if (!started.ok) await fail(started.reason);
+      if (!started.ok) await fail(started.reason, started.code);
     } catch (err) {
       await fail(err instanceof Error ? err.message : String(err));
     }
@@ -2594,7 +2597,16 @@ export class ProjectAgent extends Agent<Env> {
    * Keeps the result for the criterion it ran for, counts the failures, and lets the loop go on:
    * another run if one was wanted, else the wake the check ran before. Callable over RPC.
    */
-  async goalCheckDone(answer: { checkId: string; ran: boolean; passed: boolean; code: number | null; output: string; ref: string }): Promise<void> {
+  async goalCheckDone(answer: {
+    checkId: string;
+    ran: boolean;
+    passed: boolean;
+    code: number | null;
+    output: string;
+    base: string;
+    branches: number;
+    reason?: GoalCheckReason | null;
+  }): Promise<void> {
     const goal = this.getGoal();
     if (!goal) return;
     const [row] = this.sql<Pick<GoalRow, "check_key" | "check_wake" | "check_wanted" | "criterion" | "fails">>`
@@ -2612,7 +2624,9 @@ export class ProjectAgent extends Agent<Env> {
       passed: answer.passed,
       code: answer.code,
       output: clipCheckOutput(answer.output),
-      ref: answer.ref || key?.ref || "",
+      base: answer.base,
+      branches: answer.branches,
+      reason: answer.reason ?? null,
     };
     if (mine) {
       // A command that could not run is not a failed check: nothing was learned, and the person is not asked about it.

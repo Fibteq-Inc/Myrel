@@ -1,4 +1,4 @@
-import { type DecisionInput, formatDecision, type Goal, type GoalCheck, type GoalCriterion } from "@myrel/protocol";
+import { type DecisionInput, formatDecision, type Goal, type GoalCheck, type GoalCheckReason, type GoalCriterion } from "@myrel/protocol";
 
 /**
  * Mission mode's texts for a standing goal with a done criterion: the card that asks the person
@@ -14,6 +14,36 @@ export type GoalVerdict = "passed" | "unapproved" | "none" | "not-run" | "failed
 type Lang = "en" | "tr";
 
 const lang = (language: string): Lang => (language.startsWith("tr") ? "tr" : "en");
+
+/** What a check ran on, in the reader's language: e.g. "main@1a2b3c4 + 2 dal" / "main@1a2b3c4 + 2 branches". */
+export function checkedText(check: Pick<GoalCheck, "base" | "branches">, language: string): string {
+  const l = lang(language);
+  const base = check.base || (l === "tr" ? "varsayılan dal" : "the default branch");
+  if (!check.branches) return base;
+  return l === "tr" ? `${base} + ${check.branches} dal` : `${base} + ${check.branches} branch${check.branches === 1 ? "" : "es"}`;
+}
+
+const NOT_RUN: Record<Lang, Record<GoalCheckReason, string>> = {
+  en: {
+    "no-computer": "the person who set the goal has no computer connected to this project",
+    offline: "their computer is offline",
+    outdated: "myrel-runner on their computer is too old for it",
+    "read-only": "their computer gives Myrel read-only access",
+    "no-answer": "their computer did not answer in time",
+  },
+  tr: {
+    "no-computer": "hedefi kuran kişinin bu projeye bağlı bilgisayarı yok",
+    offline: "bilgisayarı çevrimdışı",
+    outdated: "bilgisayarındaki myrel-runner bunun için eski",
+    "read-only": "bilgisayarı Myrel'e yalnızca okuma izni veriyor",
+    "no-answer": "bilgisayarı zamanında cevap vermedi",
+  },
+};
+
+/** Why a check could not run, in the reader's language when Myrel knows the reason; else the computer's own words. */
+export function notRunText(check: Pick<GoalCheck, "reason" | "output">, language: string): string {
+  return check.reason ? NOT_RUN[lang(language)][check.reason] : check.output;
+}
 
 /** The longest output kept from a check run: its end, where the failure is. */
 export const GOAL_CHECK_OUTPUT_CHARS = 4000;
@@ -77,8 +107,8 @@ export function criterionCardMessage(criterion: GoalCriterion, language: string)
   const intro = l === "tr" ? 'Bu hedefin "bitti" komutu senin bilgisayarında çalışır:' : 'This goal\'s "done" command runs on your computer:';
   const note =
     l === "tr"
-      ? `Yalnızca sen onaylarsan çalışır: geçici bir worktree'de, en fazla ${GOAL_CHECK_TIMEOUT_SEC / 60} dakika. Başka hiçbir üye onaylayamaz.`
-      : `It runs only if you approve it: in a throwaway worktree, for at most ${GOAL_CHECK_TIMEOUT_SEC / 60} minutes. No other member can approve it.`;
+      ? `Yalnızca sen onaylarsan çalışır: varsayılan dalın geçici bir kopyasında (hedefin PR dalları birleştirilmiş olarak), en fazla ${GOAL_CHECK_TIMEOUT_SEC / 60} dakika. Başka hiçbir üye onaylayamaz. Kopya temizdir, bağımlılıklar kurulu değildir: gerekiyorsa kurulumu komuta ekle (ör. \`pnpm install && pnpm test\`).`
+      : `It runs only if you approve it: in a throwaway copy of the default branch (with the goal's pull request branches merged in), for at most ${GOAL_CHECK_TIMEOUT_SEC / 60} minutes. No other member can approve it. The copy is clean, with no dependencies installed: if it needs them, put the install in the command (e.g. \`pnpm install && pnpm test\`).`;
   const decision: DecisionInput = {
     question: l === "tr" ? "Kontrol komutu çalıştırılsın mı?" : "Run the check command?",
     options: [CRITERION_LABELS[l].approve, CRITERION_LABELS[l].decline],
@@ -93,8 +123,8 @@ export function failsCardMessage(check: GoalCheck, language: string): string {
   const l = lang(language);
   const intro =
     l === "tr"
-      ? `Hedefin kontrol komutu art arda ${GOAL_MAX_FAILS} kez başarısız oldu (${check.ref}). Siz cevap verene kadar hedef kendiliğinden devam etmez.`
-      : `The goal's check command failed ${GOAL_MAX_FAILS} times in a row (${check.ref}). The goal does not go on by itself until you answer.`;
+      ? `Hedefin kontrol komutu art arda ${GOAL_MAX_FAILS} kez başarısız oldu (${checkedText(check, "tr")}). Sen cevap verene kadar hedef kendiliğinden devam etmez.`
+      : `The goal's check command failed ${GOAL_MAX_FAILS} times in a row (${checkedText(check, "en")}). The goal does not go on by itself until you answer.`;
   const decision: DecisionInput = {
     question: l === "tr" ? "Hedef sürsün mü?" : "Should the goal go on?",
     options: [FAILS_LABELS[l].more, FAILS_LABELS[l].stop],
@@ -141,7 +171,8 @@ export function goalOutcomeLine(outcome: GoalOutcome, goal: Goal, language: stri
     if (!goal.criterion?.command) {
       return l === "tr" ? "Ulaşıldı (koordinatörün kararı; kontrol komutu yok)." : "Reached (the coordinator's judgement; no check command).";
     }
-    return l === "tr" ? `Ulaşıldı · kontrol komutu geçti (${check?.at}, ${check?.ref}).` : `Reached · the check command passed (${check?.at}, ${check?.ref}).`;
+    const what = check ? ` (${checkedText(check, l)})` : "";
+    return l === "tr" ? `Ulaşıldı · kontrol komutu geçti${what}.` : `Reached · the check command passed${what}.`;
   }
   if (outcome === "unverified") {
     const why = !goal.criterion?.command
@@ -152,13 +183,17 @@ export function goalOutcomeLine(outcome: GoalOutcome, goal: Goal, language: stri
         ? l === "tr"
           ? "komut onaylanmadı, hiç çalışmadı"
           : "the command was not approved, so it never ran"
-        : check?.output || (l === "tr" ? "kontrol çalışmadı" : "the check did not run");
+        : check
+          ? notRunText(check, l)
+          : l === "tr"
+            ? "kontrol çalışmadı"
+            : "the check did not run";
     return l === "tr" ? `Doğrulanamadı: ${why}.` : `Not verified: ${why}.`;
   }
   if (outcome === "gave_up") {
     return l === "tr"
-      ? `Vazgeçildi: son kontrol geçmedi (çıkış kodu ${check?.code ?? "?"}, ${check?.ref}).`
-      : `Gave up: the last check failed (exit ${check?.code ?? "?"}, ${check?.ref}).`;
+      ? `Vazgeçildi: son kontrol geçmedi (çıkış kodu ${check?.code ?? "?"}${check ? `, ${checkedText(check, "tr")}` : ""}).`
+      : `Gave up: the last check failed (exit ${check?.code ?? "?"}${check ? `, ${checkedText(check, "en")}` : ""}).`;
   }
   return l === "tr" ? "Durduruldu." : "Stopped.";
 }

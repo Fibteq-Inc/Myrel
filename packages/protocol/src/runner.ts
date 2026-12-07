@@ -562,7 +562,8 @@ export const RunnerToServer = z.discriminatedUnion("type", [
   z.object({ type: z.literal("update.status"), update: RunnerUpdateState.nullable() }),
   /**
    * Answers "goal.check": how a standing goal's check command ended (feature "goal-check"). `ran` is
-   * false when nothing could be run (no git repository, a branch that would not merge).
+   * false when nothing could be run (no git repository, a branch that would not merge). Always sent,
+   * also when the check fails early, so the server never waits for its own time limit.
    */
   z.object({
     type: z.literal("goal.check"),
@@ -573,7 +574,12 @@ export const RunnerToServer = z.discriminatedUnion("type", [
     passed: z.boolean(),
     code: z.number().int().nullable(),
     output: z.string().max(20_000),
-    ref: z.string().max(300),
+    /** The default branch it started from, e.g. "main@1a2b3c4"; "" when there was none. */
+    base: z.string().max(300),
+    /** How many branches were merged onto it. */
+    branches: z.number().int().nonnegative(),
+    /** "read-only": the computer gives Myrel read-only access, so it runs no commands. */
+    reason: z.enum(["read-only"]).nullable().optional(),
   }),
   /** Answers "task.steer": whether the running CLI took the message (feature "steer"). */
   z.object({ type: z.literal("task.steered"), requestId: RunnerRequestId, taken: z.boolean() }),
@@ -698,8 +704,8 @@ export const ServerToRunner = z.discriminatedUnion("type", [
   }),
   /**
    * Run a standing goal's check command (feature "goal-check"): in a throwaway worktree of the
-   * repository's default branch with `branches` merged in, inside the project's folder `folder`.
-   * Answered with "goal.check".
+   * repository's default branch with `branches` merged in (each at the commit its pull request is
+   * at), inside the project's folder `folder`. Answered with "goal.check".
    */
   z.object({
     type: z.literal("goal.check"),
@@ -707,7 +713,7 @@ export const ServerToRunner = z.discriminatedUnion("type", [
     /** Which check of the goal this is; the answer carries it back. */
     checkId: z.string().min(1).max(64),
     folder: z.string().min(1).max(1024),
-    branches: z.array(z.string().min(1).max(200)).max(60),
+    branches: z.array(z.object({ name: z.string().min(1).max(200), sha: z.string().max(64) })).max(60),
     command: z.string().min(1).max(500),
     timeoutSec: z.number().int().positive().max(900),
   }),

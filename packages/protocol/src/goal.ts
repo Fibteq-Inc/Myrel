@@ -32,19 +32,30 @@ export const GoalCriterionInput = z.object({
 });
 export type GoalCriterionInput = z.infer<typeof GoalCriterionInput>;
 
+/**
+ * Why a check could not run, when Myrel knows: people read it in their own language. Anything else
+ * (null) is explained by the computer's own words in `output`.
+ */
+export const GoalCheckReason = z.enum(["no-computer", "offline", "outdated", "read-only", "no-answer"]);
+export type GoalCheckReason = z.infer<typeof GoalCheckReason>;
+
 /** The last run of a goal's check command. */
 export const GoalCheck = z.object({
   at: z.string(),
-  /** The command ran; false when it could not (no computer, a runner too old, a timeout). */
+  /** The command ran; false when it could not (no computer, a runner too old, a branch that would not merge). */
   ran: z.boolean(),
   /** It exited 0, with every branch merged. */
   passed: z.boolean(),
-  /** Its exit code; null when it did not run. */
+  /** Its exit code; null when it did not run or was stopped at its time limit. */
   code: z.number().int().nullable(),
   /** The end of its output, or why it could not run. */
   output: z.string(),
-  /** What was checked, e.g. "origin/main + 2 branches". */
-  ref: z.string(),
+  /** The default branch it started from, e.g. "main@1a2b3c4"; "" when unknown. */
+  base: z.string().default(""),
+  /** How many of the goal's branches were merged onto it. */
+  branches: z.number().int().nonnegative().default(0),
+  /** Why it could not run, when Myrel knows; null otherwise. */
+  reason: GoalCheckReason.nullable().default(null),
 });
 export type GoalCheck = z.infer<typeof GoalCheck>;
 

@@ -1,5 +1,5 @@
 import { useI18n } from "@myrel/i18n/react";
-import { BUDGET_WARN, budgetShare, DEFAULT_GOAL_BUDGET, type Goal, GOAL_MAX_THREADS, type UsageBudget } from "@myrel/protocol";
+import { BUDGET_WARN, budgetShare, DEFAULT_GOAL_BUDGET, type Goal, type GoalCheckReason, GOAL_MAX_THREADS, type UsageBudget } from "@myrel/protocol";
 import { Square, Target } from "lucide-react";
 import { useState } from "react";
 import { formatDateTime, useFormat } from "../../lib/format";
@@ -10,6 +10,15 @@ import { useConfirm } from "../ui/confirm";
 /** What a person edits a goal's done criterion to: the words, and the command that proves it (or none). */
 export type CriterionDraft = { text: string; command: string | null };
 
+
+/** Why a check could not run, when Myrel knows: shown in the reader's language. */
+const NOT_RUN = {
+  "no-computer": "goal.notRun.no-computer",
+  offline: "goal.notRun.offline",
+  outdated: "goal.notRun.outdated",
+  "read-only": "goal.notRun.read-only",
+  "no-answer": "goal.notRun.no-answer",
+} as const satisfies Record<GoalCheckReason, string>;
 /**
  * Above the project chat while a standing goal is open: what the coordinator keeps working toward
  * by itself, until when, what counts as done (and how its check went), and a way for any member to stop it.
@@ -65,7 +74,7 @@ export function GoalBanner({
     : !check
       ? t("goal.checkNone")
       : !check.ran
-        ? t("goal.checkNotRun", { reason: check.output })
+        ? t("goal.checkNotRun", { reason: check.reason ? t(NOT_RUN[check.reason]) : check.output })
         : check.passed
           ? t("goal.checkPassed", { time: checkAt })
           : t("goal.checkFailed", { time: checkAt });

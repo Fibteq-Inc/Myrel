@@ -58,8 +58,8 @@ export function mcp(start: TaskStart, body: unknown, bearer = start.agent!.token
 }
 
 /** How the fake computer answers when a goal's check command runs; setFakeGoalCheck changes it. */
-type GoalCheckAnswer = { ran: boolean; passed: boolean; code: number | null; output: string; ref: string };
-const PASSING: GoalCheckAnswer = { ran: true, passed: true, code: 0, output: "All checks passed.", ref: "origin/main + 1 branch" };
+type GoalCheckAnswer = { ran: boolean; passed: boolean; code: number | null; output: string; base: string; branches: number };
+const PASSING: GoalCheckAnswer = { ran: true, passed: true, code: 0, output: "All checks passed.", base: "main@1a2b3c4", branches: 1 };
 let goalCheck: GoalCheckAnswer = PASSING;
 let goalCheckDelay = 0;
 

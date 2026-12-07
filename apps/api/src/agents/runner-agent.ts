@@ -1,5 +1,6 @@
 import { createDb, schema } from "@myrel/db";
 import {
+  type GoalCheckReason,
   type AgentStart,
   type TaskGithub,
   type TaskModel,
@@ -78,6 +79,16 @@ export type RunnerResult<T> = ({ ok: true } & T) | { ok: false; reason: string }
 
 /** How long the web app waits for the computer to answer a folder request. */
 const REQUEST_TIMEOUT_MS = 15_000;
+/** How a goal check ended, as the project's agent takes it (ProjectAgent.goalCheckDone). */
+type GoalCheckAnswer = {
+  ran: boolean;
+  passed: boolean;
+  code: number | null;
+  output: string;
+  base: string;
+  branches: number;
+  reason?: GoalCheckReason | null;
+};
 /** Storage key of the goal checks waiting for the computer's answer. */
 const GOAL_CHECKS_KEY = "goal_checks";
 /** How long a thread's claim on a project's shared folder holds before its task starts (see claimFolder). */
@@ -263,7 +274,8 @@ export class RunnerAgent extends Agent<Env> {
         return;
       }
       case "goal.check": {
-        const { type: _t, requestId, ...result } = frame;
+        // The check id comes from what this object kept, never from the computer's answer.
+        const { type: _t, requestId, checkId: _c, ...result } = frame;
         void this.finishGoalCheck(requestId, result);
         return;
       }
@@ -295,6 +307,10 @@ export class RunnerAgent extends Agent<Env> {
       case "ssh.result":
       case "request.failed":
         this.waiting.get(frame.requestId)?.(frame);
+        // A goal check the computer refused outright: the project hears it now, not at the time limit.
+        if (frame.type === "request.failed" && (await this.loadGoalChecks()).has(frame.requestId)) {
+          await this.finishGoalCheck(frame.requestId, { ran: false, passed: false, code: null, output: frame.message, base: "", branches: 0 });
+        }
         return;
     }
   }
@@ -515,18 +531,18 @@ export class RunnerAgent extends Agent<Env> {
     projectId: string;
     checkId: string;
     folder: string;
-    branches: string[];
+    branches: { name: string; sha: string }[];
     command: string;
     timeoutSec: number;
-  }): Promise<{ ok: true } | { ok: false; reason: string }> {
+  }): Promise<{ ok: true } | { ok: false; reason: string; code: "offline" | "outdated" }> {
     const [connection] = this.getConnections();
-    if (!connection) return { ok: false, reason: "The computer is offline. Start myrel-runner on it first." };
+    if (!connection) return { ok: false, reason: "The computer is offline. Start myrel-runner on it first.", code: "offline" };
     const [row] = await createDb(this.env.DB)
       .select({ info: schema.runners.info })
       .from(schema.runners)
       .where(eq(schema.runners.id, this.name));
     if (!parseInfo(row?.info ?? null)?.features.includes("goal-check")) {
-      return { ok: false, reason: "Update myrel-runner on this computer to run a goal's check command from here (npx myrel-runner@latest update)." };
+      return { ok: false, reason: "Update myrel-runner on this computer to run a goal's check command from here (npx myrel-runner@latest update).", code: "outdated" };
     }
     const { projectId, ...frame } = input;
     const requestId = crypto.randomUUID();
@@ -552,18 +568,18 @@ export class RunnerAgent extends Agent<Env> {
 
   /** Schedule callback: the computer never answered a goal check; the project hears that too. */
   async goalCheckTimeout(payload: { requestId: string }): Promise<void> {
-    await this.finishGoalCheck(payload.requestId, { ran: false, passed: false, code: null, output: "The computer did not answer in time.", ref: "" });
+    await this.finishGoalCheck(payload.requestId, { ran: false, passed: false, code: null, output: "The computer did not answer in time.", base: "", branches: 0, reason: "no-answer" });
   }
 
   /** A goal check the computer answered (or never did): pass it on to the project that started it. */
-  private async finishGoalCheck(requestId: string, result: { ran: boolean; passed: boolean; code: number | null; output: string; ref: string }) {
+  private async finishGoalCheck(requestId: string, result: GoalCheckAnswer) {
     const pending = (await this.loadGoalChecks()).get(requestId);
     if (!pending) return;
     this.goalChecks!.delete(requestId);
     await this.saveGoalChecks();
     try {
       // The id of the check this was started for, so the project can tell it from any other run.
-      await (await getAgentByName(this.env.PROJECT_AGENT, pending.projectId)).goalCheckDone({ checkId: pending.checkId, ...result });
+      await (await getAgentByName(this.env.PROJECT_AGENT, pending.projectId)).goalCheckDone({ ...result, checkId: pending.checkId });
     } catch (err) {
       console.error("passing a goal check result on failed", err);
     }

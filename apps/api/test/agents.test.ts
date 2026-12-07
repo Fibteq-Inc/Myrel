@@ -1279,7 +1279,7 @@ describe("coordinator and thread agent", () => {
       return g?.check ? g : null;
     }, "the check to be tried");
     // Nothing ran, so it is not a failed check and the person is not asked about it.
-    expect(checked.check).toMatchObject({ ran: false, passed: false, code: null });
+    expect(checked.check).toMatchObject({ ran: false, passed: false, code: null, reason: "outdated" });
     expect(checked.check!.output).toContain("Update myrel-runner");
     expect(checked.fails).toBe(0);
 
@@ -1288,7 +1288,7 @@ describe("coordinator and thread agent", () => {
     await agent.coordinatorTurn();
     await until(async () => (await agent.getGoal()) === null || null, "the goal to end");
     const bodies = (await chat()).map((m: Message) => m.body);
-    expect(bodies.some((b: string) => b.includes("Not verified: Update myrel-runner") && b.includes("Kontrol çalışmadı."))).toBe(true);
+    expect(bodies.some((b: string) => b.includes("Not verified: myrel-runner on their computer is too old for it.") && b.includes("Kontrol çalışmadı."))).toBe(true);
     await agent.coordinatorTurn();
     ws.close();
   }, 30_000);
@@ -1531,7 +1531,7 @@ describe("coordinator and thread agent", () => {
     ws.send(JSON.stringify({ type: "message.send", body: "Keep going until pnpm test passes, one last time" }));
     const card = await until(async () => (await chat()).find((m: Message) => decisionsIn(m.body).length > 0) ?? null, "the card");
     // An answer for no run of this goal changes nothing: no result, no failed check.
-    await agent.goalCheckDone({ checkId: "not-a-run", ran: true, passed: true, code: 0, output: "All good.", ref: "origin/main" });
+    await agent.goalCheckDone({ checkId: "not-a-run", ran: true, passed: true, code: 0, output: "All good.", base: "main@1a2b3c4", branches: 0 });
     expect(await agent.getGoal()).toMatchObject({ check: null, fails: 0 });
     // The goal ends with its card still open: nobody is left to answer it.
     ws.send(JSON.stringify({ type: "goal.stop" }));

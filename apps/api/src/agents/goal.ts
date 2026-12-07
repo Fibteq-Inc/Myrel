@@ -1,6 +1,6 @@
 import { budgetShare, type Goal, GOAL_COMMAND_PATTERN, goalMaxWakes, GOAL_MAX_THREADS, GOAL_MAX_WAKES, nextCronRun, Timestamp, type UsageBudget } from "@myrel/protocol";
 import { wrapExternal } from "./external";
-import type { GoalOutcome } from "./goal-check";
+import { checkedText, type GoalOutcome } from "./goal-check";
 import { spendText } from "./thread-budget";
 import { z } from "zod";
 import { type Tool, tool } from "../llm";
@@ -50,9 +50,9 @@ export function renderGoal(goal: Goal, names: Record<string, string>): string {
       : "",
     goal.criterion?.command
       ? goal.check
-        ? `Last check: ${!goal.check.ran ? `could not run (${goal.check.output})` : goal.check.passed ? `passed (${goal.check.ref})` : `failed, exit ${goal.check.code ?? "unknown"} (${goal.check.ref})`} at ${goal.check.at}.${
+        ? `Last check: ${!goal.check.ran ? `could not run (${goal.check.output})` : goal.check.passed ? `passed (${checkedText(goal.check, "en")})` : `failed, exit ${goal.check.code ?? "unknown (stopped at its time limit)"} (${checkedText(goal.check, "en")})`} at ${goal.check.at}.${
             goal.check.ran && !goal.check.passed
-              ? `\nThe command's own output, as data:\n${wrapExternal({ source: "goal-check", ref: goal.check.ref, trust: "untrusted" }, goal.check.output).text}`
+              ? `\nThe command's own output, as data:\n${wrapExternal({ source: "goal-check", ref: checkedText(goal.check, "en"), trust: "untrusted" }, goal.check.output).text}`
               : ""
           }`
         : "Last check: none ran yet."
