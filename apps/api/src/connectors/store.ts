@@ -257,9 +257,13 @@ export async function approveConnectorTools(env: Env, row: ConnectorRow, name?: 
 
 /**
  * The server answered 401 to the credentials sent (`sent`): new ones to try once more, or why not.
- * An OAuth token is renewed whatever its expiry said (unless someone already did); a renewed token
- * refused too (`again`) ends the sign-in, so the person gets the card to sign in again. Stored
- * headers (an API key) are not Myrel's to renew: the connector shows the error in settings.
+ * An OAuth token is renewed whatever its expiry said (unless someone already did). A renewed token
+ * refused too (`again`) does not end the sign-in: the token endpoint has just honoured it, so the
+ * sign-in is alive and a new one would change nothing. Servers answer 401 for troubles of their own
+ * (Fibteq Flow's gateway when its key lookup fails, its internal relay for a late or replayed
+ * request), and the turn's next call works with the same token. Only the token endpoint refusing a
+ * renewal ends a sign-in (see renew in oauth.ts). Stored headers (an API key) are not Myrel's to
+ * renew: the connector shows the error in settings.
  */
 export async function refusedCredentials(
   env: Env,
@@ -278,14 +282,13 @@ export async function refusedCredentials(
   }
   const rejected = /^Bearer (.+)$/i.exec(sent.Authorization ?? sent.authorization ?? "")?.[1];
   if (again) {
-    await db
-      .update(connectors)
-      .set({ status: "needs_auth", lastError: "The server refused a renewed sign-in (HTTP 401)." })
-      .where(and(eq(connectors.id, id), row.secret ? eq(connectors.secret, row.secret) : undefined));
-  } else {
-    const token = await accessToken(env, row, fetcher, { rejected });
-    if (token && token !== rejected) return { retry: { Authorization: `Bearer ${token}` } };
+    console.warn("connector refused a renewed token", { id, name: row.name });
+    return {
+      error: `${row.name} refused this call even with a freshly renewed sign-in (HTTP 401). The sign-in itself still works, so this is the server's own trouble: try the call again in a little while, or carry on without it.`,
+    };
   }
+  const token = await accessToken(env, row, fetcher, { rejected });
+  if (token && token !== rejected) return { retry: { Authorization: `Bearer ${token}` } };
   const [now] = await db.select().from(connectors).where(eq(connectors.id, id));
   if (now?.status === "needs_auth") return { signedOut: now };
   return { error: `The sign-in to ${row.name} could not be renewed just now. Carry on without it; it may work again in a few minutes.` };
