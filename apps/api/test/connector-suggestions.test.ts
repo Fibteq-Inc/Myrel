@@ -3,6 +3,7 @@ import { getAgentByName } from "agents";
 import { env } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
 import { encryptSecret } from "../src/crypto";
+import { signedInAgain } from "../src/connectors/suggest";
 import { setExtensions } from "../src/extensions";
 import { agentProject, api, signUp, type Turn, until } from "./fake-agent";
 
@@ -217,6 +218,61 @@ describe("connector suggestions", () => {
     expect(second.start.agent?.connectors?.map((c) => c.name)).toEqual(["cloudflare-example"]);
     await s.close();
   }, 20_000);
+
+  it("closes the sign-in card when the person signs in again from settings", async () => {
+    const s = await setup(
+      async (turn, index) => {
+        if (index === 0) await turn.call("reply", { text: "Cloudflare'e tekrar giriş yaparsan devam ederim." });
+      },
+      (me, projectId) => ownConnector(me, projectId, { status: "needs_auth" }),
+    );
+    const { suggestion } = await until(s.card, "the sign-in card");
+    expect(suggestion).toMatchObject({ state: "open", signIn: true });
+    await s.close();
+    const connectorId = suggestion.offers[0]!.id.slice("connector:".length);
+
+    // Signed in from the connector's settings, not from the card.
+    const authorize = await api(`/api/account/connectors/${connectorId}/authorize`, { method: "POST", token: s.token, body: "{}" });
+    const { authorizeUrl } = (await authorize.json()) as { authorizeUrl: string };
+    const state = new URL(authorizeUrl).searchParams.get("state")!;
+    const back = await api(`/api/connectors/oauth/callback?code=c1&state=${encodeURIComponent(state)}`, { token: s.token, redirect: "manual" });
+    expect(back.headers.get("location")).toContain("result=ok");
+
+    // The card says connected; nobody wrote in the thread for the person.
+    expect((await s.card())?.suggestion).toMatchObject({ state: "connected", connected: suggestion.offers[0]!.id });
+    expect((await s.messages()).some((m) => m.authorKind === "user" && m.body.includes("tekrar giriş yaptım"))).toBe(false);
+  }, 20_000);
+
+  it("closes an earlier turn's sign-in card at the next turn once its connector works again", async () => {
+    const s = await setup(
+      async (turn, index) => {
+        if (index === 0) await turn.call("reply", { text: "Cloudflare'e tekrar giriş yaparsan devam ederim." });
+        else await turn.call("reply", { text: "Kayıt eklendi." });
+      },
+      (me, projectId) => ownConnector(me, projectId, { status: "needs_auth" }),
+    );
+    const { suggestion } = await until(s.card, "the sign-in card");
+    await until(async () => (await getAgentByName(env.PROJECT_AGENT, s.project.id).then((p) => p.getThread(s.thread.id)))?.status !== "working", "the first turn to end");
+    // Signed in again some way that told no thread (an older card, a check that found the token working).
+    await env.DB.prepare(`UPDATE connectors SET status = 'ok' WHERE id = ?`).bind(suggestion.offers[0]!.id.slice("connector:".length)).run();
+    const projectAgent = await getAgentByName(env.PROJECT_AGENT, s.project.id);
+    await projectAgent.sendAsUser(s.thread.id, s.me, "Devam et");
+    await until(() => s.turns[1], "the next turn");
+    expect((await s.card())?.suggestion).toMatchObject({ state: "connected", connected: suggestion.offers[0]!.id });
+    await s.close();
+  }, 20_000);
+
+  it("shows a sign-in card as connected only once none of its connectors waits for a sign-in", () => {
+    const offers = [{ id: "connector:a" }, { id: "connector:b" }];
+    const row = (id: string, status: "ok" | "needs_auth" | "error", enabled = true) => ({ id, status, enabled });
+    expect(signedInAgain(offers, [row("a", "ok"), row("b", "needs_auth")])).toBeNull();
+    expect(signedInAgain(offers, [row("a", "needs_auth"), row("b", "ok")])).toBeNull();
+    expect(signedInAgain(offers, [row("a", "ok"), row("b", "ok")])).toBe("connector:a");
+    // One that was turned off or removed no longer holds the card open.
+    expect(signedInAgain(offers, [row("a", "needs_auth", false), row("b", "error")])).toBe("connector:b");
+    expect(signedInAgain(offers, [row("b", "ok")])).toBe("connector:b");
+    expect(signedInAgain(offers, [])).toBeNull();
+  });
 
   it("tells the agent and the person when a connector's sign-in ends during the turn", async () => {
     let answer: { status: number; body: { error?: { message?: string } } } | null = null;

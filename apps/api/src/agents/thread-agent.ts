@@ -59,7 +59,7 @@ import {
 } from "@myrel/runner-core";
 import { createDb, schema } from "@myrel/db";
 import { Agent, getAgentByName } from "agents";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { BUDGET_WARN, type BudgetSpend, budgetShare, threadBudget, threadPageUrl, type UsageBudget, UsageBudget as UsageBudgetSchema } from "@myrel/protocol";
 import { type Refusal, signedOutMessage } from "../connectors/gateway";
@@ -74,7 +74,7 @@ import {
   type TurnConnector,
   turnConnectors,
 } from "../connectors/store";
-import { findOffers, knownConnectors, searchOffers, signInOffer } from "../connectors/suggest";
+import { findOffers, knownConnectors, offerConnectorId, searchOffers, signedInAgain, signInOffer } from "../connectors/suggest";
 import { type GivenSkill, type TurnSkill, turnSkills } from "../skills/store";
 import { BUILTIN_ID_PREFIX, type BuiltinSkillName } from "../skills/builtin";
 import { checkModels, visualCheckOn } from "../checks/visual";
@@ -1478,6 +1478,8 @@ export class ThreadAgent extends Agent<Env> {
       console.error("connectors", err);
       return [];
     });
+    // A card from an earlier turn whose connectors were signed in to again elsewhere closes first.
+    await this.settleSignedIn().catch((err) => console.error("sign-in card", err));
     if (signedOut.length) await this.askToSignIn(signedOut).catch((err) => console.error("sign-in card", err));
     this.setMeta("agent_connectors", JSON.stringify(connectors.map((c) => ({ id: c.id, name: c.name, transport: c.transport }))));
     // Servers gain tools over time; keep the list settings show current without holding up the turn.
@@ -2757,6 +2759,27 @@ export class ThreadAgent extends Agent<Env> {
         ? `${offer.name} bağlandı, devam edebilirsin.`
         : `I connected ${offer.name}. Carry on.`;
     await project.sendAsUser(threadId, userId, line);
+  }
+
+  /**
+   * Closes this thread's sign-in cards whose connectors were signed in to again some other way (their
+   * settings, or another thread's card), as connected. The agent is not woken: its next turn has
+   * them anyway. Callable over RPC (see closeSignInCards), and run at each turn's start.
+   */
+  async settleSignedIn(): Promise<void> {
+    const open = this.suggestions().filter((s) => s.signIn && s.state === "open");
+    const ids = [...new Set(open.flatMap((s) => s.offers.map(offerConnectorId)).filter((id): id is string => !!id))];
+    if (!ids.length) return;
+    const rows = await createDb(this.env.DB)
+      .select({ id: schema.connectors.id, enabled: schema.connectors.enabled, status: schema.connectors.status })
+      .from(schema.connectors)
+      .where(inArray(schema.connectors.id, ids));
+    for (const s of open) {
+      const connected = signedInAgain(s.offers, rows);
+      // Its own button may have answered it meanwhile.
+      const now = this.suggestions().find((x) => x.id === s.id);
+      if (connected && now?.state === "open") await this.settleSuggestion(now, { state: "connected", connected });
+    }
   }
 
   /** Not now: the card closes, its offers are not made again in this thread, and the agent carries on without them. Callable over RPC. */
