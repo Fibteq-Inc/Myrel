@@ -86,6 +86,8 @@ import {
   type ThreadSummary,
   summarizeThread,
   type UpdateRoutineInput,
+  CONNECTOR_OFFER_PREFIX,
+  parseConnectorSuggestion,
 } from "@myrel/protocol";
 import { Agent, type Connection, type ConnectionContext, getAgentByName } from "agents";
 import { and, desc, eq, inArray } from "drizzle-orm";
@@ -342,6 +344,8 @@ type HomeLink = { messageId: string; threadId: string; at: string };
 const HOME_LINKS_MAX = 200;
 /** At most this much of an answer goes to the home chat; the rest is a tap away in the project. */
 const MAX_HOME_RELAY = 4000;
+/** How many of the project's newest messages threadsAskingSignIn looks through for open sign-in cards. */
+const SIGN_IN_CARD_SCAN = 5000;
 /** Wakes for idle threads without a goal until a person writes again. */
 const STALL_MAX_WAKES = 3;
 type StallState = { wakes: number; seen: string[] };
@@ -1448,6 +1452,23 @@ export class ProjectAgent extends Agent<Env> {
     const after = this.sql<MessageRow>`SELECT * FROM messages WHERE thread_id IS ${threadId} AND seq > ${target.seq} ORDER BY seq`.map((r) => this.toMessage(r));
     const was = decisionState([target, ...after]).answers.get(target.id)?.[pick.card];
     return was === undefined ? checked : { ...checked, was: (was ?? "").slice(0, MAX_OWN_ANSWER) };
+  }
+
+  /**
+   * The threads whose sign-in card still asks for this connector (see closeSignInCards), among the
+   * project's newest SIGN_IN_CARD_SCAN messages: an older card closes when its thread next works
+   * (ThreadAgent.settleSignedIn at turn start). Callable over RPC.
+   */
+  threadsAskingSignIn(connectorId: string): string[] {
+    const offer = JSON.stringify(`${CONNECTOR_OFFER_PREFIX}${connectorId}`);
+    const rows = this.sql<{ thread_id: string; body: string }>`SELECT thread_id, body FROM messages
+      WHERE seq > (SELECT COALESCE(MAX(seq), 0) FROM messages) - ${SIGN_IN_CARD_SCAN}
+        AND thread_id IS NOT NULL AND author_kind = 'agent' AND instr(body, ${offer}) > 0`;
+    const asking = rows.filter((r) => {
+      const card = parseConnectorSuggestion(r.body);
+      return card?.signIn && card.state === "open";
+    });
+    return [...new Set(asking.map((r) => r.thread_id))];
   }
 
   /** Replaces a message's body and tells every client. Callable over RPC. */

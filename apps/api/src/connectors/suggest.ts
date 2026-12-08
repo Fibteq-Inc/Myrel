@@ -1,5 +1,6 @@
 import { createDb, schema } from "@myrel/db";
 import { CONNECTOR_OFFER_PREFIX, CONNECTOR_PRESETS, type ConnectorOffer, createId, OFFICIAL_CATALOG_IDS } from "@myrel/protocol";
+import { getAgentByName } from "agents";
 import { and, eq, inArray, or } from "drizzle-orm";
 import { canAddConnector } from "../extensions";
 import { searchCatalog } from "./catalog";
@@ -260,4 +261,47 @@ export async function signInAgain(
   } catch (err) {
     return { ok: false, error: "failed", message: err instanceof Error ? err.message : String(err) };
   }
+}
+
+/** The connector a sign-in card's offer stands for. */
+export function offerConnectorId(offer: Pick<ConnectorOffer, "id">): string | null {
+  return offer.id.startsWith(CONNECTOR_OFFER_PREFIX) ? offer.id.slice(CONNECTOR_OFFER_PREFIX.length) : null;
+}
+
+/**
+ * The offer a sign-in card can show as connected, given its connectors as they are now: once none
+ * of them still waits for a sign-in, the first one that is on. Null while the card still asks for
+ * something (or all of its connectors are gone or off).
+ */
+export function signedInAgain(
+  offers: Pick<ConnectorOffer, "id">[],
+  rows: Pick<ConnectorRow, "id" | "enabled" | "status">[],
+): string | null {
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const row = (o: Pick<ConnectorOffer, "id">) => byId.get(offerConnectorId(o) ?? "");
+  if (offers.some((o) => row(o)?.enabled && row(o)?.status === "needs_auth")) return null;
+  return offers.find((o) => row(o)?.enabled)?.id ?? null;
+}
+
+/**
+ * A connector was signed in to again outside a thread's card (its settings, or the card of another
+ * thread): the sign-in cards still asking for it close, in every project it is on in. Left open,
+ * such a card asks for a sign-in nobody needs, and keeps its thread from posting another card.
+ */
+export async function closeSignInCards(env: Env, connectorId: string): Promise<void> {
+  const db = createDb(env.DB);
+  const [row] = await db.select({ projectId: connectors.projectId }).from(connectors).where(eq(connectors.id, connectorId));
+  if (!row) return;
+  const projects = row.projectId
+    ? [row.projectId]
+    : (
+        await db.select({ projectId: projectConnectors.projectId }).from(projectConnectors).where(eq(projectConnectors.connectorId, connectorId))
+      ).map((r) => r.projectId);
+  await Promise.all(
+    projects.map(async (projectId) => {
+      const project = await getAgentByName(env.PROJECT_AGENT, projectId);
+      const threads = await project.threadsAskingSignIn(connectorId);
+      await Promise.all(threads.map(async (threadId) => (await getAgentByName(env.THREAD_AGENT, threadId)).settleSignedIn()));
+    }),
+  );
 }

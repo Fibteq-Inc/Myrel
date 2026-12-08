@@ -7,6 +7,7 @@ import { createAuth } from "../auth";
 import { sameAddress, searchCatalog } from "../connectors/catalog";
 import { blockedUrl } from "../connectors/client";
 import { finishAuthorization, pendingSignIn, startAuthorization } from "../connectors/oauth";
+import { closeSignInCards } from "../connectors/suggest";
 import {
   approveConnectorTools,
   type ConnectorOwner,
@@ -197,6 +198,8 @@ function connectorRoutes(scope: (c: Context<AppEnv>) => Promise<Scope | null>) {
         .update(connectors)
         .set({ ...checked, updatedAt: next.updatedAt })
         .where(and(eq(connectors.id, row.id), ownerWhere(s.owner)));
+      // A token that still works brings a sign-in marked as ended back: its cards in threads close.
+      if (row.status === "needs_auth" && checked.status !== "needs_auth") await closeSignInCards(c.env, row.id).catch((err) => console.error("sign-in cards", err));
       return c.json({ connector: await presentConnector(c.env, next, s.canEdit) });
     })
     /**
@@ -305,10 +308,14 @@ async function finish(c: Context<AppEnv>, params: { code?: string; state?: strin
       const thread = await getAgentByName(c.env.THREAD_AGENT, threadId);
       await thread.suggestionConnected(suggestionId, offerId, by).catch((err) => console.error("suggestion connected", err));
     }
+    // Other threads' cards asking for the same sign-in close too (after this one, which wakes its agent).
+    if (result.ok) await closeSignInCards(c.env, result.id).catch((err) => console.error("sign-in cards", err));
     const to = new URL(`/projects/${encodeURIComponent(projectId)}/threads/${encodeURIComponent(threadId)}`, publicOrigin(c));
     to.searchParams.set("connector", result.ok ? "ok" : "error");
     return c.redirect(appMarked(to, result.app), 302);
   }
+  // Signed in from settings: cards in threads still asking for this sign-in close.
+  if (result.ok) await closeSignInCards(c.env, result.id).catch((err) => console.error("sign-in cards", err));
   const back = new URL("/settings", publicOrigin(c));
   back.searchParams.set("section", "connectors");
   if (result.id) back.searchParams.set("connector", result.id);
