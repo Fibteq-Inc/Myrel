@@ -222,16 +222,29 @@ describe("a connector that refuses its credentials", () => {
     expect(up.sent).toEqual(["Bearer old", "Bearer token-1"]);
   });
 
-  it("asks to sign in again when the renewed token is refused too, and never passes the 401 on", async () => {
+  it("keeps the sign-in when the renewed token is refused too, and never passes the 401 on", async () => {
     const c = await expiredConnector(Date.now() + 3_600_000);
     const server = rotatingServer();
+    // A server that answers 401 for a trouble of its own (Fibteq Flow's relay, its key lookup).
     const up = upstream("nothing works");
     const res = await proxyMcp(call(), { url: c.state.resource, headers: { Authorization: "Bearer old" } }, up.fetcher, undefined, (sent, again) =>
       refusedCredentials(env, c.id, sent, again, server.fetcher).then((a) => ("signedOut" in a ? { error: "signed out" } : a)),
     );
     expect(res.status).toBe(502);
-    expect(await res.json()).toMatchObject({ error: { message: "signed out" } });
-    expect(await c.row()).toMatchObject({ status: "needs_auth" });
+    expect(await res.json()).toMatchObject({ error: { message: expect.stringContaining("The sign-in itself still works") } });
+    expect(up.sent).toEqual(["Bearer old", "Bearer token-1"]);
+    // Renewed once, and the sign-in stays: the next call goes out with the renewed token.
+    expect(server.calls()).toBe(1);
+    const after = await c.row();
+    expect(after).toMatchObject({ status: "ok" });
+    expect(await accessToken(env, after, server.fetcher)).toBe("token-1");
+  });
+
+  it("asks to sign in again when the token endpoint refuses the renewal a 401 asked for", async () => {
+    const c = await expiredConnector(Date.now() + 3_600_000);
+    const refusing = (async () => Response.json({ error: "invalid_grant" }, { status: 400 })) as unknown as typeof fetch;
+    const answer = await refusedCredentials(env, c.id, { Authorization: "Bearer old" }, false, refusing);
+    expect(answer).toMatchObject({ signedOut: { id: c.id, status: "needs_auth" } });
   });
 
   it("marks a connector with a stored key whose key is refused", async () => {
