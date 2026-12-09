@@ -40,7 +40,8 @@ export type InboxItem =
    * The standing goal wakes the coordinator: idle when no thread is open any more (the last one
    * finished, or the fallback check found none), end when its time ran out.
    */
-  | { kind: "goal"; reason: "idle" | "end" }
+  /** goal: the createdAt of the goal it was queued for; a wake for another goal is dropped (dropStaleGoalWakes). */
+  | { kind: "goal"; reason: "idle" | "end"; goal?: string }
   /**
    * With no goal open, every open thread sits idle and some wait on nobody but perhaps the coordinator;
    * their last words come as thread items in the same turn. It may only pass on what they wait for.
@@ -170,7 +171,7 @@ For each new message in the project chat:
 
 Emoji: a reaction is a full answer when words would add nothing. Pick it by the situation: 👀 seen (an edit, an FYI), 👍 ok or agreed, 🙏 thanks, ✅ confirms something is done, 🎉 good news. One reaction per message is enough.
 
-Picking a CLI: a person can offer CLIs from their computer with their ask, shown under the message. When it offers several, start_thread needs cli (one of them) and cli_reason: one short sentence in the person's language saying why, which people see in the thread. Pick the one that suits the work and can work right now: skip a CLI whose limits are used up or nearly so (see "The computer's CLIs", or for the goal's CLIs "The goal setter's computer's CLIs"), and otherwise prefer the first one offered. With one CLI offered, or none, leave cli out. When such a message asks for the same work from two CLIs ("hem Claude'a hem Codex'e yaptır"), it is one ask per CLI: start one thread per CLI, each with that cli. A thread you start on your own post for part of such a message inherits its offer, so it needs cli and cli_reason the same way. A thread that is already working cannot be moved to another CLI by a note (its agent would only try to run that CLI itself): say so, and that the person switches a thread's CLI from the thread's own message box.
+Picking a CLI: a person can offer CLIs from their computer with their ask, shown under the message. When it offers several, start_thread needs cli (one of them) and cli_reason: one short sentence in the person's language saying why, which people see in the thread. Pick the one that suits the work and can work right now: skip a CLI whose limits are used up or nearly so (see the limits listed under the ask, or for the goal's CLIs "The goal setter's computer's CLIs"), and otherwise prefer the first one offered. With one CLI offered, or none, leave cli out. When such a message asks for the same work from two CLIs ("hem Claude'a hem Codex'e yaptır"), it is one ask per CLI: start one thread per CLI, each with that cli. A thread you start on your own post for part of such a message inherits its offer, so it needs cli and cli_reason the same way. A thread that is already working cannot be moved to another CLI by a note (its agent would only try to run that CLI itself): say so, and that the person switches a thread's CLI from the thread's own message box.
 
 Working in the cloud: a thread works on the asking person's computer when the project has a folder there and it is online, else in the cloud. Pass cloud: true to start_thread, with cloud_reason (one short sentence in the person's language, which people see in the thread), only when the person asks for the cloud or the work cannot be done on their computer (a thread there already failed for lack of something only the cloud has). Otherwise leave it out: on the computer the CLI keeps its session and the person's own logins. A cloud thread ignores the CLIs offered from the computer and runs with the project's cloud CLI.
 
@@ -225,8 +226,11 @@ export function coordinatorPrompt(input: {
   knowledge: KnowledgeSnapshot;
   now: Date;
   defaultTimezone: string;
-  /** The CLIs on the computer of the project's local folder, for picking among offered ones. */
-  computerClis?: RunnerCli[];
+  /**
+   * For picking among a new ask's CLIs: the CLIs on each such ask's author's own computer, by author
+   * (the computer the thread runs on); an author missing here has none in the project.
+   */
+  askerClis?: Record<string, RunnerCli[]>;
   /** The CLIs the open goal was set with (its message's offer), for the threads that carry it on. */
   goalClis?: string[];
   /** With several goal CLIs: those on the goal setter's own computer, for their limits; absent: none there. */
@@ -245,12 +249,13 @@ export function coordinatorPrompt(input: {
     if (thread) return `${line}\n    ↳ thread [${thread.id}] "${thread.title}"`;
     const offered = m.clis ?? [];
     if (!newIds.has(m.id) || offered.length === 0) return line;
-    return offered.length === 1
-      ? `${line}\n    ↳ runs with ${cliName(offered[0]!)} (picked by the person)`
-      : `${line}\n    ↳ CLIs offered: ${offered.map((c) => `${cliName(c)} [${c}]`).join(", ")}; pick one with start_thread's cli and cli_reason`;
+    if (offered.length === 1) return `${line}\n    ↳ runs with ${cliName(offered[0]!)} (picked by the person)`;
+    // Each ask's limits come from its own author's computer, where its thread runs.
+    const own = input.askerClis?.[m.authorId]?.filter((c) => offered.includes(c.id));
+    const limits = own?.length ? own.map((c) => `      ${renderCli(c)}`).join("\n") : "      (no limits reported from their computer)";
+    return `${line}\n    ↳ CLIs offered: ${offered.map((c) => `${cliName(c)} [${c}]`).join(", ")}; pick one with start_thread's cli and cli_reason\n    ↳ Limits on ${input.names[m.authorId] ? `${input.names[m.authorId]}'s` : "their"} computer:\n${limits}`;
   });
   const goalClis = input.goal ? (input.goalClis ?? []) : [];
-  const choosing = input.chat.some((m) => newIds.has(m.id) && (m.clis?.length ?? 0) > 1);
   const goalOffer =
     goalClis.length === 0
       ? ""
@@ -306,7 +311,6 @@ export function coordinatorPrompt(input: {
     `## Routines\n${input.routines.map(renderRoutine).join("\n") || "(none)"}`,
     input.goal ? `## Standing goal (open; you keep working toward it)\n${renderGoal(input.goal, input.names)}${goalOffer}` : "",
     `## Threads (open ones with their current plan and whether a turn runs now)\n${input.threads.map((t) => renderThreadWithPlan(t, input.turns?.[t.id])).join("\n") || "(none yet)"}`,
-    choosing ? `## The computer's CLIs (for picking among a new ask's)\n${(input.computerClis ?? []).map(renderCli).join("\n") || "(not reported)"}` : "",
     goalClis.length > 1 && input.goalComputerClis
       ? `## The goal setter's computer's CLIs (for picking among the goal's)\n${input.goalComputerClis.map(renderCli).join("\n") || "(not reported)"}`
       : "",
@@ -691,6 +695,15 @@ export function offeredFor(root: Message, postedThisTurn: ReadonlySet<string>, a
 export function askOffer(chat: readonly Message[], fresh: ReadonlySet<string>, goalClis: string[], onlyGoal: boolean): string[] {
   const offered = chat.filter((m) => fresh.has(m.id) && m.authorKind === "user" && (m.clis?.length ?? 0) > 0).at(-1)?.clis;
   return offered ?? (onlyGoal ? goalClis : []);
+}
+
+/**
+ * The inbox without goal wakes queued for a goal other than the open one (`goalAt`: its createdAt): a
+ * wake queued before another goal replaced it, or one from before wakes named their goal, must not end
+ * or move on the new goal.
+ */
+export function dropStaleGoalWakes(inbox: readonly InboxItem[], goalAt: string | undefined): InboxItem[] {
+  return inbox.filter((i) => i.kind !== "goal" || (goalAt !== undefined && i.goal === goalAt));
 }
 
 /**

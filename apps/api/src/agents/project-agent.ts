@@ -101,6 +101,7 @@ import { listProjectRepos } from "../github/store";
 import { deliverNotification, excerpt } from "../notifications/deliver";
 import {
   askOffer,
+  dropStaleGoalWakes,
   goalTurn,
   type CoordinatorHost,
   coordinatorPrompt,
@@ -2982,6 +2983,12 @@ export class ProjectAgent extends Agent<Env> {
   }
 
   private async notifyCoordinator(item: InboxItem) {
+    // A goal wake names the goal it is for, so a goal opened before the turn takes it is not woken by it.
+    if (item.kind === "goal" && !item.goal) {
+      const goal = this.getGoal();
+      if (!goal) return;
+      item = { ...item, goal: goal.createdAt };
+    }
     this.sql`INSERT INTO coordinator_inbox (kind, payload) VALUES (${item.kind}, ${JSON.stringify(item)})`;
     await this.queue("coordinatorTurn", null);
   }
@@ -3016,7 +3023,7 @@ export class ProjectAgent extends Agent<Env> {
     this.sql`DELETE FROM coordinator_inbox WHERE id BETWEEN ${first} AND ${last}`;
   }
 
-  private async runCoordinatorTurn(inbox: InboxItem[], questions: TurnQuestions): Promise<void> {
+  private async runCoordinatorTurn(queued: InboxItem[], questions: TurnQuestions): Promise<void> {
     const allowed = await canUseCoordinator(this.env, this.name);
     if (!allowed.ok) {
       this.sendMessage({ threadId: null, authorKind: "system", authorId: SYSTEM_ID, body: allowed.reason });
@@ -3038,11 +3045,14 @@ export class ProjectAgent extends Agent<Env> {
       }
     }
 
-    const goalWake = this.takeGoalWake(inbox);
-    // The goal as this turn reads it, all at once before anything is awaited: the prompt's text, the
-    // CLIs and the person a thread for it works for, and the goal its wake settles. Another goal opened
-    // during the turn is left to its own turn.
+    // The goal as this turn reads it, all at once before anything is awaited: the wakes it takes, the
+    // prompt's text, the CLIs and the person a thread for it works for, and the goal its wake settles.
+    // A wake queued for a goal that was replaced since is dropped; another goal opened during the turn
+    // is left to its own turn.
     const shownGoal = this.getGoal();
+    const inbox = dropStaleGoalWakes(queued, shownGoal?.createdAt);
+    if (inbox.length === 0) return;
+    const goalWake = this.takeGoalWake(inbox);
     const shownGoalClis = shownGoal ? this.goalClis() : [];
     this.coordinatorWork = 0;
     this.setActivity(null, true);
@@ -3074,8 +3084,8 @@ export class ProjectAgent extends Agent<Env> {
         const computer = await workspaceClis(this.env, this.name, { ownerId: userId });
         return computer?.ownerId === userId ? computer.clis : [];
       };
-      const choosingAsk = chat.filter((m) => fresh.has(m.id) && m.authorKind === "user" && (m.clis?.length ?? 0) > 1).at(-1);
-      const computerClis = choosingAsk ? await ownClis(choosingAsk.authorId) : undefined;
+      const askers = [...new Set(chat.filter((m) => fresh.has(m.id) && m.authorKind === "user" && (m.clis?.length ?? 0) > 1).map((m) => m.authorId))];
+      const askerClis = Object.fromEntries(await Promise.all(askers.map(async (id) => [id, await ownClis(id)] as const)));
       const goalComputerClis = openGoal && goalClis.length > 1 ? await ownClis(openGoal.createdBy) : undefined;
       // The goal this turn shows the coordinator: a thread for it starts only while that same goal is open.
       const turnGoal = openGoal ? { createdAt: openGoal.createdAt, createdBy: openGoal.createdBy, clis: goalClis, auto: onlyGoal && askClis === goalClis } : null;
@@ -3096,7 +3106,7 @@ export class ProjectAgent extends Agent<Env> {
         knowledge: this.knowledge.snapshot(),
         now: new Date(),
         defaultTimezone: this.defaultTimezone(),
-        computerClis,
+        askerClis,
         goalClis,
         goalComputerClis,
       };

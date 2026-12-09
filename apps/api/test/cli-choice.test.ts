@@ -1,6 +1,6 @@
 import type { Message } from "@myrel/protocol";
 import { describe, expect, it } from "vitest";
-import { askOffer, coordinatorPrompt, goalTurn, offeredFor, pickCli, renderCli } from "../src/agents/coordinator";
+import { askOffer, coordinatorPrompt, dropStaleGoalWakes, goalTurn, offeredFor, pickCli, renderCli } from "../src/agents/coordinator";
 
 describe("picking a thread's CLI", () => {
   it("keeps the folder's CLI when the ask offers none, and the only one when it offers one", () => {
@@ -55,6 +55,12 @@ describe("picking a thread's CLI", () => {
     expect(goalTurn([wake, { kind: "routine", messageId: plain.id, routineId: "rtn_1", name: "Daily" }])).toBe(false);
     expect(goalTurn([wake, { kind: "message", messageId: plain.id }])).toBe(false);
 
+    // A wake queued for another goal, or naming none, is dropped; the open goal's stays.
+    const own = { kind: "goal", reason: "end", goal: "2026-12-09T09:00:00.000Z" } as const;
+    const old = { kind: "goal", reason: "end", goal: "2026-12-08T09:00:00.000Z" } as const;
+    expect(dropStaleGoalWakes([own, old, wake, { kind: "finished", threadId: "thr_1" }], own.goal)).toEqual([own, { kind: "finished", threadId: "thr_1" }]);
+    expect(dropStaleGoalWakes([own], undefined)).toEqual([]);
+
     // for_goal on the coordinator's own post takes the goal's CLIs over the turn's ask's.
     const post: Message = { ...base, id: "msg_01JTEST0000000000000000003", authorKind: "agent", authorId: "coordinator", body: "Next", seq: 3 };
     expect(offeredFor(post, new Set([post.id]), [], ["minimax"])).toEqual(["minimax"]);
@@ -83,14 +89,49 @@ describe("picking a thread's CLI", () => {
       knowledge: { instructions: "", memoryIndex: "", memory: [], files: [], moreFiles: 0 },
       now: new Date(),
       defaultTimezone: "UTC",
-      computerClis: [
-        { id: "claude", version: "2.1.0", limits: { status: "limited", windows: [{ kind: "session", usedPercent: 100, resetsAt: null }], at: new Date().toISOString() } },
-        { id: "codex", version: "0.50.0" },
-      ],
+      askerClis: {
+        u1: [
+          { id: "claude", version: "2.1.0", limits: { status: "limited", windows: [{ kind: "session", usedPercent: 100, resetsAt: null }], at: new Date().toISOString() } },
+          { id: "codex", version: "0.50.0" },
+        ],
+      },
     });
     expect(prompt).toContain("CLIs offered: Claude Code [claude], Codex CLI [codex]");
-    expect(prompt).toContain("## The computer's CLIs");
+    expect(prompt).toContain("Limits on İsmail's computer:");
     expect(prompt).toContain("Claude Code [claude] 2.1.0: LIMITED, refuses work until a reset; session 100% used");
     expect(renderCli({ id: "codex", version: null })).toBe("- Codex CLI [codex]: no limits reported");
+  });
+
+  it("shows each ask's limits from its own author's computer when two people offer CLIs in one turn", () => {
+    const at = new Date().toISOString();
+    const base = { projectId: "proj_01JTEST0000000000000000001", threadId: null, createdAt: at, authorKind: "user" as const };
+    const first: Message = { ...base, id: "msg_01JTEST0000000000000000001", authorId: "u1", body: "Fix the tests", clis: ["claude", "codex"], seq: 1 };
+    const second: Message = { ...base, id: "msg_01JTEST0000000000000000002", authorId: "u2", body: "Write the docs", clis: ["claude", "codex"], seq: 2 };
+    const full = { status: "limited" as const, windows: [{ kind: "session" as const, usedPercent: 100, resetsAt: null }], at };
+    const prompt = coordinatorPrompt({
+      projectName: "Myrel",
+      names: { u1: "İsmail", u2: "Ayşe" },
+      chat: [first, second],
+      threads: [],
+      routines: [],
+      inbox: [
+        { kind: "message", messageId: first.id },
+        { kind: "message", messageId: second.id },
+      ],
+      knowledge: { instructions: "", memoryIndex: "", memory: [], files: [], moreFiles: 0 },
+      now: new Date(),
+      defaultTimezone: "UTC",
+      // İsmail's Claude Code is out; Ayşe's Codex is; neither report stands for the other's ask.
+      askerClis: {
+        u1: [{ id: "claude", version: "2.1.0", limits: full }, { id: "codex", version: "0.50.0" }],
+        u2: [{ id: "claude", version: "2.1.0" }, { id: "codex", version: "0.50.0", limits: full }],
+      },
+    });
+    const [, afterFirst] = prompt.split("Limits on İsmail's computer:");
+    const [mine, afterSecond] = afterFirst!.split("Limits on Ayşe's computer:");
+    expect(mine).toContain("Claude Code [claude] 2.1.0: LIMITED");
+    expect(mine).not.toContain("Codex CLI [codex] 0.50.0: LIMITED");
+    expect(afterSecond).toContain("Codex CLI [codex] 0.50.0: LIMITED");
+    expect(afterSecond).not.toContain("Claude Code [claude] 2.1.0: LIMITED");
   });
 });
