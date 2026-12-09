@@ -650,6 +650,18 @@ export function offeredFor(root: Message, postedThisTurn: ReadonlySet<string>, a
 }
 
 /**
+ * The CLIs a thread on the coordinator's own post may pick among this turn (`askClis` of offeredFor):
+ * the newest new ask's that offers some; in a turn no person's message woke (a standing goal's wake, a
+ * thread finishing), the goal's, so the threads it keeps opening run with the CLI the person picked for it.
+ */
+export function askOffer(chat: readonly Message[], fresh: ReadonlySet<string>, goalClis: string[]): string[] {
+  const asks = chat.filter((m) => fresh.has(m.id) && m.authorKind === "user");
+  const offered = asks.filter((m) => (m.clis?.length ?? 0) > 0).at(-1)?.clis;
+  if (offered) return offered;
+  return asks.length === 0 ? goalClis : [];
+}
+
+/**
  * The CLI a new thread runs with, from the ones its ask offered: the only one, or the coordinator's
  * pick among several (which needs a reason people can read). None offered: the project folder's.
  */

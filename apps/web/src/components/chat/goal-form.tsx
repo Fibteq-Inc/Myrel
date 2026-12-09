@@ -55,6 +55,7 @@ export function GoalForm({
   projectId,
   initialText = "",
   replaces,
+  tools,
   onSubmit,
   onClose,
 }: {
@@ -62,6 +63,8 @@ export function GoalForm({
   initialText?: string;
   /** A goal is open: this one takes its place. */
   replaces: boolean;
+  /** Shown by the buttons, as under the message box: the CLI picker, whose pick the goal's threads run with. */
+  tools?: ReactNode;
   onSubmit: (goal: GoalFormResult) => void;
   onClose: () => void;
 }) {
@@ -261,7 +264,8 @@ export function GoalForm({
         </div>
 
         <div className="flex flex-none items-center gap-3 border-t border-line px-4 py-2.5">
-          <span className="hidden min-w-0 flex-1 text-xs text-subtle sm:block">{t("goalForm.typeHint")}</span>
+          {tools && <div className="flex flex-none items-center gap-1">{tools}</div>}
+          <span className="hidden min-w-0 flex-1 truncate text-xs text-subtle sm:block">{t("goalForm.typeHint")}</span>
           <div className="ml-auto flex gap-2">
             <GhostButton type="button" onClick={onClose} className="h-9 px-3">
               {t("goalForm.cancel")}

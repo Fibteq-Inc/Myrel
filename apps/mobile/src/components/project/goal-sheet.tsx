@@ -57,6 +57,7 @@ export function GoalSheet({
   open,
   initialText,
   replaces,
+  tools,
   onSubmit,
   onClose,
 }: {
@@ -64,6 +65,8 @@ export function GoalSheet({
   open: boolean;
   initialText: string;
   replaces: boolean;
+  /** Shown by the goal's buttons, as above the message box: the CLI picker, whose pick the goal's threads run with. */
+  tools?: ReactNode;
   onSubmit: (goal: GoalSheetResult) => void;
   onClose: () => void;
 }) {
@@ -74,7 +77,7 @@ export function GoalSheet({
       <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
         <Pressable style={styles.backdrop} onPress={onClose} />
         <View style={[styles.sheet, { paddingBottom: insets.bottom + 12 }]}>
-          {open && <GoalFields projectId={projectId} initialText={initialText} replaces={replaces} onSubmit={onSubmit} onClose={onClose} />}
+          {open && <GoalFields projectId={projectId} initialText={initialText} replaces={replaces} tools={tools} onSubmit={onSubmit} onClose={onClose} />}
         </View>
       </KeyboardAvoidingView>
     </Modal>
@@ -85,12 +88,14 @@ function GoalFields({
   projectId,
   initialText,
   replaces,
+  tools,
   onSubmit,
   onClose,
 }: {
   projectId: string;
   initialText: string;
   replaces: boolean;
+  tools?: ReactNode;
   onSubmit: (goal: GoalSheetResult) => void;
   onClose: () => void;
 }) {
@@ -194,6 +199,7 @@ function GoalFields({
             mono={!!commandText}
           />
         </View>
+        {tools && <View style={styles.pills}>{tools}</View>}
 
         {section === "until" && (
           <View style={styles.box}>

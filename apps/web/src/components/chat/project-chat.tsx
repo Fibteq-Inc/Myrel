@@ -144,9 +144,12 @@ export function ProjectChat({ me, className = "" }: { me: string; className?: st
             projectId={project.id}
             initialText={goalForm.text}
             replaces={!!state.goal}
+            // The CLI picked under the message box carries over: the goal's threads run with it.
+            tools={pickable && <AskCliPicker pickable={pickable} value={clis} onChange={setClis} />}
             onClose={() => setGoalForm(null)}
             onSubmit={(goal) => {
-              emit({ type: "goal.set", ...goal });
+              emit({ type: "goal.set", ...goal, ...(pickable && clis.length ? { clis } : {}) });
+              setClis([]);
               setGoalForm(null);
             }}
           />

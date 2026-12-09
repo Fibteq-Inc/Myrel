@@ -100,6 +100,7 @@ import { ciOnBranch, matchRoutineEvent, onlyIfHolds, type RoutineGithubEvent, ro
 import { listProjectRepos } from "../github/store";
 import { deliverNotification, excerpt } from "../notifications/deliver";
 import {
+  askOffer,
   type CoordinatorHost,
   coordinatorPrompt,
   fitCoordinatorPrompt,
@@ -258,6 +259,8 @@ type GoalRow = {
   check_wake: "idle" | "end" | null;
   /** Another run is wanted once the running one is in. */
   check_wanted: number;
+  /** JSON CliId[]: the CLIs the goal's message offered, for the threads opened for it; null: none. */
+  clis: string | null;
 };
 
 /** The card a goal is waiting on: which message, and what it asks. */
@@ -553,6 +556,10 @@ export class ProjectAgent extends Agent<Env> {
       this.sql`ALTER TABLE coordinator_goal ADD COLUMN check_wake TEXT`;
       this.sql`ALTER TABLE coordinator_goal ADD COLUMN check_wanted INTEGER NOT NULL DEFAULT 0`;
     }
+    // The CLIs the person picked for the goal (JSON CliId[]): threads it opens later run with them too.
+    if (!this.sql<{ name: string }>`PRAGMA table_info(coordinator_goal)`.some((c) => c.name === "clis")) {
+      this.sql`ALTER TABLE coordinator_goal ADD COLUMN clis TEXT`;
+    }
     // Researches by Claude its threads ran (research/thread.ts): the project's research list.
     this.sql`CREATE TABLE IF NOT EXISTS researches (
       id TEXT PRIMARY KEY,
@@ -833,10 +840,13 @@ export class ProjectAgent extends Agent<Env> {
         if (command && !event.approve) {
           return send(connection, { type: "error", code: "invalid_goal", message: "A check command runs on your computer: allow it in the form, or leave it out." });
         }
-        const message = this.sendMessage({ threadId: null, authorKind: "user", authorId: userId, body: event.body });
+        // The CLI picked in the project chat's CLI button counts as for any new ask, and for the goal's later threads.
+        const clis = event.clis?.length ? await this.offeredClis(userId, event.clis) : [];
+        const message = this.sendMessage({ threadId: null, authorKind: "user", authorId: userId, body: event.body, ...(clis.length && { clis }) });
         if (event.clientId) send(connection, { type: "message.ack", clientId: event.clientId, messageId: message.id, seq: message.seq });
         await this.startGoal({
           createdBy: userId,
+          clis,
           text: event.text,
           until: new Date(Math.min(end, now + GOAL_MAX_MS)),
           budget: budgetOrNull(event.budget),
@@ -2423,6 +2433,12 @@ export class ProjectAgent extends Agent<Env> {
       : null;
   }
 
+  /** The CLIs the open goal's message offered, for threads the coordinator opens for it later. */
+  private goalClis(): string[] {
+    const [r] = this.sql<Pick<GoalRow, "clis">>`SELECT clis FROM coordinator_goal WHERE id = 1`;
+    return r?.clis ? (JSON.parse(r.clis) as string[]) : [];
+  }
+
   /**
    * Adds what a message's stats line counts (less what it counted before, for a line that changed) to an
    * open goal with a budget: the coordinator's own lines and those of the threads it opened for the goal
@@ -2477,14 +2493,22 @@ export class ProjectAgent extends Agent<Env> {
    * Opens the goal, replacing any open one, and arms its checks: from set_goal on a person's ask, or
    * from the person's own goal form.
    */
-  private async startGoal(input: { createdBy: string; text: string; until: Date; budget: UsageBudget | null; criterion: GoalCriterion | null }): Promise<Goal> {
-    const { createdBy, text, until, budget, criterion } = input;
+  private async startGoal(input: {
+    createdBy: string;
+    text: string;
+    until: Date;
+    budget: UsageBudget | null;
+    criterion: GoalCriterion | null;
+    /** The CLIs the goal's message offered (Message.clis). */
+    clis?: string[];
+  }): Promise<Goal> {
+    const { createdBy, text, until, budget, criterion, clis } = input;
     const createdAt = new Date().toISOString();
     // The goal this replaces may still have a card open: it asked about the old goal.
     const before = this.getGoal();
     if (before && this.goalCard()) this.closeGoalCard(goalEndedCardLine(this.goalLanguage(before)));
-    this.sql`INSERT OR REPLACE INTO coordinator_goal (id, text, until_at, created_by, created_at, wakes, threads, idle, budget, spent_tokens, spent_micros, thread_ids, budget_out, criterion, check_result, fails, card, extra_wakes, checking, check_key, result_key, check_wake, check_wanted)
-      VALUES (1, ${text}, ${until.toISOString()}, ${createdBy}, ${createdAt}, 0, 0, 0, ${budget ? JSON.stringify(budget) : null}, 0, 0, '[]', 0, ${criterion ? JSON.stringify(criterion) : null}, NULL, 0, NULL, 0, 0, NULL, NULL, NULL, 0)`;
+    this.sql`INSERT OR REPLACE INTO coordinator_goal (id, text, until_at, created_by, created_at, wakes, threads, idle, budget, spent_tokens, spent_micros, thread_ids, budget_out, criterion, check_result, fails, card, extra_wakes, checking, check_key, result_key, check_wake, check_wanted, clis)
+      VALUES (1, ${text}, ${until.toISOString()}, ${createdBy}, ${createdAt}, 0, 0, 0, ${budget ? JSON.stringify(budget) : null}, 0, 0, '[]', 0, ${criterion ? JSON.stringify(criterion) : null}, NULL, 0, NULL, 0, 0, NULL, NULL, NULL, 0, ${clis?.length ? JSON.stringify(clis) : null})`;
     this.goalChanged();
     // A look at its end time, and every half hour in case a wake was missed; a replaced goal's checks find nothing to do.
     await this.schedule(until, "goalCheck", { createdAt, repeat: false }, { idempotent: false });
@@ -2507,7 +2531,7 @@ export class ProjectAgent extends Agent<Env> {
           throw new Error("The check command must be in the person's own message, word for word. Without one, set the criterion without a command.");
         }
         const done: GoalCriterion | null = criterion ? { text: criterion.text, command: criterion.command, approved: false } : null;
-        const goal = await this.startGoal({ createdBy: asked.authorId, text, until, budget: limit, criterion: done });
+        const goal = await this.startGoal({ createdBy: asked.authorId, text, until, budget: limit, criterion: done, ...(asked.clis?.length && { clis: asked.clis }) });
         post(line);
         if (done?.command) this.askGoalCard("criterion");
         return goal;
@@ -3031,10 +3055,10 @@ export class ProjectAgent extends Agent<Env> {
       const stalled = inbox.some((i) => i.kind === "stalled");
       // Picking among the CLIs an ask offers goes by how much of their limits the computer reports used.
       const fresh = new Set(inbox.flatMap((i) => (i.kind === "message" ? [i.messageId] : [])));
-      const choosing = chat.some((m) => fresh.has(m.id) && (m.clis?.length ?? 0) > 1);
+      // The offer a thread on the coordinator's own post inherits: the newest new ask's, else the goal's.
+      const askClis = askOffer(chat, fresh, this.goalClis());
+      const choosing = askClis.length > 1 || chat.some((m) => fresh.has(m.id) && (m.clis?.length ?? 0) > 1);
       const computerClis = choosing ? ((await workspaceClis(this.env, this.name))?.clis ?? []) : undefined;
-      // The offer a thread on the coordinator's own post inherits: the newest new ask's.
-      const askClis = chat.filter((m) => fresh.has(m.id) && m.authorKind === "user" && (m.clis?.length ?? 0) > 0).at(-1)?.clis ?? [];
       const threads = this.listThreads();
       const promptInput: Parameters<typeof coordinatorPrompt>[0] = {
         projectName,

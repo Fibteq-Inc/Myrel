@@ -165,6 +165,43 @@ describe("coordinator and thread agent", () => {
     ws.close();
   }, 15_000);
 
+  it("runs a goal's threads with the CLI picked for it in the goal form, the ones it opens later too", async () => {
+    // Seen on 2026-12-09: MiniMax picked in the CLI button, then the goal form opened in the message
+    // box's place; its message carried no CLI, so the goal's thread ran with the folder's Claude Code.
+    setFakeModel((req) => {
+      if (!isCoordinator(req)) return { text: "", toolCalls: [] };
+      const ask = newMessageId(req.prompt);
+      if (req.turns === 1 && ask) {
+        return { text: "", toolCalls: [call("start_thread", { message_id: ask, title: "Senaryo", instructions: "Write the script.", project_ack: "Başlıyorum." })] };
+      }
+      // The goal's wake: no person wrote, so the next step goes on a post of its own.
+      if (req.turns === 1) return { text: "", toolCalls: [call("post_message", { text: "Sahnelere geçiyorum." })] };
+      const post = /Posted (cmsg_[0-9A-Z]{26})/.exec(req.last)?.[1];
+      return post ? { text: "", toolCalls: [call("start_thread", { message_id: post, title: "Sahneler", instructions: "Plan the scenes." })] } : { text: "", toolCalls: [] };
+    });
+    const token = await signUp();
+    const computer = await agentProject(token, async () => "Done.", { clis: ["codex"], features: ["folders", "cancel", "agent", "agent-clis"] });
+    const ws = (await api(`/api/projects/${computer.project.id}/ws?token=${encodeURIComponent(token)}`, { headers: { upgrade: "websocket" } })).webSocket!;
+    ws.accept();
+    const agent = await getAgentByName(env.PROJECT_AGENT, computer.project.id);
+    const until_ = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+    ws.send(JSON.stringify({ type: "goal.set", body: "Goal: a commercial, Codex only", text: "A commercial", until: until_, budget: null, criterion: null, clis: ["codex"] }));
+
+    const first = await until(async () => (await agent.listThreads())[0] ?? null, "the goal's first thread");
+    expect(first.cli).toMatchObject({ id: "codex", by: "person" });
+    const asked = (await agent.getMessagesAfter(0)).messages.find((m: Message) => m.body === "Goal: a commercial, Codex only");
+    expect(asked?.clis).toEqual(["codex"]);
+
+    // A later wake of the goal opens another thread on the coordinator's own post: the goal's CLI again.
+    await until(() => (computer.turns.length === 1 ? true : null), "the first turn");
+    await runInDurableObject(agent as unknown as DurableObjectStub, (instance: ProjectAgent) => (instance as unknown as { wakeGoal(r: string): Promise<void> }).wakeGoal("idle"));
+    const second = await until(async () => (await agent.listThreads()).find((t) => t.title === "Sahneler") ?? null, "the goal's next thread");
+    expect(second.cli).toMatchObject({ id: "codex" });
+    await until(() => (computer.turns.length === 2 ? true : null), "two turns");
+    expect(computer.turns.map((t) => t.start.cli)).toEqual(["codex", "codex"]);
+    ws.close();
+  }, 20_000);
+
   // A whole thread turn of seven tool calls: about a second locally, past the default 5 s on a busy CI runner.
   it("notes plan steps added while the plan card sits further up, one note for changes in a row", async () => {
     setFakeModel((req) => {
