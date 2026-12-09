@@ -342,6 +342,37 @@ describe("coordinator and thread agent", () => {
     ws.close();
   }, 20_000);
 
+  it("leaves a goal opened while the coordinator ends the old one with finish_goal", async () => {
+    let swap: (() => void) | null = null;
+    const results: string[] = [];
+    setFakeModel((req) => {
+      if (!isCoordinator(req) || !req.prompt.includes("The standing goal's time")) return { text: "", toolCalls: [] };
+      if (req.turns > 1) {
+        results.push(req.last);
+        return { text: "", toolCalls: [] };
+      }
+      // While the model writes the first goal's summary, a person opens a second goal.
+      swap?.();
+      swap = null;
+      return { text: "", toolCalls: [call("finish_goal", { summary: "Bitti." })] };
+    });
+    const { ws, agent } = await setup();
+    ws.send(JSON.stringify({ type: "goal.set", body: "Goal: First", text: "First", until: new Date(Date.now() + 3600_000).toISOString(), budget: null, criterion: null }));
+    const first = await until(async () => (await agent.getGoal()) ?? null, "the first goal");
+    await agent.coordinatorTurn();
+    const second = new Date(Date.parse(first.createdAt) + 1000).toISOString();
+    await runInDurableObject(agent as unknown as DurableObjectStub, (instance: ProjectAgent) => {
+      swap = () => instance.sql`UPDATE coordinator_goal SET text = 'Second', created_at = ${second} WHERE id = 1`;
+      // The first goal's time ran out: its end wakes the coordinator.
+      instance.sql`INSERT INTO coordinator_inbox (kind, payload) VALUES ('goal', ${JSON.stringify({ kind: "goal", reason: "end", goal: first.createdAt })})`;
+    });
+    await agent.coordinatorTurn();
+    await until(() => results[0] ?? null, "finish_goal's result");
+    expect(results[0]).toContain("The standing goal changed during this turn");
+    expect(await agent.getGoal()).toMatchObject({ text: "Second", createdAt: second });
+    ws.close();
+  }, 20_000);
+
   // A whole thread turn of seven tool calls: about a second locally, past the default 5 s on a busy CI runner.
   it("notes plan steps added while the plan card sits further up, one note for changes in a row", async () => {
     setFakeModel((req) => {

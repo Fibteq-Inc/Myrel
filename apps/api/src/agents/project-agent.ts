@@ -2518,7 +2518,11 @@ export class ProjectAgent extends Agent<Env> {
     return this.getGoal()!;
   }
 
-  private goalHost(post: (body: string) => Message): GoalHost {
+  /**
+   * shown: the goal the coordinator's turn was shown (its createdAt), updated when the turn opens one
+   * with set_goal. finish_goal ends only that goal: one a person opened meanwhile is left to its own turn.
+   */
+  private goalHost(post: (body: string) => Message, shown: { at: string | undefined }): GoalHost {
     return {
       setGoal: async ({ messageId, text, until, line, budget, criterion }) => {
         const asked = this.getMessage(messageId);
@@ -2534,6 +2538,7 @@ export class ProjectAgent extends Agent<Env> {
         }
         const done: GoalCriterion | null = criterion ? { text: criterion.text, command: criterion.command, approved: false } : null;
         const goal = await this.startGoal({ createdBy: asked.authorId, text, until, budget: limit, criterion: done, ...(asked.clis?.length && { clis: asked.clis }) });
+        shown.at = goal.createdAt;
         post(line);
         if (done?.command) this.askGoalCard("criterion");
         return goal;
@@ -2541,6 +2546,9 @@ export class ProjectAgent extends Agent<Env> {
       finishGoal: async (summary, outcome = "reached") => {
         const goal = this.getGoal();
         if (!goal) throw new Error("No goal is open.");
+        if (goal.createdAt !== shown.at) {
+          throw new Error("The standing goal changed during this turn: a new one was opened. Leave it open; it wakes you itself.");
+        }
         // What the coordinator claims is checked against the last check: reached only when it passed
         // for the goal as it is now, unverified only when nothing ran, gave_up only when one failed.
         if (goal.criterion?.command) {
@@ -3054,6 +3062,8 @@ export class ProjectAgent extends Agent<Env> {
     if (inbox.length === 0) return;
     const goalWake = this.takeGoalWake(inbox);
     const shownGoalClis = shownGoal ? this.goalClis() : [];
+    // The goal finish_goal may end: the one shown, or one this turn opens with set_goal.
+    const finishable = { at: shownGoal?.createdAt };
     this.coordinatorWork = 0;
     this.setActivity(null, true);
     try {
@@ -3118,7 +3128,7 @@ export class ProjectAgent extends Agent<Env> {
           stalled,
         }),
         ...(onlyThreadUpdates ? [] : routineTools(this.routineHost(null))),
-        ...(onlyThreadUpdates ? [] : goalTools(this.goalHost((body) => this.coordinatorPost(body, meter)))),
+        ...(onlyThreadUpdates ? [] : goalTools(this.goalHost((body) => this.coordinatorPost(body, meter), finishable))),
       ];
       // Something to answer, which a turn that called no tool at all has surely missed (its CLI never reached Myrel).
       const expectsTools = !onlyThreadUpdates;
