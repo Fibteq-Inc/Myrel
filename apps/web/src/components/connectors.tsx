@@ -623,6 +623,10 @@ function ConnectorItem({ connector: c, projectId, highlight }: { connector: Conn
       {c.status === "error" && c.lastError && c.enabled && (
         <p className="-mt-1 px-3.5 pb-3 pl-[62px] text-xs text-bad">{c.lastError}</p>
       )}
+      {/* Why a sign-in ended, so it can be told apart from a sign-in that was never finished. */}
+      {c.status === "needs_auth" && c.lastError && c.enabled && (
+        <p className="-mt-1 px-3.5 pb-3 pl-[62px] text-xs text-subtle">{c.lastError}</p>
+      )}
       {error && <p className="-mt-1 px-3.5 pb-3 pl-[62px] text-xs text-bad">{connectorError(error, t)}</p>}
       {(c.heldTools.length > 0 || c.toolWarnings.length > 0) && <ToolApprovals connector={c} projectId={projectId} onChange={replace} />}
 

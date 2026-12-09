@@ -78,6 +78,21 @@ export async function proxyMcp(
   let upstream: Response;
   try {
     upstream = await send(target.headers);
+    // A 401 that does not challenge the token (no Bearer in WWW-Authenticate, which RFC 6750 and
+    // MCP's authorization spec require when the token is at fault) is the server's own trouble:
+    // Fibteq Flow's internal relay answers so for a late or replayed request. Renewing for it would
+    // spend a refresh token for nothing, and servers that rotate them end the whole sign-in when one
+    // answer is lost. The call goes once more as it was.
+    if (upstream.status === 401 && onRefused && !challengesToken(upstream)) {
+      await upstream.body?.cancel();
+      upstream = await send(target.headers);
+      if (upstream.status === 401 && !challengesToken(upstream)) {
+        await upstream.body?.cancel();
+        return gatewayError(
+          `${target.title ?? "The connector"} refused this call (HTTP 401) without saying its sign-in is at fault. The sign-in is kept; try the call again in a little while.`,
+        );
+      }
+    }
     // A refused token is Myrel's to renew (or to ask the person about), never the agent's CLI's: a
     // 401 passed on would have it start a sign-in of its own against Myrel's gateway.
     let sent = target.headers;
@@ -127,6 +142,11 @@ export async function proxyMcp(
     return new Response(wrapJson(text, source), { status, headers: out });
   }
   return new Response(upstream.body, { status, headers: out });
+}
+
+/** Whether a 401 says the token is at fault: a Bearer challenge in WWW-Authenticate. */
+export function challengesToken(res: Response): boolean {
+  return /\bbearer\b/i.test(res.headers.get("www-authenticate") ?? "");
 }
 
 /** What the gateway does about a 401: send the call again with these credentials, or tell the agent why not. */

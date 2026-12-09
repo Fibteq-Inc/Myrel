@@ -326,8 +326,10 @@ async function tokenRequest(state: OAuthState, params: Record<string, string>, f
   });
   const answer = (await res.json().catch(() => ({}))) as Partial<TokenAnswer> & { error?: string; error_description?: string };
   if (!res.ok || typeof answer.access_token !== "string") {
-    // 408 and 429 ask to come back later; other 4xx answers mean the refresh token is no good.
-    const refused = res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429;
+    // Only the authorization server's own error answer (RFC 6749 §5.2: JSON with an `error`) says the
+    // grant is no good. 408 and 429 ask to come back later, and a 4xx page without one (a firewall,
+    // a proxy, a route that moved) says nothing about the sign-in.
+    const refused = res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429 && typeof answer.error === "string";
     throw new (refused ? Refused : Error)(answer.error_description ?? answer.error ?? `The token endpoint answered HTTP ${res.status}.`);
   }
   return answer as TokenAnswer;

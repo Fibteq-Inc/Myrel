@@ -209,6 +209,7 @@ function ConnectorRow({
         </View>
       )}
       {c.status === "error" && c.lastError && c.enabled && <Text style={[styles.rowExtra, styles.bad]}>{c.lastError}</Text>}
+      {c.status === "needs_auth" && c.lastError && c.enabled && <Text style={[styles.rowExtra, styles.warn]}>{c.lastError}</Text>}
       {c.heldTools.length > 0 && <Text style={[styles.rowExtra, styles.warn]}>{t("connectors.heldBadge", { count: c.heldTools.length })}</Text>}
       {error && <Text style={[styles.rowExtra, styles.bad]}>{connectorError(error, t)}</Text>}
     </View>
