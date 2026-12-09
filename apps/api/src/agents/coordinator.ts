@@ -106,7 +106,7 @@ export type CoordinatorHost = {
    * The CLIs the ask behind a thread's root message offered: a person's message its own; a post of
    * yours from this turn (splitting a person's ask into several threads) that ask's; else none.
    */
-  offeredClis(root: Message): string[];
+  offeredClis(root: Message, forGoal?: boolean): string[];
   getThread(id: string): Thread | null;
   threadForRoot(messageId: string): Thread | null;
   /** relay: the note this line announces, which people can open under it. */
@@ -122,6 +122,8 @@ export type CoordinatorHost = {
     cli?: ThreadCli;
     /** Where it works from its first turn (the cloud); absent: where the project's settings say. */
     runner?: ThreadRunner;
+    /** It carries the standing goal on: it works for the person who set the goal. */
+    forGoal?: boolean;
   }): Promise<Thread>;
   /** A recent thread the same person opened with the same ask, if this message repeats one. */
   findDuplicate(messageId: string): Thread | null;
@@ -220,6 +222,8 @@ export function coordinatorPrompt(input: {
   defaultTimezone: string;
   /** The CLIs on the computer of the project's local folder, for picking among offered ones. */
   computerClis?: RunnerCli[];
+  /** The CLIs the open goal was set with (its message's offer), for the threads that carry it on. */
+  goalClis?: string[];
   /** What each open thread's turn really does now, asked from the thread itself; missing = not known. */
   turns?: Record<string, TurnNow>;
   /** Older project chat messages left out to fit (see fitCoordinatorPrompt). */
@@ -238,7 +242,14 @@ export function coordinatorPrompt(input: {
       ? `${line}\n    ↳ runs with ${cliName(offered[0]!)} (picked by the person)`
       : `${line}\n    ↳ CLIs offered: ${offered.map((c) => `${cliName(c)} [${c}]`).join(", ")}; pick one with start_thread's cli and cli_reason`;
   });
-  const choosing = input.chat.some((m) => newIds.has(m.id) && (m.clis?.length ?? 0) > 1);
+  const goalClis = input.goal ? (input.goalClis ?? []) : [];
+  const choosing = input.chat.some((m) => newIds.has(m.id) && (m.clis?.length ?? 0) > 1) || goalClis.length > 1;
+  const goalOffer =
+    goalClis.length === 0
+      ? ""
+      : `\nCLIs picked for it: ${goalClis.map((c) => `${cliName(c)} [${c}]`).join(", ")}. A thread you start on your own post for the goal runs with ${
+          goalClis.length === 1 ? "it" : "one of them (pass cli and cli_reason)"
+        }: on its own in a turn only the goal woke, with for_goal when something else also woke you this turn.`;
   const requests = input.inbox.flatMap((i) =>
     i.kind === "request" ? [`- Thread [${i.threadId}] asks (${i.request}): ${i.reason}`] : [],
   );
@@ -286,7 +297,7 @@ export function coordinatorPrompt(input: {
     `Project: ${input.projectName}`,
     renderKnowledge(input.knowledge),
     `## Routines\n${input.routines.map(renderRoutine).join("\n") || "(none)"}`,
-    input.goal ? `## Standing goal (open; you keep working toward it)\n${renderGoal(input.goal, input.names)}` : "",
+    input.goal ? `## Standing goal (open; you keep working toward it)\n${renderGoal(input.goal, input.names)}${goalOffer}` : "",
     `## Threads (open ones with their current plan and whether a turn runs now)\n${input.threads.map((t) => renderThreadWithPlan(t, input.turns?.[t.id])).join("\n") || "(none yet)"}`,
     choosing ? `## The computer's CLIs\n${(input.computerClis ?? []).map(renderCli).join("\n") || "(not reported)"}` : "",
     `## Project chat, oldest first (messages marked NEW arrived since your last turn)\n${
@@ -525,6 +536,12 @@ export function coordinatorTools(
           .max(300)
           .optional()
           .describe("With cli: one short sentence in the person's language on why this CLI, shown in the thread."),
+        for_goal: z
+          .boolean()
+          .optional()
+          .describe(
+            "On your own post, when this thread is the standing goal's next piece of work in a turn something else also woke you (a person's message, a routine): it then runs with the goal's CLIs and works for the person who set the goal.",
+          ),
         cloud: z.boolean().optional().describe("Only when the work has to run in the cloud, not on the person's computer (see Working in the cloud)."),
         cloud_reason: z
           .string()
@@ -532,7 +549,7 @@ export function coordinatorTools(
           .optional()
           .describe("With cloud: one short sentence in the person's language on why the cloud, shown in the thread."),
       }),
-      run: async ({ message_id, title, instructions, ack, project_ack, allow_duplicate, cli, cli_reason, cloud, cloud_reason }) => {
+      run: async ({ message_id, title, instructions, ack, project_ack, allow_duplicate, cli, cli_reason, for_goal, cloud, cloud_reason }) => {
         const root = host.getMessage(message_id);
         if (!root || root.threadId) throw new Error(`${message_id} is not a project-chat message.`);
         const existing = host.threadForRoot(message_id);
@@ -551,7 +568,8 @@ export function coordinatorTools(
         const why = cloud_reason?.trim();
         if (cloud && !why) throw new Error("Add cloud_reason: one short sentence, in the person's language, on why this thread works in the cloud.");
         // The CLIs offered come from the person's computer; a cloud thread runs with the project's cloud CLI.
-        const threadCli = cloud ? null : pickCli(host.offeredClis(root), cli, cli_reason);
+        const forGoal = !!for_goal && root.authorKind !== "user";
+        const threadCli = cloud ? null : pickCli(host.offeredClis(root, forGoal), cli, cli_reason);
         const thread = await host.startThread({
           rootMessageId: message_id,
           title,
@@ -560,6 +578,7 @@ export function coordinatorTools(
           projectAck,
           ...(threadCli && { cli: threadCli }),
           ...(cloud && { runner: { id: CLOUD_RUNNER, by: "coordinator" as const, reason: why! } }),
+          ...(forGoal && { forGoal }),
         });
         return `Started thread ${thread.id}.`;
       },
@@ -644,21 +663,32 @@ export function coordinatorTools(
  * several threads, carries that ask's offer (`askClis`: the CLIs the turn's new ask offered), so the
  * extra threads can pick among them too instead of falling back to the folder's CLI.
  */
-export function offeredFor(root: Message, postedThisTurn: ReadonlySet<string>, askClis: string[]): string[] {
+export function offeredFor(root: Message, postedThisTurn: ReadonlySet<string>, askClis: string[], goalClis?: string[]): string[] {
   if (root.authorKind === "user") return root.clis ?? [];
-  return root.authorKind === "agent" && root.authorId === COORDINATOR_ID && postedThisTurn.has(root.id) ? askClis : [];
+  const own = root.authorKind === "agent" && root.authorId === COORDINATOR_ID && postedThisTurn.has(root.id);
+  // A thread that carries the standing goal on (for_goal) takes the goal's CLIs instead of the turn's ask's.
+  return own ? (goalClis ?? askClis) : [];
 }
 
 /**
  * The CLIs a thread on the coordinator's own post may pick among this turn (`askClis` of offeredFor):
- * the newest new ask's that offers some; in a turn no person's message woke (a standing goal's wake, a
- * thread finishing), the goal's, so the threads it keeps opening run with the CLI the person picked for it.
+ * the newest new ask's that offers some; in a turn only the standing goal woke (goalTurn), the goal's,
+ * so the threads it keeps opening run with the CLI the person picked for it. In any other turn a thread
+ * that carries the goal on says so with start_thread's for_goal.
  */
-export function askOffer(chat: readonly Message[], fresh: ReadonlySet<string>, goalClis: string[]): string[] {
-  const asks = chat.filter((m) => fresh.has(m.id) && m.authorKind === "user");
-  const offered = asks.filter((m) => (m.clis?.length ?? 0) > 0).at(-1)?.clis;
-  if (offered) return offered;
-  return asks.length === 0 ? goalClis : [];
+export function askOffer(chat: readonly Message[], fresh: ReadonlySet<string>, goalClis: string[], onlyGoal: boolean): string[] {
+  const offered = chat.filter((m) => fresh.has(m.id) && m.authorKind === "user" && (m.clis?.length ?? 0) > 0).at(-1)?.clis;
+  return offered ?? (onlyGoal ? goalClis : []);
+}
+
+/**
+ * The goal woke this turn and nobody else asked anything: no person's message or edit, no routine, no
+ * thread's request. Only then is a thread on the coordinator's own post the goal's without saying so;
+ * a routine or another ask in the turn works for its own person, on their computer with their CLIs.
+ */
+export function goalTurn(inbox: readonly InboxItem[]): boolean {
+  const quiet = new Set<InboxItem["kind"]>(["goal", "thread", "finished", "question", "stalled"]);
+  return inbox.some((i) => i.kind === "goal") && inbox.every((i) => quiet.has(i.kind));
 }
 
 /**

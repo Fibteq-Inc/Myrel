@@ -1,6 +1,6 @@
 import type { MessageKey } from "@myrel/i18n";
 import { useI18n, useT } from "@myrel/i18n/react";
-import { CLI_NAMES, CLOUD_RUNNER, type CliId, type CliLimits, type CliLogin, cliLogins, type CliModelDefaults, CloudCli, EFFORT_LEVELS, effortsFor, OWN_ACCOUNT, type ProjectWorkspace, type RunnerCli, type Thread } from "@myrel/protocol";
+import { CLI_NAMES, CLOUD_RUNNER, type CliId, type CliLimits, type CliLogin, cliLogins, type CliModelDefaults, CloudCli, EFFORT_LEVELS, effortsFor, MAX_THREAD_CLIS, OWN_ACCOUNT, type ProjectWorkspace, type RunnerCli, type Thread, toggleCli } from "@myrel/protocol";
 import { cliMark, sessionUse, threadLogin as loginOf } from "@myrel/client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronDown, Cloud, Lock, SlidersHorizontal, Sparkles, SquareTerminal } from "lucide-react-native";
@@ -81,7 +81,8 @@ export function AskCliPicker({ pickable, value, onChange }: { pickable: Pickable
   const [open, setOpen] = useState(false);
   const label =
     value.length === 0 ? cliName(pickable.folderCli) : value.length === 1 ? cliName(value[0]!) : t("cliPicker.several", { count: value.length });
-  const toggle = (id: CliId) => onChange(value.includes(id) ? value.filter((c) => c !== id) : [...value, id]);
+  const toggle = (id: CliId) => onChange(toggleCli(value, id));
+  const full = value.length >= MAX_THREAD_CLIS;
   return (
     <>
       <Chip
@@ -95,7 +96,16 @@ export function AskCliPicker({ pickable, value, onChange }: { pickable: Pickable
       <Sheet open={open} onClose={() => setOpen(false)} title={t("cliPicker.askTitle")} hint={[pickable.clis.length > 1 && t("cliPicker.askHint"), pickable.cloud && t("cliPicker.cloudHint")].filter(Boolean).join(" ") || undefined}>
         <Option kind="radio" checked={value.length === 0} title={t("cliPicker.default", { cli: cliName(pickable.folderCli) })} onPress={() => onChange([])} />
         {pickable.clis.map((c) => (
-          <Option key={c.id} kind="check" checked={value.includes(c.id)} title={cliName(c.id)} cli={c.id} note={limitNote(c.limits, t)} onPress={() => toggle(c.id)} />
+          <Option
+            key={c.id}
+            kind="check"
+            checked={value.includes(c.id)}
+            title={cliName(c.id)}
+            cli={c.id}
+            note={limitNote(c.limits, t)}
+            disabled={full && !value.includes(c.id)}
+            onPress={() => toggle(c.id)}
+          />
         ))}
       </Sheet>
     </>
@@ -644,6 +654,7 @@ export function Option({
   note,
   wrap,
   cli,
+  disabled,
   onPress,
 }: {
   kind: "radio" | "check";
@@ -653,6 +664,8 @@ export function Option({
   wrap?: boolean;
   /** A CLI's option, led by its mark. */
   cli?: string;
+  /** No more can be picked (MAX_THREAD_CLIS); taking one off frees it. */
+  disabled?: boolean;
   onPress: () => void;
 }) {
   const colors = useColors();
@@ -660,9 +673,10 @@ export function Option({
   return (
     <Pressable
       accessibilityRole={kind === "radio" ? "radio" : "checkbox"}
-      accessibilityState={{ checked }}
+      accessibilityState={{ checked, disabled: !!disabled }}
+      disabled={disabled}
       onPress={onPress}
-      style={({ pressed }) => [styles.option, pressed && { backgroundColor: colors.hover }]}
+      style={({ pressed }) => [styles.option, pressed && { backgroundColor: colors.hover }, disabled && { opacity: 0.5 }]}
     >
       <View style={[styles.mark, kind === "radio" ? { borderRadius: 10 } : { borderRadius: 5 }, checked && styles.markOn]}>
         {checked && <Check size={13} strokeWidth={3} color={colors.onAccent} />}

@@ -81,7 +81,18 @@ export function Menu({
   }, [open, align, side]);
 
   return (
-    <div ref={ref} className="relative">
+    // Escape on an open menu (its button or its panel, which React events reach through the portal)
+    // closes only the menu: a form or window around it must not close too and lose what was typed.
+    <div
+      ref={ref}
+      className="relative"
+      onKeyDown={(e) => {
+        if (!open || e.key !== "Escape") return;
+        e.preventDefault();
+        e.stopPropagation();
+        setOpen(false);
+      }}
+    >
       <button
         type="button"
         aria-label={label}

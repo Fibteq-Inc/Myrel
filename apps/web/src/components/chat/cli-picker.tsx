@@ -12,11 +12,13 @@ import {
   CloudCli,
   EFFORT_LEVELS,
   effortsFor,
+  MAX_THREAD_CLIS,
   OWN_ACCOUNT,
   type Project,
   type ProjectWorkspace,
   type RunnerCli,
   type Thread,
+  toggleCli,
 } from "@myrel/protocol";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronDown, Cloud, Lock, SlidersHorizontal, Sparkles, SquareTerminal } from "lucide-react";
@@ -100,7 +102,8 @@ export function AskCliPicker({
       : value.length === 1
         ? cliName(value[0]!)
         : t("cliPicker.several", { count: value.length });
-  const toggle = (id: CliId) => onChange(value.includes(id) ? value.filter((c) => c !== id) : [...value, id]);
+  const toggle = (id: CliId) => onChange(toggleCli(value, id));
+  const full = value.length >= MAX_THREAD_CLIS;
   return (
     <Menu
       label={t("cliPicker.askTitle")}
@@ -128,6 +131,7 @@ export function AskCliPicker({
               title={cliName(c.id)}
               cli={c.id}
               note={limitNote(c.limits, t)}
+              disabled={full && !value.includes(c.id)}
             />
           ))}
           {pickable.clis.length > 1 && <p className="px-2.5 pb-1.5 pt-2 text-xs leading-relaxed text-subtle">{t("cliPicker.askHint")}</p>}
@@ -606,6 +610,7 @@ function Option({
   title,
   note,
   cli,
+  disabled,
 }: {
   role: "menuitemradio" | "menuitemcheckbox";
   checked: boolean;
@@ -614,14 +619,17 @@ function Option({
   note?: ReactNode;
   /** A CLI's option, led by its mark. */
   cli?: string;
+  /** No more can be picked (MAX_THREAD_CLIS); taking one off frees it. */
+  disabled?: boolean;
 }) {
   return (
     <button
       type="button"
       role={role}
       aria-checked={checked}
+      disabled={disabled}
       onClick={onSelect}
-      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] text-body hover:bg-hover hover:text-fg"
+      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] text-body hover:bg-hover hover:text-fg disabled:pointer-events-none disabled:opacity-50"
     >
       <span
         className={cn(
