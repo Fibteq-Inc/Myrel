@@ -202,6 +202,58 @@ describe("coordinator and thread agent", () => {
     ws.close();
   }, 20_000);
 
+  it("keeps the goal's CLIs to the goal's own threads when a routine or a person's message wakes the coordinator too", async () => {
+    const prompts: string[] = [];
+    setFakeModel((req) => {
+      if (!isCoordinator(req)) return { text: "", toolCalls: [] };
+      if (req.turns === 1) prompts.push(req.prompt);
+      const post = /Posted (cmsg_[0-9A-Z]{26})/.exec(req.last)?.[1];
+      if (req.prompt.includes("## Routines that just ran")) {
+        if (req.turns === 1) return { text: "", toolCalls: [call("post_message", { text: "Rutin: logoyu kontrol ediyorum." })] };
+        return post ? { text: "", toolCalls: [call("start_thread", { message_id: post, title: "Logo", instructions: "Check the logo." })] } : { text: "", toolCalls: [] };
+      }
+      if (req.prompt.includes("Also write the jingle")) {
+        // The goal woke in the same turn as a person's ask: the goal's next step says it is the goal's.
+        if (req.turns === 1) return { text: "", toolCalls: [call("post_message", { text: "Hedef: sahneler." })] };
+        return post
+          ? { text: "", toolCalls: [call("start_thread", { message_id: post, title: "Sahneler", instructions: "Plan the scenes.", for_goal: true, cli: "codex", cli_reason: "Hedef için seçildi." })] }
+          : { text: "", toolCalls: [] };
+      }
+      return { text: "", toolCalls: [] };
+    });
+    const token = await signUp();
+    const computer = await agentProject(token, async () => "Done.", { clis: ["codex"], features: ["folders", "cancel", "agent", "agent-clis"] });
+    const ws = (await api(`/api/projects/${computer.project.id}/ws?token=${encodeURIComponent(token)}`, { headers: { upgrade: "websocket" } })).webSocket!;
+    ws.accept();
+    const agent = await getAgentByName(env.PROJECT_AGENT, computer.project.id);
+    const end = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+    ws.send(JSON.stringify({ type: "goal.set", body: "Goal: a commercial", text: "A commercial", until: end, budget: null, criterion: null, clis: ["claude", "codex"] }));
+    const goal = await until(async () => (await agent.getGoal()) ?? null, "the goal");
+    await until(() => prompts.find((p) => p.includes("Goal: a commercial")) ?? null, "the goal's first turn");
+
+    // A member's routine alone: its thread works for the routine's person with the folder's CLI, not the goal's.
+    const routine = await agent.createRoutine(
+      { name: "Logo", prompt: "Check the logo.", target: { kind: "coordinator" }, schedule: { kind: "once", at: new Date(Date.now() + 3600_000).toISOString() } },
+      goal.createdBy,
+    );
+    await agent.runRoutineNow(routine.id);
+    const logo = await until(async () => (await agent.listThreads()).find((t) => t.title === "Logo") ?? null, "the routine's thread");
+    expect(logo.cli).toBeNull();
+
+    // The goal's wake and a person's ask in one turn: the thread marked for_goal takes the goal's CLIs.
+    await runInDurableObject(agent as unknown as DurableObjectStub, (instance: ProjectAgent) => {
+      instance.sql`INSERT INTO coordinator_inbox (kind, payload) VALUES ('goal', ${JSON.stringify({ kind: "goal", reason: "idle" })})`;
+    });
+    ws.send(JSON.stringify({ type: "message.send", body: "Also write the jingle" }));
+    const scenes = await until(async () => (await agent.listThreads()).find((t) => t.title === "Sahneler") ?? null, "the goal's next thread");
+    expect(scenes.cli).toMatchObject({ id: "codex", by: "coordinator", options: ["claude", "codex"] });
+    // The coordinator saw the goal's CLIs and the limits of the computer they run on.
+    const mixed = prompts.find((p) => p.includes("Also write the jingle"))!;
+    expect(mixed).toContain("CLIs picked for it: Claude Code [claude], Codex CLI [codex]");
+    expect(mixed).toContain("## The computer's CLIs");
+    ws.close();
+  }, 30_000);
+
   // A whole thread turn of seven tool calls: about a second locally, past the default 5 s on a busy CI runner.
   it("notes plan steps added while the plan card sits further up, one note for changes in a row", async () => {
     setFakeModel((req) => {

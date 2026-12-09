@@ -101,6 +101,7 @@ import { listProjectRepos } from "../github/store";
 import { deliverNotification, excerpt } from "../notifications/deliver";
 import {
   askOffer,
+  goalTurn,
   type CoordinatorHost,
   coordinatorPrompt,
   fitCoordinatorPrompt,
@@ -3055,10 +3056,17 @@ export class ProjectAgent extends Agent<Env> {
       const stalled = inbox.some((i) => i.kind === "stalled");
       // Picking among the CLIs an ask offers goes by how much of their limits the computer reports used.
       const fresh = new Set(inbox.flatMap((i) => (i.kind === "message" ? [i.messageId] : [])));
-      // The offer a thread on the coordinator's own post inherits: the newest new ask's, else the goal's.
-      const askClis = askOffer(chat, fresh, this.goalClis());
-      const choosing = askClis.length > 1 || chat.some((m) => fresh.has(m.id) && (m.clis?.length ?? 0) > 1);
-      const computerClis = choosing ? ((await workspaceClis(this.env, this.name))?.clis ?? []) : undefined;
+      // The offer a thread on the coordinator's own post inherits: the newest new ask's, else in a turn only
+      // the goal woke, the goal's. Picking among the goal's goes by its setter's computer.
+      const openGoal = this.openGoal();
+      const goalClis = openGoal ? this.goalClis() : [];
+      const askClis = askOffer(chat, fresh, goalClis, goalTurn(inbox));
+      const askChoosing = chat.some((m) => fresh.has(m.id) && (m.clis?.length ?? 0) > 1);
+      const goalChoosing = !askChoosing && goalClis.length > 1;
+      const computerClis =
+        askChoosing || goalChoosing
+          ? ((await workspaceClis(this.env, this.name, goalChoosing ? { ownerId: openGoal!.createdBy } : undefined))?.clis ?? [])
+          : undefined;
       const threads = this.listThreads();
       const promptInput: Parameters<typeof coordinatorPrompt>[0] = {
         projectName,
@@ -3077,11 +3085,12 @@ export class ProjectAgent extends Agent<Env> {
         now: new Date(),
         defaultTimezone: this.defaultTimezone(),
         computerClis,
+        goalClis,
       };
       const prompt = coordinatorPrompt(promptInput);
       // The same tools either way; each way of working counts its own usage for the messages it posts.
       const tools = (meter: StatsMeter) => [
-        ...coordinatorTools(this.coordinatorHost(meter, this.followUpFor(inbox), questions, reacted, this.startedFor(inbox), askClis, this.homeAsks(inbox)), this.knowledgeHost({ kind: "agent", id: COORDINATOR_ID }), {
+        ...coordinatorTools(this.coordinatorHost(meter, this.followUpFor(inbox), questions, reacted, this.startedFor(inbox), askClis, this.homeAsks(inbox), goalClis), this.knowledgeHost({ kind: "agent", id: COORDINATOR_ID }), {
           onlyThreadUpdates,
           stalled,
         }),
@@ -3365,6 +3374,8 @@ export class ProjectAgent extends Agent<Env> {
     askClis: string[] = [],
     /** Messages sent from people's home pages this turn takes: a thread it passes them on to joins their status cards. */
     homeAsks: string[] = [],
+    /** The CLIs the open goal was set with, for a thread that carries it on (start_thread's for_goal). */
+    goalClis: string[] = [],
   ): CoordinatorHost {
     // The posts made this turn: a thread on one of them splits off the ask this turn routes.
     const posted = new Set<string>();
@@ -3386,7 +3397,10 @@ export class ProjectAgent extends Agent<Env> {
     };
     return {
       getMessage: (id) => this.getMessage(id),
-      offeredClis: (root) => offeredFor(root, posted, askClis),
+      offeredClis: (root, forGoal) => {
+        if (forGoal && !this.openGoal()) throw new Error("No standing goal is open: leave for_goal out.");
+        return offeredFor(root, posted, askClis, forGoal ? goalClis : undefined);
+      },
       getThread: (id) => this.getThread(id),
       threadForRoot: (messageId) => this.listThreads().find((t) => t.rootMessageId === messageId) ?? null,
       post,
@@ -3394,7 +3408,7 @@ export class ProjectAgent extends Agent<Env> {
         reacted?.add(messageId);
         this.addReaction({ messageId, emoji, authorKind: "agent", authorId: COORDINATOR_ID });
       },
-      startThread: async ({ rootMessageId, title, brief, ack, projectAck, cli, runner }) => {
+      startThread: async ({ rootMessageId, title, brief, ack, projectAck, cli, runner, forGoal }) => {
         const goal = this.openGoal();
         if (goal && (goal.threads >= GOAL_MAX_THREADS || goal.wakes >= goalMaxWakes(goal) || goalBudgetOut(goal))) {
           throw new Error("The standing goal reached its limit. Start no more threads for it; call finish_goal with a summary for the person.");
@@ -3413,7 +3427,8 @@ export class ProjectAgent extends Agent<Env> {
         const thread = this.createThread(rootMessageId, title, ackMessage?.id ?? null, relay.threadId, cli ?? null, runner ?? null);
         relayInThread(relay, ack || relayLine("brief", brief));
         const agent = await getAgentByName(this.env.THREAD_AGENT, thread.id);
-        await agent.start({ projectId: this.name, threadId: thread.id, brief, actor: startedFor });
+        // A thread carrying the goal on works for the person who set it, whoever else asked this turn.
+        await agent.start({ projectId: this.name, threadId: thread.id, brief, actor: forGoal && goal ? goal.createdBy : startedFor });
         return thread;
       },
       findDuplicate: (messageId) => this.findDuplicateThread(messageId),

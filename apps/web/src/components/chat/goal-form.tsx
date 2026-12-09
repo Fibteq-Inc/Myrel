@@ -146,7 +146,8 @@ export function GoalForm({
         submit();
       }}
       onKeyDown={(e) => {
-        if (e.key === "Escape") {
+        // A menu inside the form (the CLI picker) handles its own Escape first.
+        if (e.key === "Escape" && !e.defaultPrevented) {
           e.preventDefault();
           onClose();
         }

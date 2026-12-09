@@ -162,6 +162,15 @@ export type MessageRelay = z.infer<typeof MessageRelay>;
 /** How many CLIs a person can offer for one ask. */
 export const MAX_THREAD_CLIS = 8;
 
+/**
+ * A tap on a CLI in the ask's CLI picker: off when it was on, else on, unless MAX_THREAD_CLIS are on
+ * already (the server would refuse the whole message or goal for one more).
+ */
+export function toggleCli<T extends string>(value: readonly T[], id: T): T[] {
+  if (value.includes(id)) return value.filter((c) => c !== id);
+  return value.length >= MAX_THREAD_CLIS ? [...value] : [...value, id];
+}
+
 export const Message = z.object({
   id: MessageId,
   projectId: ProjectId,
