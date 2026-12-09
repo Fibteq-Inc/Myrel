@@ -242,7 +242,7 @@ describe("coordinator and thread agent", () => {
 
     // The goal's wake and a person's ask in one turn: the thread marked for_goal takes the goal's CLIs.
     await runInDurableObject(agent as unknown as DurableObjectStub, (instance: ProjectAgent) => {
-      instance.sql`INSERT INTO coordinator_inbox (kind, payload) VALUES ('goal', ${JSON.stringify({ kind: "goal", reason: "idle" })})`;
+      instance.sql`INSERT INTO coordinator_inbox (kind, payload) VALUES ('goal', ${JSON.stringify({ kind: "goal", reason: "idle", goal: goal.createdAt })})`;
     });
     ws.send(JSON.stringify({ type: "message.send", body: "Also write the jingle" }));
     const scenes = await until(async () => (await agent.listThreads()).find((t) => t.title === "Sahneler") ?? null, "the goal's next thread");
@@ -305,6 +305,71 @@ describe("coordinator and thread agent", () => {
       (instance as unknown as Inside).settleGoal("end", second.createdAt);
     });
     expect(await agent.getGoal()).toBeFalsy();
+    ws.close();
+  }, 20_000);
+
+  it("drops an old goal's end wake when another goal opened before the turn took it", async () => {
+    const prompts: string[] = [];
+    setFakeModel((req) => {
+      if (isCoordinator(req) && req.turns === 1) prompts.push(req.prompt);
+      return { text: "", toolCalls: [] };
+    });
+    const { ws, agent } = await setup();
+    const goalSet = (text: string) => ({ type: "goal.set", body: `Goal: ${text}`, text, until: new Date(Date.now() + 3600_000).toISOString(), budget: null, criterion: null });
+    ws.send(JSON.stringify(goalSet("First")));
+    const first = await until(async () => (await agent.getGoal()) ?? null, "the first goal");
+    await until(() => prompts.find((p) => p.includes("Goal: First")) ?? null, "the first goal's turn");
+    // The first goal's end is queued (its time or budget ran out), but no turn takes it yet.
+    type Inside = { notifyCoordinator(item: object): Promise<void>; coordinatorTaken: number };
+    const queued = await runInDurableObject(agent as unknown as DurableObjectStub, (instance: ProjectAgent) => {
+      const inside = instance as unknown as Inside;
+      instance.sql`INSERT INTO coordinator_inbox (kind, payload) VALUES ('goal', ${JSON.stringify({ kind: "goal", reason: "end", goal: first.createdAt })})`;
+      // An older wake, from before wakes named their goal.
+      instance.sql`INSERT INTO coordinator_inbox (kind, payload) VALUES ('goal', ${JSON.stringify({ kind: "goal", reason: "end" })})`;
+      return inside.coordinatorTaken;
+    });
+    expect(queued).toBeGreaterThan(0);
+    // Then a second goal opens, and the turn takes both its message and the old wakes.
+    ws.send(JSON.stringify(goalSet("Second")));
+    await until(() => prompts.find((p) => p.includes("Goal: Second")) ?? null, "the second goal's turn");
+    await agent.coordinatorTurn();
+    const goal = await agent.getGoal();
+    expect(goal).toMatchObject({ text: "Second" });
+    expect(goal!.createdAt).not.toBe(first.createdAt);
+    // Its wake is no "end" for it, and it was not counted as one of its automatic wakes either.
+    expect(prompts.at(-1)).not.toContain("The standing goal's time");
+    expect(goal!.wakes).toBe(0);
+    ws.close();
+  }, 20_000);
+
+  it("leaves a goal opened while the coordinator ends the old one with finish_goal", async () => {
+    let swap: (() => void) | null = null;
+    const results: string[] = [];
+    setFakeModel((req) => {
+      if (!isCoordinator(req) || !req.prompt.includes("The standing goal's time")) return { text: "", toolCalls: [] };
+      if (req.turns > 1) {
+        results.push(req.last);
+        return { text: "", toolCalls: [] };
+      }
+      // While the model writes the first goal's summary, a person opens a second goal.
+      swap?.();
+      swap = null;
+      return { text: "", toolCalls: [call("finish_goal", { summary: "Bitti." })] };
+    });
+    const { ws, agent } = await setup();
+    ws.send(JSON.stringify({ type: "goal.set", body: "Goal: First", text: "First", until: new Date(Date.now() + 3600_000).toISOString(), budget: null, criterion: null }));
+    const first = await until(async () => (await agent.getGoal()) ?? null, "the first goal");
+    await agent.coordinatorTurn();
+    const second = new Date(Date.parse(first.createdAt) + 1000).toISOString();
+    await runInDurableObject(agent as unknown as DurableObjectStub, (instance: ProjectAgent) => {
+      swap = () => instance.sql`UPDATE coordinator_goal SET text = 'Second', created_at = ${second} WHERE id = 1`;
+      // The first goal's time ran out: its end wakes the coordinator.
+      instance.sql`INSERT INTO coordinator_inbox (kind, payload) VALUES ('goal', ${JSON.stringify({ kind: "goal", reason: "end", goal: first.createdAt })})`;
+    });
+    await agent.coordinatorTurn();
+    await until(() => results[0] ?? null, "finish_goal's result");
+    expect(results[0]).toContain("The standing goal changed during this turn");
+    expect(await agent.getGoal()).toMatchObject({ text: "Second", createdAt: second });
     ws.close();
   }, 20_000);
 
