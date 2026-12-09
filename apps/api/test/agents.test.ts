@@ -1583,7 +1583,10 @@ describe("coordinator and thread agent", () => {
     ws.send(JSON.stringify({ type: "message.send", body: "Keep going until pnpm test passes, every time" }));
     const card = await until(async () => (await chat()).find((m: Message) => decisionsIn(m.body).length > 0) ?? null, "the card");
     ws.send(JSON.stringify({ type: "message.send", body: "Run it", pick: { messageId: card.id, card: 0 } }));
+    // The goal reads "checking" as soon as the check is claimed, before the pull request heads are read and
+    // the command reaches the computer: wait for the command itself, or a slow CI runner sees none yet.
     await until(async () => ((await agent.getGoal())?.checking ? true : null), "the first check to start");
+    await until(() => frames.filter((f) => f.type === "goal.check").length === 1 || null, "the first check on the computer");
     // Asked again while it runs: no second command on the computer.
     ws.send(JSON.stringify({ type: "goal.check" }));
     await new Promise((r) => setTimeout(r, 150));
