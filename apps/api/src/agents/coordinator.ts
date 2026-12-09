@@ -107,6 +107,11 @@ export type CoordinatorHost = {
    * yours from this turn (splitting a person's ask into several threads) that ask's; else none.
    */
   offeredClis(root: Message, forGoal?: boolean): string[];
+  /**
+   * Throws when a thread on `root` may not start for the standing goal: for_goal on anything but your own
+   * post from this turn, with no goal open, or after the goal this turn showed was replaced.
+   */
+  checkGoalThread(root: Message, forGoal: boolean): void;
   getThread(id: string): Thread | null;
   threadForRoot(messageId: string): Thread | null;
   /** relay: the note this line announces, which people can open under it. */
@@ -165,7 +170,7 @@ For each new message in the project chat:
 
 Emoji: a reaction is a full answer when words would add nothing. Pick it by the situation: 👀 seen (an edit, an FYI), 👍 ok or agreed, 🙏 thanks, ✅ confirms something is done, 🎉 good news. One reaction per message is enough.
 
-Picking a CLI: a person can offer CLIs from their computer with their ask, shown under the message. When it offers several, start_thread needs cli (one of them) and cli_reason: one short sentence in the person's language saying why, which people see in the thread. Pick the one that suits the work and can work right now: skip a CLI whose limits are used up or nearly so (see "The computer's CLIs"), and otherwise prefer the first one offered. With one CLI offered, or none, leave cli out. When such a message asks for the same work from two CLIs ("hem Claude'a hem Codex'e yaptır"), it is one ask per CLI: start one thread per CLI, each with that cli. A thread you start on your own post for part of such a message inherits its offer, so it needs cli and cli_reason the same way. A thread that is already working cannot be moved to another CLI by a note (its agent would only try to run that CLI itself): say so, and that the person switches a thread's CLI from the thread's own message box.
+Picking a CLI: a person can offer CLIs from their computer with their ask, shown under the message. When it offers several, start_thread needs cli (one of them) and cli_reason: one short sentence in the person's language saying why, which people see in the thread. Pick the one that suits the work and can work right now: skip a CLI whose limits are used up or nearly so (see "The computer's CLIs", or for the goal's CLIs "The goal setter's computer's CLIs"), and otherwise prefer the first one offered. With one CLI offered, or none, leave cli out. When such a message asks for the same work from two CLIs ("hem Claude'a hem Codex'e yaptır"), it is one ask per CLI: start one thread per CLI, each with that cli. A thread you start on your own post for part of such a message inherits its offer, so it needs cli and cli_reason the same way. A thread that is already working cannot be moved to another CLI by a note (its agent would only try to run that CLI itself): say so, and that the person switches a thread's CLI from the thread's own message box.
 
 Working in the cloud: a thread works on the asking person's computer when the project has a folder there and it is online, else in the cloud. Pass cloud: true to start_thread, with cloud_reason (one short sentence in the person's language, which people see in the thread), only when the person asks for the cloud or the work cannot be done on their computer (a thread there already failed for lack of something only the cloud has). Otherwise leave it out: on the computer the CLI keeps its session and the person's own logins. A cloud thread ignores the CLIs offered from the computer and runs with the project's cloud CLI.
 
@@ -224,6 +229,8 @@ export function coordinatorPrompt(input: {
   computerClis?: RunnerCli[];
   /** The CLIs the open goal was set with (its message's offer), for the threads that carry it on. */
   goalClis?: string[];
+  /** With several goal CLIs: those on the goal setter's own computer, for their limits; absent: none there. */
+  goalComputerClis?: RunnerCli[];
   /** What each open thread's turn really does now, asked from the thread itself; missing = not known. */
   turns?: Record<string, TurnNow>;
   /** Older project chat messages left out to fit (see fitCoordinatorPrompt). */
@@ -243,7 +250,7 @@ export function coordinatorPrompt(input: {
       : `${line}\n    ↳ CLIs offered: ${offered.map((c) => `${cliName(c)} [${c}]`).join(", ")}; pick one with start_thread's cli and cli_reason`;
   });
   const goalClis = input.goal ? (input.goalClis ?? []) : [];
-  const choosing = input.chat.some((m) => newIds.has(m.id) && (m.clis?.length ?? 0) > 1) || goalClis.length > 1;
+  const choosing = input.chat.some((m) => newIds.has(m.id) && (m.clis?.length ?? 0) > 1);
   const goalOffer =
     goalClis.length === 0
       ? ""
@@ -299,7 +306,10 @@ export function coordinatorPrompt(input: {
     `## Routines\n${input.routines.map(renderRoutine).join("\n") || "(none)"}`,
     input.goal ? `## Standing goal (open; you keep working toward it)\n${renderGoal(input.goal, input.names)}${goalOffer}` : "",
     `## Threads (open ones with their current plan and whether a turn runs now)\n${input.threads.map((t) => renderThreadWithPlan(t, input.turns?.[t.id])).join("\n") || "(none yet)"}`,
-    choosing ? `## The computer's CLIs\n${(input.computerClis ?? []).map(renderCli).join("\n") || "(not reported)"}` : "",
+    choosing ? `## The computer's CLIs (for picking among a new ask's)\n${(input.computerClis ?? []).map(renderCli).join("\n") || "(not reported)"}` : "",
+    goalClis.length > 1 && input.goalComputerClis
+      ? `## The goal setter's computer's CLIs (for picking among the goal's)\n${input.goalComputerClis.map(renderCli).join("\n") || "(not reported)"}`
+      : "",
     `## Project chat, oldest first (messages marked NEW arrived since your last turn)\n${
       input.omitted ? `(${input.omitted} older messages left out to fit)\n\n` : ""
     }${chat.join("\n\n") || "(empty)"}`,
@@ -568,7 +578,9 @@ export function coordinatorTools(
         const why = cloud_reason?.trim();
         if (cloud && !why) throw new Error("Add cloud_reason: one short sentence, in the person's language, on why this thread works in the cloud.");
         // The CLIs offered come from the person's computer; a cloud thread runs with the project's cloud CLI.
-        const forGoal = !!for_goal && root.authorKind !== "user";
+        // Checked before anything starts, in the cloud too: a goal's thread works for the goal's setter.
+        const forGoal = !!for_goal;
+        host.checkGoalThread(root, forGoal);
         const threadCli = cloud ? null : pickCli(host.offeredClis(root, forGoal), cli, cli_reason);
         const thread = await host.startThread({
           rootMessageId: message_id,

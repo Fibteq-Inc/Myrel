@@ -3060,13 +3060,16 @@ export class ProjectAgent extends Agent<Env> {
       // the goal woke, the goal's. Picking among the goal's goes by its setter's computer.
       const openGoal = this.openGoal();
       const goalClis = openGoal ? this.goalClis() : [];
-      const askClis = askOffer(chat, fresh, goalClis, goalTurn(inbox));
+      const onlyGoal = goalTurn(inbox);
+      const askClis = askOffer(chat, fresh, goalClis, onlyGoal);
+      // Each offer's limits come from the computer it runs on: the ask's from the project's, the goal's
+      // from its setter's own (none when they have no computer in the project).
       const askChoosing = chat.some((m) => fresh.has(m.id) && (m.clis?.length ?? 0) > 1);
-      const goalChoosing = !askChoosing && goalClis.length > 1;
-      const computerClis =
-        askChoosing || goalChoosing
-          ? ((await workspaceClis(this.env, this.name, goalChoosing ? { ownerId: openGoal!.createdBy } : undefined))?.clis ?? [])
-          : undefined;
+      const computerClis = askChoosing ? ((await workspaceClis(this.env, this.name))?.clis ?? []) : undefined;
+      const goalComputer = openGoal && goalClis.length > 1 ? await workspaceClis(this.env, this.name, { ownerId: openGoal.createdBy }) : null;
+      const goalComputerClis = goalComputer?.ownerId === openGoal?.createdBy ? goalComputer?.clis : undefined;
+      // The goal this turn shows the coordinator: a thread for it starts only while that same goal is open.
+      const turnGoal = openGoal ? { createdAt: openGoal.createdAt, createdBy: openGoal.createdBy, clis: goalClis, auto: onlyGoal && askClis === goalClis } : null;
       const threads = this.listThreads();
       const promptInput: Parameters<typeof coordinatorPrompt>[0] = {
         projectName,
@@ -3086,11 +3089,12 @@ export class ProjectAgent extends Agent<Env> {
         defaultTimezone: this.defaultTimezone(),
         computerClis,
         goalClis,
+        goalComputerClis,
       };
       const prompt = coordinatorPrompt(promptInput);
       // The same tools either way; each way of working counts its own usage for the messages it posts.
       const tools = (meter: StatsMeter) => [
-        ...coordinatorTools(this.coordinatorHost(meter, this.followUpFor(inbox), questions, reacted, this.startedFor(inbox), askClis, this.homeAsks(inbox), goalClis), this.knowledgeHost({ kind: "agent", id: COORDINATOR_ID }), {
+        ...coordinatorTools(this.coordinatorHost(meter, this.followUpFor(inbox), questions, reacted, this.startedFor(inbox), askClis, this.homeAsks(inbox), turnGoal), this.knowledgeHost({ kind: "agent", id: COORDINATOR_ID }), {
           onlyThreadUpdates,
           stalled,
         }),
@@ -3374,8 +3378,12 @@ export class ProjectAgent extends Agent<Env> {
     askClis: string[] = [],
     /** Messages sent from people's home pages this turn takes: a thread it passes them on to joins their status cards. */
     homeAsks: string[] = [],
-    /** The CLIs the open goal was set with, for a thread that carries it on (start_thread's for_goal). */
-    goalClis: string[] = [],
+    /**
+     * The open goal as this turn showed it: who set it, when, and the CLIs it was set with, for a thread
+     * that carries it on (start_thread's for_goal; `auto`: the turn's own offer is the goal's, as only
+     * the goal woke it). A thread for it starts only while that same goal is still the open one.
+     */
+    turnGoal: { createdAt: string; createdBy: string; clis: string[]; auto: boolean } | null = null,
   ): CoordinatorHost {
     // The posts made this turn: a thread on one of them splits off the ask this turn routes.
     const posted = new Set<string>();
@@ -3397,10 +3405,16 @@ export class ProjectAgent extends Agent<Env> {
     };
     return {
       getMessage: (id) => this.getMessage(id),
-      offeredClis: (root, forGoal) => {
-        if (forGoal && !this.openGoal()) throw new Error("No standing goal is open: leave for_goal out.");
-        return offeredFor(root, posted, askClis, forGoal ? goalClis : undefined);
+      checkGoalThread: (root, forGoal) => {
+        const own = root.authorKind === "agent" && root.authorId === COORDINATOR_ID && posted.has(root.id);
+        // A thread carrying the goal on works for its setter: only on a post of this turn made for it.
+        if (forGoal && !own) throw new Error("for_goal goes only with a post of yours from this turn (post_message first); leave it out on anyone else's message.");
+        if (!(forGoal || (turnGoal?.auto && own))) return;
+        if (!turnGoal) throw new Error("No standing goal is open: leave for_goal out.");
+        // Someone opened another goal meanwhile: the CLIs and the person this turn read belong to the old one.
+        if (this.openGoal()?.createdAt !== turnGoal.createdAt) throw new Error("The standing goal changed during this turn. Start no thread for the old one; the new goal wakes you itself.");
       },
+      offeredClis: (root, forGoal) => offeredFor(root, posted, askClis, forGoal ? (turnGoal?.clis ?? []) : undefined),
       getThread: (id) => this.getThread(id),
       threadForRoot: (messageId) => this.listThreads().find((t) => t.rootMessageId === messageId) ?? null,
       post,
@@ -3428,7 +3442,7 @@ export class ProjectAgent extends Agent<Env> {
         relayInThread(relay, ack || relayLine("brief", brief));
         const agent = await getAgentByName(this.env.THREAD_AGENT, thread.id);
         // A thread carrying the goal on works for the person who set it, whoever else asked this turn.
-        await agent.start({ projectId: this.name, threadId: thread.id, brief, actor: forGoal && goal ? goal.createdBy : startedFor });
+        await agent.start({ projectId: this.name, threadId: thread.id, brief, actor: forGoal && turnGoal ? turnGoal.createdBy : startedFor });
         return thread;
       },
       findDuplicate: (messageId) => this.findDuplicateThread(messageId),

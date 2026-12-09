@@ -250,9 +250,37 @@ describe("coordinator and thread agent", () => {
     // The coordinator saw the goal's CLIs and the limits of the computer they run on.
     const mixed = prompts.find((p) => p.includes("Also write the jingle"))!;
     expect(mixed).toContain("CLIs picked for it: Claude Code [claude], Codex CLI [codex]");
-    expect(mixed).toContain("## The computer's CLIs");
+    expect(mixed).toContain("## The goal setter's computer's CLIs");
     ws.close();
   }, 30_000);
+
+  it("starts a goal's thread only on the coordinator's own post of the turn, and only for the goal the turn showed", async () => {
+    setFakeModel(() => ({ text: "", toolCalls: [] }));
+    const { ws, agent } = await setup();
+    const end = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+    ws.send(JSON.stringify({ type: "goal.set", body: "Goal: the first one", text: "First", until: end, budget: null, criterion: null }));
+    const first = await until(async () => (await agent.getGoal()) ?? null, "the goal");
+    type Host = { post(body: string): Message; checkGoalThread(root: Message, forGoal: boolean): void };
+    type Inside = { coordinatorHost(...args: unknown[]): Host; getMessage(id: string): Message | null; startGoal(input: object): Promise<unknown> };
+    await runInDurableObject(agent as unknown as DurableObjectStub, async (instance: ProjectAgent) => {
+      const inside = instance as unknown as Inside;
+      const turnGoal = { createdAt: first.createdAt, createdBy: first.createdBy, clis: ["codex"], auto: false };
+      const host = inside.coordinatorHost(undefined, undefined, undefined, undefined, null, [], [], turnGoal);
+      const asked = inside.getMessage((await instance.getMessagesAfter(0)).messages.find((m: Message) => m.body === "Goal: the first one")!.id)!;
+      // Someone else's message (a person's ask, a routine's post) cannot carry the goal on.
+      expect(() => host.checkGoalThread(asked, true)).toThrow(/post of yours from this turn/);
+      const post = host.post("Next step for the goal.");
+      expect(() => host.checkGoalThread(post, true)).not.toThrow();
+      // Another goal opened meanwhile: the old goal's thread does not start for its CLIs or its person.
+      await inside.startGoal({ createdBy: first.createdBy, text: "Second", until: new Date(Date.now() + 3600_000), budget: null, criterion: null });
+      expect(() => host.checkGoalThread(post, true)).toThrow(/changed during this turn/);
+      // Without for_goal a post is no goal thread unless only the goal woke the turn.
+      expect(() => host.checkGoalThread(post, false)).not.toThrow();
+      const auto = inside.coordinatorHost(undefined, undefined, undefined, undefined, null, ["codex"], [], { ...turnGoal, auto: true });
+      expect(() => auto.checkGoalThread(auto.post("Next."), false)).toThrow(/changed during this turn/);
+    });
+    ws.close();
+  });
 
   // A whole thread turn of seven tool calls: about a second locally, past the default 5 s on a busy CI runner.
   it("notes plan steps added while the plan card sits further up, one note for changes in a row", async () => {
