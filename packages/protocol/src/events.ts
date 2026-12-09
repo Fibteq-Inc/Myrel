@@ -131,6 +131,11 @@ export const ClientEvent = z.discriminatedUnion("type", [
     budget: UsageBudget.nullable(),
     criterion: GoalCriterionInput.nullable(),
     approve: z.boolean().default(false),
+    /**
+     * The CLIs picked in the project chat's CLI button, as `message.send` carries them: the goal's
+     * message offers them, and the threads opened for the goal pick among them. Older clients never send it.
+     */
+    clis: z.array(CliId).max(MAX_THREAD_CLIS).optional(),
   }),
   z.object({
     type: z.literal("sync"),

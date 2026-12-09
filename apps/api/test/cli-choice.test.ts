@@ -1,6 +1,6 @@
 import type { Message } from "@myrel/protocol";
 import { describe, expect, it } from "vitest";
-import { coordinatorPrompt, offeredFor, pickCli, renderCli } from "../src/agents/coordinator";
+import { askOffer, coordinatorPrompt, offeredFor, pickCli, renderCli } from "../src/agents/coordinator";
 
 describe("picking a thread's CLI", () => {
   it("keeps the folder's CLI when the ask offers none, and the only one when it offers one", () => {
@@ -33,6 +33,20 @@ describe("picking a thread's CLI", () => {
     expect(offeredFor(post, new Set(), ["claude", "codex"])).toEqual([]);
     expect(offeredFor(post, posted, [])).toEqual([]);
     expect(pickCli(offeredFor(post, posted, []), "codex", "why")).toBeNull();
+  });
+
+  it("gives the coordinator's own posts the goal's CLIs only in a turn no person's message woke", () => {
+    const base = { projectId: "proj_01JTEST0000000000000000001", threadId: null, seq: 1, createdAt: new Date().toISOString() };
+    const picked: Message = { ...base, id: "msg_01JTEST0000000000000000001", authorKind: "user", authorId: "u1", body: "Both", clis: ["codex"] };
+    const plain: Message = { ...base, id: "msg_01JTEST0000000000000000002", authorKind: "user", authorId: "u1", body: "And this", seq: 2 };
+    const chat = [picked, plain];
+    // A new ask that offers CLIs wins over the goal's.
+    expect(askOffer(chat, new Set([picked.id, plain.id]), ["minimax"])).toEqual(["codex"]);
+    // A new ask with no pick keeps the folder's CLI, goal or not.
+    expect(askOffer(chat, new Set([plain.id]), ["minimax"])).toEqual([]);
+    // The goal's own wake: its CLIs.
+    expect(askOffer(chat, new Set(), ["minimax"])).toEqual(["minimax"]);
+    expect(askOffer(chat, new Set(), [])).toEqual([]);
   });
 
   it("shows the coordinator the offered CLIs and the computer's limits", () => {

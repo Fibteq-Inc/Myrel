@@ -201,9 +201,12 @@ function ChatTab({ owner, role }: { owner: boolean; role: string }) {
             open={!!goalSheet}
             initialText={goalSheet?.text ?? ""}
             replaces={!!state.goal}
+            // The CLI picked above the message box carries over: the goal's threads run with it.
+            tools={pickable && <AskCliPicker pickable={pickable} value={clis} onChange={setClis} />}
             onClose={() => setGoalSheet(null)}
             onSubmit={(goal) => {
-              emit({ type: "goal.set", ...goal });
+              emit({ type: "goal.set", ...goal, ...(pickable && clis.length ? { clis } : {}) });
+              setClis([]);
               setGoalSheet(null);
             }}
           />
