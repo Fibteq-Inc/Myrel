@@ -282,6 +282,32 @@ describe("coordinator and thread agent", () => {
     ws.close();
   });
 
+  it("ends only the goal that woke the turn, not one opened while the coordinator was answering", async () => {
+    setFakeModel(() => ({ text: "", toolCalls: [] }));
+    const { ws, agent } = await setup();
+    const goalSet = (text: string) => ({ type: "goal.set", body: `Goal: ${text}`, text, until: new Date(Date.now() + 3600_000).toISOString(), budget: null, criterion: null });
+    ws.send(JSON.stringify(goalSet("First")));
+    const first = await until(async () => (await agent.getGoal()) ?? null, "the first goal");
+    // The first goal's "end" wake is being answered when someone opens a second goal.
+    ws.send(JSON.stringify(goalSet("Second")));
+    const second = await until(async () => {
+      const g = await agent.getGoal();
+      return g && g.createdAt !== first.createdAt ? g : null;
+    }, "the second goal");
+    type Inside = { settleGoal(wake: "idle" | "end" | null, wokenAt?: string): void };
+    await runInDurableObject(agent as unknown as DurableObjectStub, (instance: ProjectAgent) => {
+      // The old turn settles last: the second goal stays open, with its idle count untouched.
+      (instance as unknown as Inside).settleGoal("end", first.createdAt);
+      (instance as unknown as Inside).settleGoal("idle", first.createdAt);
+    });
+    expect(await agent.getGoal()).toMatchObject({ text: "Second", createdAt: second.createdAt, idle: 0 });
+    await runInDurableObject(agent as unknown as DurableObjectStub, (instance: ProjectAgent) => {
+      (instance as unknown as Inside).settleGoal("end", second.createdAt);
+    });
+    expect(await agent.getGoal()).toBeFalsy();
+    ws.close();
+  }, 20_000);
+
   // A whole thread turn of seven tool calls: about a second locally, past the default 5 s on a busy CI runner.
   it("notes plan steps added while the plan card sits further up, one note for changes in a row", async () => {
     setFakeModel((req) => {

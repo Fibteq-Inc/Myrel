@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { menuEscape } from "../src/components/ui/menu";
+import { menuEscape, takeMenu } from "../src/components/ui/menu";
 
 const key = (k: string) => ({ key: k, preventDefault: vi.fn(), stopPropagation: vi.fn() });
 
@@ -22,5 +22,23 @@ describe("menuEscape", () => {
     menuEscape(close)(tab);
     expect(close).not.toHaveBeenCalled();
     expect(tab.stopPropagation).not.toHaveBeenCalled();
+  });
+});
+
+describe("takeMenu", () => {
+  it("keeps one menu open: opening another closes the first, so one Escape closes one menu", () => {
+    const settings = vi.fn();
+    const context = vi.fn();
+    const releaseSettings = takeMenu(settings);
+    // Tab to the context button and Enter: no outside click, so the settings menu closes here.
+    const releaseContext = takeMenu(context);
+    expect(settings).toHaveBeenCalledOnce();
+    expect(context).not.toHaveBeenCalled();
+    // The settings menu's late cleanup does not forget the context menu.
+    releaseSettings();
+    const stats = vi.fn();
+    takeMenu(stats);
+    expect(context).toHaveBeenCalledOnce();
+    releaseContext();
   });
 });

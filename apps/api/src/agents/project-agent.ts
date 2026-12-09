@@ -2945,9 +2945,10 @@ export class ProjectAgent extends Agent<Env> {
   }
 
   /** After a goal wake: a goal its last turn left open past its end is closed; idle wakes in a row end it too. */
-  private settleGoal(wake: "idle" | "end" | null) {
+  private settleGoal(wake: "idle" | "end" | null, wokenAt?: string) {
     const goal = this.getGoal();
-    if (!wake || !goal) return;
+    // A goal opened while the turn ran is not the one that woke it: its own turn settles it.
+    if (!wake || !goal || goal.createdAt !== wokenAt) return;
     if (wake === "end") {
       const brief = goalCheckBrief(goal, "en");
       this.endGoal(
@@ -3038,6 +3039,11 @@ export class ProjectAgent extends Agent<Env> {
     }
 
     const goalWake = this.takeGoalWake(inbox);
+    // The goal as this turn reads it, all at once before anything is awaited: the prompt's text, the
+    // CLIs and the person a thread for it works for, and the goal its wake settles. Another goal opened
+    // during the turn is left to its own turn.
+    const shownGoal = this.getGoal();
+    const shownGoalClis = shownGoal ? this.goalClis() : [];
     this.coordinatorWork = 0;
     this.setActivity(null, true);
     try {
@@ -3058,16 +3064,19 @@ export class ProjectAgent extends Agent<Env> {
       const fresh = new Set(inbox.flatMap((i) => (i.kind === "message" ? [i.messageId] : [])));
       // The offer a thread on the coordinator's own post inherits: the newest new ask's, else in a turn only
       // the goal woke, the goal's. Picking among the goal's goes by its setter's computer.
-      const openGoal = this.openGoal();
-      const goalClis = openGoal ? this.goalClis() : [];
+      const openGoal = shownGoal && Date.parse(shownGoal.until) > Date.now() ? shownGoal : null;
+      const goalClis = openGoal ? shownGoalClis : [];
       const onlyGoal = goalTurn(inbox);
       const askClis = askOffer(chat, fresh, goalClis, onlyGoal);
-      // Each offer's limits come from the computer it runs on: the ask's from the project's, the goal's
-      // from its setter's own (none when they have no computer in the project).
-      const askChoosing = chat.some((m) => fresh.has(m.id) && (m.clis?.length ?? 0) > 1);
-      const computerClis = askChoosing ? ((await workspaceClis(this.env, this.name))?.clis ?? []) : undefined;
-      const goalComputer = openGoal && goalClis.length > 1 ? await workspaceClis(this.env, this.name, { ownerId: openGoal.createdBy }) : null;
-      const goalComputerClis = goalComputer?.ownerId === openGoal?.createdBy ? goalComputer?.clis : undefined;
+      // Each offer's limits come from the computer it runs on: a new ask's from its author's own, the
+      // goal's from its setter's own (none when that person has no computer in the project).
+      const ownClis = async (userId: string) => {
+        const computer = await workspaceClis(this.env, this.name, { ownerId: userId });
+        return computer?.ownerId === userId ? computer.clis : [];
+      };
+      const choosingAsk = chat.filter((m) => fresh.has(m.id) && m.authorKind === "user" && (m.clis?.length ?? 0) > 1).at(-1);
+      const computerClis = choosingAsk ? await ownClis(choosingAsk.authorId) : undefined;
+      const goalComputerClis = openGoal && goalClis.length > 1 ? await ownClis(openGoal.createdBy) : undefined;
       // The goal this turn shows the coordinator: a thread for it starts only while that same goal is open.
       const turnGoal = openGoal ? { createdAt: openGoal.createdAt, createdBy: openGoal.createdBy, clis: goalClis, auto: onlyGoal && askClis === goalClis } : null;
       const threads = this.listThreads();
@@ -3078,7 +3087,7 @@ export class ProjectAgent extends Agent<Env> {
         threads,
         turns: await this.threadTurns(threads),
         routines: this.listRoutines(),
-        goal: this.getGoal(),
+        goal: shownGoal,
         goalWake,
         inbox,
         threadUpdates,
@@ -3140,7 +3149,7 @@ export class ProjectAgent extends Agent<Env> {
         body: `The coordinator could not answer: ${err instanceof Error ? err.message : String(err)}`,
       });
     } finally {
-      this.settleGoal(goalWake);
+      this.settleGoal(goalWake, shownGoal?.createdAt);
       this.setActivity(null, false);
     }
   }

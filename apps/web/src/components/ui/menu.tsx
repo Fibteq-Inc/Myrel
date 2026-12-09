@@ -25,6 +25,22 @@ export function menuEscape(close: () => void) {
   };
 }
 
+/** The menu open now, by its close function: there is at most one. */
+let activeMenu: (() => void) | null = null;
+
+/**
+ * Makes `close`'s menu the open one, closing the one open before it: opening one from the keyboard
+ * (Tab, Enter) sends no outside click, and two open menus would both take the same Escape and fight
+ * over where focus goes. Returns the release for when this menu closes.
+ */
+export function takeMenu(close: () => void): () => void {
+  if (activeMenu && activeMenu !== close) activeMenu();
+  activeMenu = close;
+  return () => {
+    if (activeMenu === close) activeMenu = null;
+  };
+}
+
 /**
  * A button that opens a floating panel below it. The panel is rendered in a portal with fixed
  * positioning, so a card or list with overflow hidden cannot clip it; it opens upward when there
@@ -60,6 +76,7 @@ export function Menu({
 
   useEffect(() => {
     if (!open) return;
+    const release = takeMenu(() => setOpen(false));
     const onPointer = (e: PointerEvent) => {
       const target = e.target as Node;
       if (!ref.current?.contains(target) && !panel.current?.contains(target)) setOpen(false);
@@ -78,6 +95,7 @@ export function Menu({
     addEventListener("scroll", onScroll, true);
     addEventListener("resize", onResize);
     return () => {
+      release();
       document.removeEventListener("pointerdown", onPointer);
       document.removeEventListener("keydown", onKey, true);
       removeEventListener("scroll", onScroll, true);
