@@ -12,6 +12,20 @@ export function portalTarget(el: Element | null): Element {
 }
 
 /**
+ * The keydown listener an open menu puts on the document in the capture phase: Escape closes only the
+ * menu, wherever focus went meanwhile (Tab to a form's Cancel button, say), and goes no further, so a
+ * form or window around the menu does not close too and lose what was typed in it.
+ */
+export function menuEscape(close: () => void) {
+  return (e: Pick<KeyboardEvent, "key" | "preventDefault" | "stopPropagation">) => {
+    if (e.key !== "Escape") return;
+    e.preventDefault();
+    e.stopPropagation();
+    close();
+  };
+}
+
+/**
  * A button that opens a floating panel below it. The panel is rendered in a portal with fixed
  * positioning, so a card or list with overflow hidden cannot clip it; it opens upward when there
  * is no room below. Inside a modal dialog the portal is that dialog (see portalTarget). Closes on
@@ -40,6 +54,7 @@ export function Menu({
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
   const [style, setStyle] = useState<CSSProperties>({ visibility: "hidden" });
   const id = useId();
 
@@ -49,17 +64,22 @@ export function Menu({
       const target = e.target as Node;
       if (!ref.current?.contains(target) && !panel.current?.contains(target)) setOpen(false);
     };
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    // Focus goes back to the menu's button, as it was before the menu opened.
+    const onKey = menuEscape(() => {
+      setOpen(false);
+      button.current?.focus();
+    });
     // A fixed panel would drift from its button on scroll, so scrolling anything outside it closes it.
     const onScroll = (e: Event) => !panel.current?.contains(e.target as Node) && setOpen(false);
     const onResize = () => setOpen(false);
     document.addEventListener("pointerdown", onPointer);
-    document.addEventListener("keydown", onKey);
+    // Capture: before React's handlers on the page's root, so no form handler sees this Escape.
+    document.addEventListener("keydown", onKey, true);
     addEventListener("scroll", onScroll, true);
     addEventListener("resize", onResize);
     return () => {
       document.removeEventListener("pointerdown", onPointer);
-      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("keydown", onKey, true);
       removeEventListener("scroll", onScroll, true);
       removeEventListener("resize", onResize);
     };
@@ -81,19 +101,9 @@ export function Menu({
   }, [open, align, side]);
 
   return (
-    // Escape on an open menu (its button or its panel, which React events reach through the portal)
-    // closes only the menu: a form or window around it must not close too and lose what was typed.
-    <div
-      ref={ref}
-      className="relative"
-      onKeyDown={(e) => {
-        if (!open || e.key !== "Escape") return;
-        e.preventDefault();
-        e.stopPropagation();
-        setOpen(false);
-      }}
-    >
+    <div ref={ref} className="relative">
       <button
+        ref={button}
         type="button"
         aria-label={label}
         aria-haspopup={kind}
