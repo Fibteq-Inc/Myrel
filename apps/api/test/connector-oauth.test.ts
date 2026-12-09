@@ -95,6 +95,14 @@ describe("OAuth connector renewal", () => {
     expect((await c.row()).status).toBe("ok");
   });
 
+  it("keeps the sign-in when the token endpoint answers a 4xx page that is not an OAuth error", async () => {
+    const c = await expiredConnector();
+    // A firewall or proxy in front of the token endpoint, not the authorization server.
+    const fetcher = (async () => new Response("<html>Forbidden</html>", { status: 403, headers: { "content-type": "text/html" } })) as unknown as typeof fetch;
+    expect(await accessToken(env, await c.row(), fetcher)).toBeNull();
+    expect((await c.row()).status).toBe("ok");
+  });
+
   it("asks to sign in again when the server refuses the refresh token", async () => {
     const c = await expiredConnector();
     const fetcher = (async () => Response.json({ error: "invalid_grant" }, { status: 400 })) as unknown as typeof fetch;
@@ -245,6 +253,38 @@ describe("a connector that refuses its credentials", () => {
     const refusing = (async () => Response.json({ error: "invalid_grant" }, { status: 400 })) as unknown as typeof fetch;
     const answer = await refusedCredentials(env, c.id, { Authorization: "Bearer old" }, false, refusing);
     expect(answer).toMatchObject({ signedOut: { id: c.id, status: "needs_auth" } });
+  });
+
+  it("does not renew for a 401 that does not challenge the token, and sends the call once more", async () => {
+    const c = await expiredConnector(Date.now() + 3_600_000);
+    const server = rotatingServer();
+    const sent: string[] = [];
+    // Fibteq Flow's relay: a 401 of its own, without WWW-Authenticate, once.
+    const fetcher = (async (_url: string, init: RequestInit) => {
+      sent.push(new Headers(init.headers).get("authorization") ?? "");
+      return sent.length === 1
+        ? Response.json({ error: { code: "UNAUTHENTICATED" } }, { status: 401 })
+        : Response.json({ jsonrpc: "2.0", id: 1, result: { tools: [] } });
+    }) as unknown as typeof fetch;
+    const res = await proxyMcp(call(), { url: c.state.resource, headers: { Authorization: "Bearer old" } }, fetcher, undefined, (h, again) =>
+      refusedCredentials(env, c.id, h, again, server.fetcher).then((a) => ("signedOut" in a ? { error: "signed out" } : a)),
+    );
+    expect(res.status).toBe(200);
+    expect(sent).toEqual(["Bearer old", "Bearer old"]);
+    expect(server.calls()).toBe(0);
+  });
+
+  it("gives the agent an error, not a renewal, when such 401s go on", async () => {
+    const c = await expiredConnector(Date.now() + 3_600_000);
+    const server = rotatingServer();
+    const fetcher = (async () => Response.json({ error: { code: "UNAUTHENTICATED" } }, { status: 401 })) as unknown as typeof fetch;
+    const res = await proxyMcp(call(), { url: c.state.resource, headers: { Authorization: "Bearer old" }, title: "Fibteq Flow" }, fetcher, undefined, (h, again) =>
+      refusedCredentials(env, c.id, h, again, server.fetcher).then((a) => ("signedOut" in a ? { error: "signed out" } : a)),
+    );
+    expect(res.status).toBe(502);
+    expect(await res.json()).toMatchObject({ error: { message: expect.stringContaining("without saying its sign-in is at fault") } });
+    expect(server.calls()).toBe(0);
+    expect((await c.row()).status).toBe("ok");
   });
 
   it("marks a connector with a stored key whose key is refused", async () => {
