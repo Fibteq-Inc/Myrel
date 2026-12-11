@@ -139,7 +139,72 @@ describe("OAuth connector renewal", () => {
     const link = new URL(await startAuthorization(env, row, "https://myrel.test", "usr_1", fetcher));
     expect(link.searchParams.get("scope")).toBe("read offline_access");
   });
+
+  it("registers again when an old registration never asked for offline_access", async () => {
+    const c = await expiredConnector(Date.now() + 600_000);
+    const { refreshToken: _, ...old } = c.state;
+    await saveState(c.id, { ...old, scope: "read" });
+    const server = authorizationServer(["read", "offline_access"]);
+    const link = new URL(await startAuthorization(env, await c.row(), "https://myrel.test", "usr_1", server.fetcher));
+    expect(server.registrations()).toBe(1);
+    expect(link.searchParams.get("client_id")).toBe("client-2");
+    expect(link.searchParams.get("scope")).toBe("read offline_access");
+    // The token it has keeps working until the person finishes signing in.
+    expect(await readOAuth(env, await c.row())).toMatchObject({ clientId: "client-2", accessToken: "old" });
+  });
+
+  it("keeps a registration that has a refresh token, or whose server offers no offline_access", async () => {
+    const renewing = await expiredConnector();
+    await saveState(renewing.id, { ...renewing.state, scope: "read" });
+    const offers = authorizationServer(["read", "offline_access"]);
+    await startAuthorization(env, await renewing.row(), "https://myrel.test", "usr_1", offers.fetcher);
+    expect(offers.discoveries()).toBe(0);
+
+    const plain = await expiredConnector();
+    const { refreshToken: _, ...old } = plain.state;
+    await saveState(plain.id, { ...old, scope: "read" });
+    const offersNone = authorizationServer(["read"]);
+    const link = new URL(await startAuthorization(env, await plain.row(), "https://myrel.test", "usr_1", offersNone.fetcher));
+    expect(offersNone.registrations()).toBe(0);
+    expect(link.searchParams.get("client_id")).toBe("client-1");
+  });
+
+  it("says the server gave no refresh token when a sign-in without one runs out", async () => {
+    const c = await expiredConnector();
+    const { refreshToken: _, ...old } = c.state;
+    await saveState(c.id, old);
+    expect(await accessToken(env, await c.row(), rotatingServer().fetcher)).toBeNull();
+    expect(await c.row()).toMatchObject({ status: "needs_auth", lastError: expect.stringContaining("no refresh token") });
+  });
 });
+
+async function saveState(id: string, state: OAuthState) {
+  await db.update(schema.connectors).set({ secret: await encryptSecret(env, JSON.stringify(state), id) }).where(eq(schema.connectors.id, id));
+}
+
+/** An authorization server at as.example.com offering `scopes`; it registers clients client-2, client-3, ... */
+function authorizationServer(scopes: string[]) {
+  let discoveries = 0;
+  let registrations = 0;
+  const fetcher = (async (input: string) => {
+    const url = new URL(input);
+    if (url.pathname === "/.well-known/oauth-protected-resource/mcp") {
+      discoveries++;
+      return Response.json({ authorization_servers: ["https://as.example.com"], scopes_supported: ["read"] });
+    }
+    if (url.pathname === "/.well-known/oauth-authorization-server") {
+      return Response.json({
+        authorization_endpoint: "https://as.example.com/authorize",
+        token_endpoint: "https://as.example.com/token",
+        registration_endpoint: "https://as.example.com/register",
+        scopes_supported: scopes,
+      });
+    }
+    if (url.pathname === "/register") return Response.json({ client_id: `client-${++registrations + 1}` }, { status: 201 });
+    return new Response("not found", { status: 404 });
+  }) as unknown as typeof fetch;
+  return { fetcher, discoveries: () => discoveries, registrations: () => registrations };
+}
 
 describe("OAuth connector renewal across threads", () => {
   it("waits for the renewal another caller holds instead of sending the same refresh token", async () => {
