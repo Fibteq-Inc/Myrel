@@ -82,6 +82,18 @@ export async function startAuthorization(
   let state = await readOAuth(env, row);
   if (!state || state.redirectUri !== redirectUri || state.resource !== row.url) {
     state = await register(row.url, redirectUri, fetcher);
+  } else if (!state.refreshToken && !hasScope(state.scope, "offline_access")) {
+    // A registration made before Myrel asked for offline_access (or before the server offered it)
+    // is turned down when it asks for it now, and without it the server hands out no refresh
+    // token: every sign-in would end with its first access token. Register afresh if the server
+    // offers it today; a server that does not, or cannot be read, keeps the registration it has.
+    const found = await discover(row.url, fetcher).catch(() => null);
+    if (found && hasScope(found.scope, "offline_access")) {
+      const old = state;
+      state = await register(row.url, redirectUri, fetcher, found)
+        .then((fresh) => ({ ...fresh, accessToken: old.accessToken, expiresAt: old.expiresAt }))
+        .catch(() => old);
+    }
   }
   const verifier = randomToken();
   const pending = { state: `${row.id}.${randomToken()}`, verifier, by, ...(back && { back }), ...(app && { app: true as const }) };
@@ -226,7 +238,9 @@ async function renew(env: Env, row: ConnectorRow, state: OAuthState, fetcher: ty
   const db = createDb(env.DB);
   const release = () => db.update(connectors).set({ renewingUntil: null }).where(eq(connectors.id, row.id));
   if (!state.refreshToken) {
-    await db.update(connectors).set({ status: "needs_auth", lastError: "The sign-in expired.", renewingUntil: null }).where(eq(connectors.id, row.id));
+    // Nothing to renew with: the server gave no refresh token when the person signed in.
+    const lastError = "The sign-in expired, and the server gave no refresh token to renew it. Sign in again.";
+    await db.update(connectors).set({ status: "needs_auth", lastError, renewingUntil: null }).where(eq(connectors.id, row.id));
     return null;
   }
   try {
@@ -335,8 +349,11 @@ async function tokenRequest(state: OAuthState, params: Record<string, string>, f
   return answer as TokenAnswer;
 }
 
-/** Finds the server's authorization server (RFC 9728, RFC 8414) and registers Myrel there (RFC 7591). */
-async function register(resource: string, redirectUri: string, fetcher: typeof fetch): Promise<OAuthState> {
+/** Where and how a server signs people in, read from its metadata. */
+type Discovery = { authorizationEndpoint: string; tokenEndpoint: string; registration: string; scope?: string };
+
+/** Finds the server's authorization server (RFC 9728, RFC 8414) and the scopes Myrel asks for there. */
+async function discover(resource: string, fetcher: typeof fetch): Promise<Discovery> {
   const base = new URL(resource);
   const path = base.pathname.replace(/\/$/, "");
   const metadata =
@@ -364,7 +381,17 @@ async function register(resource: string, redirectUri: string, fetcher: typeof f
   // Servers that hand out refresh tokens only for offline_access list it on the authorization
   // server, not the resource: without it the sign-in ends with the first access token.
   if (stringList(server.scopes_supported)?.includes("offline_access") && !scopes.includes("offline_access")) scopes.push("offline_access");
-  const scope = scopes.join(" ") || undefined;
+  return { authorizationEndpoint, tokenEndpoint, registration, scope: scopes.join(" ") || undefined };
+}
+
+/** Registers Myrel on the server's authorization server (RFC 7591). */
+async function register(
+  resource: string,
+  redirectUri: string,
+  fetcher: typeof fetch,
+  found?: Discovery,
+): Promise<OAuthState> {
+  const { authorizationEndpoint, tokenEndpoint, registration, scope } = found ?? (await discover(resource, fetcher));
   const res = await fetcher(registration, {
     method: "POST",
     headers: { "content-type": "application/json", accept: "application/json" },
@@ -441,6 +468,10 @@ async function getJson(url: string | null, fetcher: typeof fetch): Promise<Recor
 
 function firstString(v: unknown): string | null {
   return Array.isArray(v) && typeof v[0] === "string" ? v[0] : null;
+}
+
+function hasScope(scope: string | undefined, name: string): boolean {
+  return scope?.split(" ").includes(name) ?? false;
 }
 
 function stringList(v: unknown): string[] | null {
