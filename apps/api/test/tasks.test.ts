@@ -5,6 +5,7 @@ import { exports } from "cloudflare:workers";
 import { afterEach, describe, expect, it } from "vitest";
 import { hashAgentToken } from "../src/agents/harness-agent";
 import type { ThreadAgent } from "../src/agents/thread-agent";
+import { setExtensions } from "../src/extensions";
 import { readWorkspace, threadWorkspace } from "../src/sandbox/workspace";
 import { toBase64 } from "../src/skills/store";
 import { resetFakeModel } from "./fake-llm";
@@ -115,6 +116,8 @@ describe("the cloud agent", () => {
     expect(task).toMatchObject({ title: "OpenCode", harness: "opencode", backend: "sandbox" });
     expect(task!.summary).toContain("container is not configured");
     expect(task!.log.map((l) => l.text)).toContain("Starting OpenCode in the sandbox…");
+    // The place it held among the running turns is given back with its run.
+    await until(async () => (await env.DB.prepare("SELECT 1 FROM sandbox_active WHERE id = ?").bind(task!.id).first()) === null, "the place given back");
 
     // What the sandbox was handed: Myrel's instructions and the thread, the model, and where to call back.
     const spec = await runInDurableObject(threadAgent as unknown as DurableObjectStub, (_, state) =>
@@ -256,6 +259,64 @@ describe("the cloud agent", () => {
     await running("sandbox");
     expect(await threadAgent.modelCaller("tok")).toMatchObject({ taskId: "task_sandbox" });
     expect(await threadAgent.modelCaller("other")).toBeNull();
+  });
+
+  it("holds a cloud turn's place before the plan check and gives it back when the turn does not start", async () => {
+    const { project, projectAgent, threadAgent, thread } = await threadSetup();
+    const seen: { taskId?: string; held: boolean }[] = [];
+    setExtensions({
+      canUseSandbox: async (e, _projectId, running, taskId) => {
+        if (running || !taskId) return { ok: true };
+        const row = await e.DB.prepare("SELECT 1 FROM sandbox_active WHERE id = ?").bind(taskId).first();
+        seen.push({ taskId, held: Boolean(row) });
+        return { ok: false, reason: "Your plan runs 1 cloud turn at a time and that many are running." };
+      },
+    });
+    try {
+      await threadAgent.start({ projectId: project.id, threadId: thread.id, brief: "Run the tests." });
+      await until(async () => (await projectAgent.getThread(thread.id))?.status === "failed", "failed");
+    } finally {
+      setExtensions({});
+    }
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.held).toBe(true);
+    expect(await env.DB.prepare("SELECT 1 FROM sandbox_active WHERE id = ?").bind(seen[0]!.taskId!).first()).toBeNull();
+    expect(await threadAgent.getTasks()).toEqual([]);
+  });
+
+  it("keeps a cloud turn's spend where the account's other turns are checked, and bills calls that report after it ended", async () => {
+    const { project, threadAgent, thread } = await threadSetup();
+    const progress = { phases: {}, phaseDetail: {}, todos: [], lastText: null, lastTool: null, prUrl: null, usage: { inputTokens: 0, outputTokens: 0, costUsd: 0 }, finished: null };
+    const task = (id: string, status: string) =>
+      runInDurableObject(threadAgent as unknown as DurableObjectStub, (_, state) => {
+        const sql = state.storage.sql;
+        const spec = { taskId: id, title: "OpenCode", prompt: "x", harness: "opencode", openPr: false, timeoutSec: 60, model: { provider: "fireworks", id: "kimi-k3" } };
+        sql.exec(
+          "INSERT INTO tasks (id, spec, backend, status, progress, language, created_at) VALUES (?, ?, 'sandbox', ?, ?, 'en', ?)",
+          id, JSON.stringify(spec), status, JSON.stringify(progress), new Date().toISOString(),
+        );
+        for (const [key, value] of Object.entries({ project_id: project.id, thread_id: thread.id })) {
+          sql.exec("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, value);
+        }
+      });
+    await task("task_live", "running");
+    await env.DB.prepare("INSERT INTO sandbox_active (id, project_id, started_at) VALUES ('task_live', ?, ?)").bind(project.id, Date.now()).run();
+    await threadAgent.modelCall("task_live", { ms: 10, costUsd: 0.25 });
+    await threadAgent.modelCall("task_live", { ms: 10, costUsd: null });
+    expect(await env.DB.prepare("SELECT model_micros, unpriced_calls FROM sandbox_active WHERE id = 'task_live'").first()).toEqual({
+      model_micros: 250_000,
+      unpriced_calls: 1,
+    });
+
+    // A stream that ended after its turn: billed on its own row, priced or not.
+    await task("task_done", "done");
+    await threadAgent.modelCall("task_done", { ms: 10, costUsd: 0.01 });
+    await threadAgent.modelCall("task_done", { ms: 10, costUsd: null });
+    const { results } = await env.DB.prepare("SELECT agent, model, cost_micros, service_key FROM usage_events WHERE turn_id = 'task_done' ORDER BY cost_micros").all();
+    expect(results).toEqual([
+      { agent: "thread", model: "kimi-k3", cost_micros: null, service_key: 1 },
+      { agent: "thread", model: "kimi-k3", cost_micros: 10_000, service_key: 1 },
+    ]);
   });
 
   it("hands a turn a 5 MB skill whole, and only to the running turn's token", async () => {

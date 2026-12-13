@@ -4,7 +4,7 @@ import { and, eq } from "drizzle-orm";
 import { freshGithubGrant, type GrantEnv } from "./grant";
 import { type GithubApiRepo, type GithubEnv, githubConfigured, installationRepos, installationToken, type RepoPermissions, type UserInstallation } from "./app";
 
-const { githubAccounts, githubInstallations, githubInstallationUsers, githubUserRepos, projectRepos } = schema;
+const { githubAccounts, githubInstallations, githubInstallationUsers, githubUserRepoChecks, githubUserRepos, projectRepos } = schema;
 
 /** Installations the user proved access to with their GitHub sign-in. */
 export async function listUserInstallations(db: D1Database, userId: string): Promise<GithubInstallation[]> {
@@ -54,8 +54,16 @@ export async function githubGrantStale(db: D1Database, userId: string, now = Dat
   if (!row) return false;
   if (now - row.at.getTime() > GITHUB_GRANT_TTL_MS) return true;
   // A sign-in from before Myrel kept which repositories the person can reach: ask for a new one.
+  return !(await repoRightsRecorded(db, userId));
+}
+
+/** Whether githubUserRepos holds what GitHub reported for the person, even if that was no repository at all. */
+async function repoRightsRecorded(db: D1Database, userId: string): Promise<boolean> {
+  const d = createDb(db);
+  const [checked] = await d.select({ at: githubUserRepoChecks.checkedAt }).from(githubUserRepoChecks).where(eq(githubUserRepoChecks.userId, userId)).limit(1);
+  if (checked) return true;
   const [repo] = await d.select({ id: githubUserRepos.repoId }).from(githubUserRepos).where(eq(githubUserRepos.userId, userId)).limit(1);
-  return !repo;
+  return Boolean(repo);
 }
 
 /** Whether the user's last GitHub sign-in showed they can push to this repository of the installation themselves. */
@@ -69,9 +77,10 @@ export async function userCanReachRepo(db: D1Database, userId: string, installat
 
 /**
  * Whether Myrel may make a write token for a connected repository: the person who connected it
- * could push to it at their last GitHub sign-in (see githubUserRepos). Someone with no record yet
- * (connections from before Myrel kept push rights; they are asked to sign in to GitHub again when
- * they next pick a repository) is trusted until then.
+ * could push to it at their last GitHub sign-in (see githubUserRepos). Someone whose push rights
+ * were never recorded (connections from before Myrel kept them; they are asked to sign in to GitHub
+ * again when they next pick a repository) is trusted until then. Once recorded, an empty list means
+ * GitHub reported no repositories for them, which allows nothing.
  */
 export async function repoWritable(db: D1Database, projectId: string, repo: { repoId: number; installationId: number }): Promise<boolean> {
   const d = createDb(db);
@@ -80,8 +89,7 @@ export async function repoWritable(db: D1Database, projectId: string, repo: { re
     .from(projectRepos)
     .where(and(eq(projectRepos.projectId, projectId), eq(projectRepos.repoId, repo.repoId)));
   if (!row?.addedBy) return true;
-  const [any] = await d.select({ id: githubUserRepos.repoId }).from(githubUserRepos).where(eq(githubUserRepos.userId, row.addedBy)).limit(1);
-  if (!any) return true;
+  if (!(await repoRightsRecorded(db, row.addedBy))) return true;
   return userCanReachRepo(db, row.addedBy, repo.installationId, repo.repoId);
 }
 
@@ -103,7 +111,7 @@ export async function syncUserInstallations(
   userId: string,
   installs: UserInstallation[],
   /** Per installation, the repositories GitHub says the user can reach themselves. */
-  repos: Map<number, number[]> = new Map(),
+  repos: Map<number, number[]>,
 ) {
   const d = createDb(db);
   const now = new Date();
@@ -135,6 +143,10 @@ export async function syncUserInstallations(
     d.delete(githubUserRepos).where(eq(githubUserRepos.userId, userId)),
     ...writes,
     ...repoWrites,
+    d
+      .insert(githubUserRepoChecks)
+      .values({ userId, checkedAt: now })
+      .onConflictDoUpdate({ target: githubUserRepoChecks.userId, set: { checkedAt: now } }),
   ]);
 }
 
