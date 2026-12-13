@@ -1,4 +1,4 @@
-import { formatFileSize, listZip, parseCsv, srtToVtt } from "@myrel/client";
+import { DOWNLOAD_TYPE, formatFileSize, inertMediaType, isSvgFile, listZip, parseCsv, srtToVtt } from "@myrel/client";
 import { useT } from "@myrel/i18n/react";
 import { useQuery } from "@tanstack/react-query";
 import { Download, FileArchive, Music } from "lucide-react";
@@ -16,6 +16,42 @@ export function useObjectUrl(blob: Blob | undefined | null) {
     return () => URL.revokeObjectURL(next);
   }, [blob]);
   return url;
+}
+
+/**
+ * A URL that shows a file's bytes in <img>, <video> or <audio>. People can open it in a tab of its
+ * own, where a blob: URL is a page on the app's origin, so the blob only keeps a type browsers show
+ * inertly (see inertMediaType). SVG can carry script: it is shown through a data: URL instead,
+ * which a tab opens with an origin of its own (or not at all).
+ */
+export function useMediaUrl(blob: Blob | undefined | null, path: string, contentType = blob?.type ?? "") {
+  const svg = !!blob && isSvgFile(path, contentType);
+  const typed = useMemo(() => {
+    if (!blob || svg) return null;
+    const type = inertMediaType(path, contentType);
+    return blob.type === type ? blob : new Blob([blob], { type });
+  }, [blob, svg, path, contentType]);
+  const objectUrl = useObjectUrl(typed);
+  const [dataUrl, setDataUrl] = useState<{ blob: Blob; url: string } | null>(null);
+  useEffect(() => {
+    if (!blob || !svg) return;
+    let live = true;
+    const reader = new FileReader();
+    reader.onload = () => live && typeof reader.result === "string" && setDataUrl({ blob, url: reader.result });
+    reader.readAsDataURL(new Blob([blob], { type: "image/svg+xml" }));
+    return () => {
+      live = false;
+      reader.abort();
+    };
+  }, [blob, svg]);
+  if (svg) return dataUrl && dataUrl.blob === blob ? dataUrl.url : null;
+  return objectUrl;
+}
+
+/** A URL for a download link: opened in a tab rather than saved, it still only downloads the bytes. */
+export function useDownloadUrl(blob: Blob | undefined | null) {
+  const typed = useMemo(() => (blob ? (blob.type === DOWNLOAD_TYPE ? blob : new Blob([blob], { type: DOWNLOAD_TYPE })) : null), [blob]);
+  return useObjectUrl(typed);
 }
 
 /**

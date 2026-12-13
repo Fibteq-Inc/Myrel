@@ -1,10 +1,10 @@
 import { useT } from "@myrel/i18n/react";
-import { ApiError, codeLanguage, displayName, fileKind, formatFileSize, mediaTypeFor, subtitleFor } from "@myrel/client";
+import { ApiError, codeLanguage, displayName, fileKind, formatFileSize, subtitleFor } from "@myrel/client";
 import type { Attachment, ProjectFile } from "@myrel/protocol";
 import { useNavigate } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { Check, ChevronLeft, ChevronRight, Copy, Download, LoaderCircle, Maximize2, Paperclip, X } from "lucide-react";
-import { lazy, type ReactNode, Suspense, useEffect, useMemo, useState } from "react";
+import { lazy, type ReactNode, Suspense, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -13,7 +13,7 @@ import { CodeTokens, lineClass, useCodeLines } from "../lib/highlight";
 import { nextPreviewText, type PreviewText, previewTextFor } from "../lib/preview-text";
 import { cn, IconButton, useRelativeTime } from "../lib/ui";
 import { FileIcon } from "./file-previews/file-icon";
-import { AudioView, CsvView, DownloadButton, FileCard, HtmlView, useObjectUrl, VideoView, ZipView } from "./file-previews/views";
+import { AudioView, CsvView, DownloadButton, FileCard, HtmlView, useDownloadUrl, useMediaUrl, VideoView, ZipView } from "./file-previews/views";
 import { ImageViewer } from "./image-viewer";
 import { useProjectIds, useProjectView } from "./project-view";
 
@@ -151,13 +151,12 @@ function useFileContent({ projectId, path, contentType, local }: FileSource) {
   });
   const type = contentType ?? blob.data?.type ?? "";
   const kind = fileKind(path, type);
-  // Media stored with another type still plays: it gets its type from the name.
-  const data = useMemo(() => {
-    const named = mediaTypeFor(path);
-    return blob.data && named && blob.data.type !== named ? new Blob([blob.data], { type: named }) : blob.data;
-  }, [blob.data, path]);
-  const url = useObjectUrl(data);
-  return { blob, data, type, kind, url };
+  const data = blob.data;
+  // For <img>, <video> and <audio>; media stored with another type still plays: it gets its type
+  // from the name. Links people can open or save use downloadUrl (see useMediaUrl).
+  const url = useMediaUrl(data, path, type);
+  const downloadUrl = useDownloadUrl(data);
+  return { blob, data, type, kind, url, downloadUrl };
 }
 
 function loadError(t: ReturnType<typeof useT>, error: unknown) {
@@ -167,10 +166,11 @@ function loadError(t: ReturnType<typeof useT>, error: unknown) {
 /** A picture over the whole screen, loading it first (see ImageViewer). */
 export function ImageFileViewer({ onClose, onOpenInFiles, ...source }: FileSource & { onClose: () => void; onOpenInFiles?: () => void }) {
   const t = useT();
-  const { blob, url } = useFileContent(source);
+  const { blob, url, downloadUrl } = useFileContent(source);
   return (
     <ImageViewer
       url={url}
+      downloadUrl={downloadUrl}
       name={displayName(source.path)}
       error={blob.isError ? loadError(t, blob.error) : undefined}
       onClose={onClose}
@@ -209,7 +209,7 @@ export function FilePreview({
 }) {
   const t = useT();
   const relative = useRelativeTime();
-  const { blob, data, type, kind, url } = useFileContent({ projectId, path, contentType: contentType ?? file?.contentType, local });
+  const { blob, data, type, kind, url, downloadUrl } = useFileContent({ projectId, path, contentType: contentType ?? file?.contentType, local });
   const members = useQuery({ ...membersQuery(projectId), enabled: !!file && file.updatedByKind === "user" });
   // The text stays on screen while a refetch (on window focus too) reads the file again: clearing it
   // first emptied the preview for a moment and its scroll went back to the top.
@@ -263,7 +263,7 @@ export function FilePreview({
     .filter(Boolean)
     .join(" · ");
   const subtitle = kind === "video" && siblings ? subtitleFor(path, siblings) : undefined;
-  const download = url ? <DownloadButton url={url} name={name} label={t("files.download")} /> : null;
+  const download = downloadUrl ? <DownloadButton url={downloadUrl} name={name} label={t("files.download")} /> : null;
   const switchable = text !== null && (kind === "markdown" || kind === "csv" || kind === "html");
 
   return (
@@ -318,9 +318,9 @@ export function FilePreview({
             <Maximize2 size={16} />
           </IconButton>
         )}
-        {url && (
+        {downloadUrl && (
           <a
-            href={url}
+            href={downloadUrl}
             download={name}
             aria-label={t("files.download")}
             title={t("files.download")}
@@ -355,7 +355,7 @@ export function FilePreview({
               />
             </button>
           )}
-          {url && kind === "image" && fullscreen && <ImageViewer url={url} name={name} onClose={() => setFullscreen(false)} />}
+          {url && kind === "image" && fullscreen && <ImageViewer url={url} downloadUrl={downloadUrl} name={name} onClose={() => setFullscreen(false)} />}
           {data && kind === "pdf" && (
             <Suspense fallback={<p className="p-5 text-[13px] text-subtle">{t("files.loading")}</p>}>
               <PdfView data={data} name={name} />
