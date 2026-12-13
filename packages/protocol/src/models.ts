@@ -550,6 +550,11 @@ export const Project = z.object({
   cost: ProjectCost.optional(),
   /** Pinned to the top of this user's own project lists; every member pins for themselves. Missing from older servers. */
   pinned: z.boolean().optional(),
+  /**
+   * The organization the project belongs to; null = a person's own. Its members are the organization's
+   * members and are managed there. Missing from older servers.
+   */
+  organizationId: z.string().nullable().optional(),
 });
 export type Project = z.infer<typeof Project>;
 
@@ -558,6 +563,8 @@ export type PinProjectInput = z.infer<typeof PinProjectInput>;
 
 export const CreateProjectInput = z.object({
   name: z.string().trim().min(1).max(120),
+  /** Make it in this organization (the person must be in it); missing = the person's own project. */
+  organizationId: z.string().min(1).max(100).optional(),
 });
 export type CreateProjectInput = z.infer<typeof CreateProjectInput>;
 

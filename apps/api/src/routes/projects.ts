@@ -44,6 +44,7 @@ import { type AppEnv, requireUser } from "../middleware";
 import { canCreateProject } from "../extensions";
 import { parseBudget, storeBudget } from "../projects/budgets";
 import { deleteProject } from "../projects/delete";
+import { detachMember, MANAGED_BY_ORG, orgRole, projectRoleOf, syncOrgAccess } from "../orgs/access";
 import { blockedIds } from "../moderation";
 import { emailEnabled } from "../notifications/channels";
 import { sendInviteEmail } from "../notifications/invite";
@@ -70,6 +71,7 @@ const projectColumns = {
   waitingCount: projects.waitingCount,
   lastActivityAt: projects.lastActivityAt,
   liveThreads: projects.liveThreads,
+  organizationId: projects.organizationId,
 };
 
 /** The projects a person is a member of, in the project list's order, with what is going on in each. */
@@ -108,17 +110,40 @@ export const projectRoutes = new Hono<AppEnv>()
     if (!input.success) return c.json({ error: "invalid_input", issues: input.error.issues }, 400);
 
     const userId = c.get("user").id;
+    const organizationId = input.data.organizationId ?? null;
+    // Anyone in an organization may start a project in it; everyone in it then reaches the project.
+    const inOrg = organizationId ? await orgRole(c.env, organizationId, userId) : null;
+    if (organizationId && !inOrg) return c.json({ error: "not_found", message: "No such organization." }, 404);
     const allowed = await canCreateProject(c.env, userId);
     if (!allowed.ok) return c.json({ error: "limit_reached", message: allowed.reason }, 402);
     const id = createId("project");
     const createdAt = new Date();
     const db = createDb(c.env.DB);
     await db.batch([
-      db.insert(projects).values({ id, name: input.data.name, createdBy: userId, createdAt, updatedAt: createdAt }),
-      db.insert(projectMembers).values({ projectId: id, userId, role: "owner", createdAt }),
+      db.insert(projects).values({ id, name: input.data.name, createdBy: userId, organizationId, createdAt, updatedAt: createdAt }),
+      inOrg
+        ? db.insert(projectMembers).values({ projectId: id, userId, role: projectRoleOf(inOrg), viaOrg: true, createdAt })
+        : db.insert(projectMembers).values({ projectId: id, userId, role: "owner", createdAt }),
     ]);
+    if (organizationId) await syncOrgAccess(c.env, organizationId);
+    const role = inOrg ? projectRoleOf(inOrg) : "owner";
     return c.json(
-      { project: toProject({ id, name: input.data.name, role: "owner", icon: null, color: null, createdAt, pinnedAt: null, activeCount: 0, waitingCount: 0, lastActivityAt: null, liveThreads: null }) },
+      {
+        project: toProject({
+          id,
+          name: input.data.name,
+          role,
+          icon: null,
+          color: null,
+          createdAt,
+          pinnedAt: null,
+          activeCount: 0,
+          waitingCount: 0,
+          lastActivityAt: null,
+          liveThreads: null,
+          organizationId,
+        }),
+      },
       201,
     );
   })
@@ -282,6 +307,7 @@ export const projectRoutes = new Hono<AppEnv>()
     if (!input.success) return c.json({ error: "invalid_input", issues: input.error.issues }, 400);
     const target = await memberRole(c.env, id, userId);
     if (!target) return c.json({ error: "not_found" }, 404);
+    if (project.organizationId) return c.json(MANAGED_BY_ORG, 409);
 
     // Admins manage admins and members; only owners grant or take away ownership.
     const touchesOwner = target === "owner" || input.data.role === "owner";
@@ -304,6 +330,8 @@ export const projectRoutes = new Hono<AppEnv>()
     if (!project) return c.json({ error: "not_found" }, 404);
     const target = await memberRole(c.env, id, userId);
     if (!target) return c.json({ error: "not_found" }, 404);
+    // Leaving an organization's project means leaving the organization.
+    if (project.organizationId) return c.json(MANAGED_BY_ORG, 409);
 
     // Anyone may leave; removing others takes an admin, and removing an owner takes an owner.
     const leaving = userId === me.id;
@@ -313,20 +341,7 @@ export const projectRoutes = new Hono<AppEnv>()
     if (target === "owner" && (await ownerCount(c.env, id)) <= 1) {
       return c.json({ error: "last_owner", message: "A project needs at least one owner." }, 409);
     }
-    const db = createDb(c.env.DB);
-    await db.batch([
-      db.delete(projectMembers).where(and(eq(projectMembers.projectId, id), eq(projectMembers.userId, userId))),
-      // What they brought ends with them: the project no longer works on their computer or spends their model key.
-      db
-        .delete(projectWorkspaces)
-        .where(and(eq(projectWorkspaces.projectId, id), sql`${projectWorkspaces.runnerId} IN (SELECT id FROM runners WHERE user_id = ${userId})`)),
-      db
-        .update(projects)
-        .set({ llmKeyId: null })
-        .where(and(eq(projects.id, id), sql`${projects.llmKeyId} IN (SELECT id FROM api_keys WHERE owner_id = ${userId})`)),
-    ]);
-    // An open connection was let in as a member: it ends with the membership.
-    await (await getAgentByName(c.env.PROJECT_AGENT, id)).disconnectUser(userId);
+    await detachMember(c.env, id, userId);
     return c.body(null, 204);
   })
 
@@ -359,6 +374,8 @@ export const projectRoutes = new Hono<AppEnv>()
     const project = await findMembership(c.env, id, me.id);
     if (!project) return c.json({ error: "not_found" }, 404);
     if (!canManage(project.role)) return c.json({ error: "forbidden" }, 403);
+    // An organization's project has no outside members (İsmail, 2026-12-13): people join the organization.
+    if (project.organizationId) return c.json(MANAGED_BY_ORG, 409);
     const input = CreateInviteInput.safeParse(await c.req.json().catch(() => null));
     if (!input.success) return c.json({ error: "invalid_input", issues: input.error.issues }, 400);
     const { email, role } = input.data;
@@ -910,6 +927,7 @@ function toProject(row: {
   waitingCount: number;
   lastActivityAt: Date | null;
   liveThreads: string | null;
+  organizationId: string | null;
 }): Project {
   const { activeCount, waitingCount, lastActivityAt, liveThreads, pinnedAt, icon, color, ...rest } = row;
   return {

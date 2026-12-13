@@ -57,5 +57,10 @@ export async function admitNewUser(env: Env, email: string): Promise<{ ok: false
     .from(projectInvites)
     .where(eq(projectInvites.email, email.toLowerCase()))
     .limit(1);
-  return invite ? { ok: true, role } : { ok: false };
+  if (invite) return { ok: true, role };
+  // An open invitation to an organization lets its address in too.
+  const orgInvite = await env.DB.prepare("SELECT 1 AS y FROM invitation WHERE email = ? AND status = 'pending' AND expires_at > ? LIMIT 1")
+    .bind(email.toLowerCase(), Date.now())
+    .first();
+  return orgInvite ? { ok: true, role } : { ok: false };
 }

@@ -62,10 +62,25 @@ const GIT_TRANSPORT = /^(?:git[- ](?:upload-pack|receive-pack|upload-archive) '[
 const FILE_TRANSFER =
   "Copying files over SSH (scp, sftp, rsync) is not available to Myrel's agents yet. Run a command on the server with ssh_run instead (e.g. cat a file to read it).";
 
+/** Whether the arguments before git's command are what git passes ssh: its flags, then the host. */
+function gitFlags(args: string[]): boolean {
+  let i = 0;
+  for (; i < args.length - 1; i++) {
+    const arg = args[i]!;
+    if (arg === "-4" || arg === "-6" || arg === "-oSendEnv=GIT_PROTOCOL" || /^-p\d+$/.test(arg)) continue;
+    if (arg === "-o" && args[i + 1] === "SendEnv=GIT_PROTOCOL") i++;
+    else if (arg === "-p" && /^\d+$/.test(args[i + 1] ?? "")) i++;
+    else return false;
+  }
+  return i === args.length - 1 && !args[i]!.startsWith("-");
+}
+
 /** What an agent's `ssh …` asks for. */
 export function parseSsh(args: string[]): ShimCall {
-  // git's transport for a repository over SSH (with its own -o SendEnv=GIT_PROTOCOL): not Myrel's business.
-  if (args.length > 1 && GIT_TRANSPORT.test(args[args.length - 1]!)) return { kind: "passthrough" };
+  // git's transport for a repository over SSH: not Myrel's business, with only the flags git itself adds.
+  if (args.length > 1 && GIT_TRANSPORT.test(args[args.length - 1]!)) {
+    return gitFlags(args.slice(0, -1)) ? { kind: "passthrough" } : { kind: "refuse", message: "ssh: git's connection takes only git's own flags (-o SendEnv=GIT_PROTOCOL, -p <port>, -4, -6)." };
+  }
   let i = 0;
   let user: string | undefined;
   for (; i < args.length; i++) {

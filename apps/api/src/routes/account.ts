@@ -12,6 +12,7 @@ import { UNVERIFIED_MESSAGE } from "../verification";
 import { recordError } from "../errors";
 import { parseCheckModels } from "../checks/visual";
 import { parseReviewModels } from "../task-model";
+import { MANAGED_BY_ORG, projectOrganization } from "../orgs/access";
 
 const { apiKeys, projectInvites, projectMembers, projects, user } = schema;
 
@@ -192,6 +193,11 @@ export const accountRoutes = new Hono<AppEnv>()
     const db = createDb(c.env.DB);
     const invite = await myInvite(c.env, c.req.param("id"), me.email);
     if (!invite) return c.json({ error: "not_found" }, 404);
+    // A project that went to an organization since the invitation takes only the organization's members.
+    if (await projectOrganization(c.env, invite.projectId)) {
+      await db.delete(projectInvites).where(eq(projectInvites.id, invite.id));
+      return c.json(MANAGED_BY_ORG, 409);
+    }
     await db.batch([
       db
         .insert(projectMembers)

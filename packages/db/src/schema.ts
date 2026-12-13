@@ -53,6 +53,8 @@ export const session = sqliteTable(
     userId: text("user_id")
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
+    /** Kept by the organization plugin; Myrel passes the organization explicitly and does not rely on it. */
+    activeOrganizationId: text("active_organization_id"),
     ...timestamps,
   },
   (t) => [index("session_user_id_idx").on(t.userId)],
@@ -134,6 +136,57 @@ export const passkey = sqliteTable(
   (t) => [index("passkey_user_id_idx").on(t.userId), uniqueIndex("passkey_credential_id_idx").on(t.credentialID)],
 );
 
+// --- Better Auth organization plugin (see apps/api/src/orgs) ---
+
+/** An organization: projects can belong to one instead of a person; its members reach all of them. */
+export const organization = sqliteTable("organization", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  slug: text("slug").notNull().unique(),
+  logo: text("logo"),
+  metadata: text("metadata"),
+  createdAt: timestamps.createdAt,
+});
+
+/** A person in an organization. `role` is owner, admin or member (Better Auth may store several, comma separated). */
+export const member = sqliteTable(
+  "member",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    role: text("role").notNull().default("member"),
+    createdAt: timestamps.createdAt,
+  },
+  (t) => [uniqueIndex("member_org_user_idx").on(t.organizationId, t.userId), index("member_user_id_idx").on(t.userId)],
+);
+
+/** An invitation to an organization, accepted by the address's verified owner. */
+export const invitation = sqliteTable(
+  "invitation",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    /** As Better Auth stores it (lowercased). */
+    email: text("email").notNull(),
+    role: text("role"),
+    /** pending, accepted, rejected or canceled. */
+    status: text("status").notNull().default("pending"),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+    inviterId: text("inviter_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    createdAt: timestamps.createdAt,
+  },
+  (t) => [index("invitation_org_idx").on(t.organizationId), index("invitation_email_idx").on(t.email)],
+);
+
 // --- Myrel ---
 
 /**
@@ -161,6 +214,11 @@ export const projects = sqliteTable("projects", {
   createdBy: text("created_by")
     .notNull()
     .references(() => user.id),
+  /**
+   * The organization the project belongs to; null = a person's own project. Every member of the
+   * organization is a member of the project (project_members rows with via_org, see apps/api/src/orgs).
+   */
+  organizationId: text("organization_id").references(() => organization.id),
   /** Model settings; null = the server default (LLM_PROVIDER / LLM_MODEL). */
   llmProvider: text("llm_provider"),
   llmModel: text("llm_model"),
@@ -246,6 +304,11 @@ export const projectMembers = sqliteTable(
     role: text("role", { enum: ["owner", "admin", "member"] }).notNull(),
     /** When this member pinned the project to the top of their own project lists; null = not pinned. */
     pinnedAt: integer("pinned_at", { mode: "timestamp_ms" }),
+    /**
+     * The row mirrors the person's membership of the project's organization: it is added, changed and
+     * removed with that membership (syncOrgAccess), never on its own.
+     */
+    viaOrg: integer("via_org", { mode: "boolean" }).notNull().default(false),
     createdAt: timestamps.createdAt,
   },
   (t) => [primaryKey({ columns: [t.projectId, t.userId] }), index("project_members_user_id_idx").on(t.userId)],
