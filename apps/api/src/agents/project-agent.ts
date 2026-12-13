@@ -107,7 +107,6 @@ import {
   coordinatorPrompt,
   fitCoordinatorPrompt,
   coordinatorTools,
-  observingOnly,
   offeredFor,
   COORDINATOR_SYSTEM,
   type FinishedThread,
@@ -3217,10 +3216,8 @@ export class ProjectAgent extends Agent<Env> {
             this.knowledgeHost({ kind: "agent", id: COORDINATOR_ID }),
             { onlyThreadUpdates, stalled },
           ),
-          // Listed in every turn for the prompt cache (see coordinatorTools), refused when only observing.
-          ...[...routineTools(this.routineHost(null, operator ?? "agent")), ...goalTools(this.goalHost((body) => this.coordinatorPost(body, meter), finishable))].map(
-            (t) => (onlyThreadUpdates ? observingOnly(t) : t),
-          ),
+          ...(onlyThreadUpdates ? [] : routineTools(this.routineHost(null, operator ?? "agent"))),
+          ...(onlyThreadUpdates ? [] : goalTools(this.goalHost((body) => this.coordinatorPost(body, meter), finishable))),
         ].map((t): Tool => (fromMarked && GUARDED_TOOLS.has(t.name) ? { ...t, run: async () => MARKED_TURN_REFUSAL } : t));
       // Something to answer, which a turn that called no tool at all has surely missed (its CLI never reached Myrel).
       const expectsTools = !onlyThreadUpdates;

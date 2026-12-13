@@ -31,7 +31,7 @@ import { findThreadWorktree, pruneWorktrees } from "./worktrees";
 import { restoreCheckpoint } from "./checkpoints";
 import { cleanGoalChecks, type GoalCheckOutcome, runGoalCheck } from "./goal-check";
 
-export const RUNNER_VERSION = "0.50.0";
+export const RUNNER_VERSION = "0.49.2";
 
 /** How often a background runner with auto-update on looks for a newer version. */
 const AUTO_UPDATE_EVERY_MS = 6 * 60 * 60 * 1000;
