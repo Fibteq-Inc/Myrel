@@ -65,6 +65,7 @@ import type {
   ClaudeSettingsFile,
   ClaudeSettingsInput,
   Runner,
+  CliId,
   RunnerDirListing,
   RunnerFolder,
   RunnerList,
@@ -945,6 +946,12 @@ export class ApiClient {
   }
 
   /** Asks the computer to update myrel-runner: after its running tasks, or right away with `now`. */
+  /** Updates one of the computer's CLIs with that CLI's own update command, after its running tasks. */
+  async updateRunnerCli(id: string, cli: CliId) {
+    return (await this.request<{ runner: Runner }>(`/api/runners/${encodeURIComponent(id)}/clis/${encodeURIComponent(cli)}/update`, { method: "POST" }))
+      .runner;
+  }
+
   async updateRunnerVersion(id: string, now = false) {
     return (await this.request<{ runner: Runner }>(`/api/runners/${encodeURIComponent(id)}/update`, { method: "POST", body: { now } }))
       .runner;

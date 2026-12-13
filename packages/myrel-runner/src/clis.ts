@@ -136,6 +136,13 @@ export type CliAdapter = {
   streamInput?: boolean;
   /** Whether `<bin> --version` printed this CLI's version, for a binary name another tool also uses. */
   isMine?(version: string): boolean;
+  /**
+   * The arguments of the CLI's own update command (`<bin> <update…>`), which updates it the way it was
+   * installed; run from Devices (cli-update.ts). Absent: it has none, so Myrel offers no update.
+   */
+  update?: string[];
+  /** Output of its update command that means it installed nothing and only said how to (it needs a terminal). */
+  updateRefused?: RegExp;
   /** The models the CLI lists, with the efforts each takes; undefined when it could not be asked. */
   models?(): Promise<CliModel[] | undefined>;
   /** The flags that run this model and effort, both already checked with safeModelArg. */
@@ -316,6 +323,8 @@ const SSH_KEY_READS = ["~/.ssh/**", "~/.myrel-runner/ssh/**"].flatMap((p) => [`R
 const claude: CliAdapter = {
   id: "claude",
   bin: "claude",
+  // Native installs update themselves; npm and other package-manager installs go through the package manager.
+  update: ["update"],
   args: ({ access, resume, extra = [], dirs = [], asks, stream }) => [
     "-p",
     "--output-format",
@@ -499,6 +508,7 @@ const CODEX_SANDBOX = { read: "read-only", edit: "workspace-write", auto: "works
 const codex: CliAdapter = {
   id: "codex",
   bin: "codex",
+  update: ["update"],
   args: ({ access, resume, extra = [], dirs = [] }) => [
     "exec",
     "--json",
@@ -598,6 +608,7 @@ const AGY_LIMITED =
 const antigravity: CliAdapter = {
   id: "antigravity",
   bin: "agy",
+  update: ["update"],
   // -p takes the prompt as its value, so the prompt comes on stdin as stream-json instead (see input).
   args: ({ access, resume, extra = [], dirs = [] }) => [
     "--output-format",
@@ -693,6 +704,8 @@ const OPENCODE_CANCELLED = "Cancelled a request for input this run cannot answer
 const opencode: CliAdapter = {
   id: "opencode",
   bin: "opencode",
+  // Stays on the installed line: a 2.x install upgrades to the newest 2.x (Myrel pins 2.x).
+  update: ["upgrade"],
   // `opencode run` reads the prompt from stdin when it gets no message.
   args: ({ access, resume, extra = [] }) => [
     "run",
@@ -850,6 +863,7 @@ function acpServers({ url, token, connectors = [] }: AgentMcp): AcpMcpServer[] {
 const hermes: CliAdapter = {
   id: "hermes",
   bin: "hermes",
+  update: ["update"],
   // Its ACP server takes MCP servers per session; `hermes chat` runs in a shared gateway that only
   // knows the global config. The ACP server needs `hermes pm install --extra acp`.
   args: ({ extra = [] }) => ["acp", ...extra],
@@ -881,6 +895,7 @@ const cursor: CliAdapter = {
   id: "cursor",
   // The installer links both `agent` and `cursor-agent`; only the second is surely Cursor's.
   bin: "cursor-agent",
+  update: ["update"],
   // With no prompt argument, print mode reads the prompt from stdin.
   args: ({ access, resume, extra = [], dirs = [] }) => [
     "-p",
@@ -1152,6 +1167,7 @@ const KIMI_LIMITED: Record<Access, string | null> = {
 const kimi: CliAdapter = {
   id: "kimi",
   bin: "kimi",
+  update: ["upgrade", "--yes"],
   // `kimi -p` takes MCP servers only from the person's own config; its ACP server takes them per session.
   args: ({ extra = [] }) => ["acp", ...extra],
   acp: (access, model) => ({
@@ -1239,6 +1255,7 @@ export function qwenSubagent(call: AcpToolCall): AcpSubagent | undefined {
 const qwen: CliAdapter = {
   id: "qwen",
   bin: "qwen",
+  update: ["update"],
   // Its ACP server takes MCP servers per session and speaks the same in 0.x and 1.x, whose -p flags
   // differ. The other folders go in as flags too, for 0.x, whose session takes none.
   args: ({ extra = [], dirs = [] }) => ["--acp", ...dirs.flatMap((d) => ["--add-dir", quotePath(d)]), ...extra],
@@ -1309,6 +1326,9 @@ export function minimaxUsage(usage: Record<string, unknown>): AcpUsage {
 const minimax: CliAdapter = {
   id: "minimax",
   bin: "mcode",
+  // Without a terminal it asks nothing and installs nothing, printing the command to run instead.
+  update: ["update"],
+  updateRefused: /no interactive confirmation/i,
   // Its ACP server takes MCP servers per session; `mcode exec` reads them only from its own config.
   args: ({ extra = [] }) => ["acp", ...extra],
   acp: (access, model) => ({
@@ -1383,7 +1403,7 @@ export const ADAPTERS: Record<CliId, CliAdapter> = { claude, codex, antigravity,
 const VERSION_TIMEOUT = process.platform === "win32" ? 30_000 : 10_000;
 
 /** The first line `<bin> --version` prints, or null when it does not run. */
-function cliVersion(bin: string): Promise<string | null> {
+export function cliVersion(bin: string): Promise<string | null> {
   return new Promise((resolve) => {
     execFile(bin, ["--version"], { timeout: VERSION_TIMEOUT, shell: process.platform === "win32", env: childEnv() }, (err, stdout) => {
       resolve(err ? null : firstLine(stdout) || null);
