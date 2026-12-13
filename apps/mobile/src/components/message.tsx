@@ -306,7 +306,7 @@ export function Attachments({ projectId, attachments }: { projectId: string; att
   return (
     <View style={styles.attachments}>
       {attachments.map((a) => {
-        const Icon = fileKind(a.contentType, a.path) === "image" ? FileImage : Paperclip;
+        const Icon = fileKind(a.path, a.contentType) === "image" ? FileImage : Paperclip;
         return (
           <Pressable
             key={a.path}

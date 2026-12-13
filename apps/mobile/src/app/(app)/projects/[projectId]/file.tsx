@@ -1,9 +1,9 @@
-import { codeLanguage } from "@myrel/client";
+import { codeLanguage, formatFileSize } from "@myrel/client";
 import { useI18n } from "@myrel/i18n/react";
 import { useQuery } from "@tanstack/react-query";
-import { Stack, useLocalSearchParams } from "expo-router";
-import { Share2 } from "lucide-react-native";
-import { useState } from "react";
+import { Stack, useLocalSearchParams, useRouter } from "expo-router";
+import { MoreHorizontal, Share2 } from "lucide-react-native";
+import { useCallback, useState } from "react";
 import {
   Alert,
   Image,
@@ -16,10 +16,12 @@ import {
   View,
 } from "react-native";
 import { CodeView } from "../../../../components/code-view";
+import { CsvView, HtmlView, MediaView, PdfView, ZipView } from "../../../../components/file-views";
 import { MessageMarkdown } from "../../../../components/markdown";
 import { Empty } from "../../../../components/project/empty";
+import { useFileActions } from "../../../../components/project/file-actions";
 import { Button, errorMessage, Spinner } from "../../../../components/ui";
-import { displayName, type FileKind, fileKind } from "../../../../lib/files";
+import { dataUrlBase64, displayName, type FileKind, fileKind } from "../../../../lib/files";
 import { useOpenLink } from "../../../../lib/links";
 import { openWithSystem } from "../../../../lib/open-file";
 import { useProject } from "../../../../lib/project";
@@ -30,7 +32,10 @@ import { makeStyles, mono, useColors } from "../../../../theme";
 const MAX_TEXT = 200_000;
 
 /** The file as a data URL (what the phone's viewer gets), and its text when it is text. */
-type Preview = { kind: FileKind; type: string; dataUrl: string; text?: string };
+type Preview = { kind: FileKind; type: string; size: number; dataUrl: string; text?: string };
+
+/** Kinds read as text to be shown. */
+const TEXT_KINDS = new Set<FileKind>(["text", "markdown", "csv", "html"]);
 
 function readBlob(blob: Blob, as: "text" | "dataURL") {
   return new Promise<string>((resolve, reject) => {
@@ -61,10 +66,10 @@ export default function FileScreen() {
     queryKey: local ? ["local-file", server, projectId, thread ?? null, path] : ["file", server, projectId, path],
     queryFn: async (): Promise<Preview> => {
       const blob = local ? await api.getLocalFile(projectId, path, thread) : await api.getFile(projectId, path);
-      const kind = fileKind(blob.type, path);
+      const kind = fileKind(path, blob.type);
       const dataUrl = await readBlob(blob, "dataURL");
-      const text = kind === "text" || kind === "markdown" ? (await readBlob(blob, "text")).slice(0, MAX_TEXT) : undefined;
-      return { kind, type: blob.type, dataUrl, text };
+      const text = TEXT_KINDS.has(kind) ? (await readBlob(blob, "text")).slice(0, MAX_TEXT) : undefined;
+      return { kind, type: blob.type, size: blob.size, dataUrl, text };
     },
     retry: local ? false : undefined,
   });
@@ -72,6 +77,18 @@ export default function FileScreen() {
   const name = displayName(path);
   const language = codeLanguage(path);
   const [opening, setOpening] = useState(false);
+  // The PDF could not be drawn in the app (an older server without pdf.js, say): offer the phone's viewer.
+  const [pdfFailed, setPdfFailed] = useState(false);
+  const onPdfFailed = useCallback(() => setPdfFailed(true), []);
+  const router = useRouter();
+  const actions = useFileActions(projectId, {
+    onMoved: (from, to) => {
+      if (path === from || path.startsWith(`${from}/`)) router.setParams({ path: to + path.slice(from.length) });
+    },
+    onDeleted: (gone) => {
+      if (path === gone || path.startsWith(`${gone}/`)) router.back();
+    },
+  });
 
   const open = async () => {
     if (!preview.data || opening) return;
@@ -92,9 +109,16 @@ export default function FileScreen() {
           title: name,
           headerRight: () =>
             preview.data ? (
-              <Pressable accessibilityLabel={t("mobile.openFile")} hitSlop={10} disabled={opening} onPress={() => void open()}>
-                <Share2 size={20} color={opening ? colors.subtle : colors.fg} />
-              </Pressable>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 18 }}>
+                <Pressable accessibilityLabel={t("mobile.openFile")} hitSlop={10} disabled={opening} onPress={() => void open()}>
+                  <Share2 size={20} color={opening ? colors.subtle : colors.fg} />
+                </Pressable>
+                {!local && (
+                  <Pressable accessibilityLabel={t("files.more")} hitSlop={10} onPress={() => actions.open({ path, isFolder: false })}>
+                    <MoreHorizontal size={20} color={colors.fg} />
+                  </Pressable>
+                )}
+              </View>
             ) : null,
         }}
       />
@@ -118,9 +142,27 @@ export default function FileScreen() {
         </ScrollView>
       ) : preview.data.kind === "image" ? (
         <ZoomableImage uri={preview.data.dataUrl} label={name} onOpen={() => void open()} />
+      ) : preview.data.kind === "pdf" && !pdfFailed ? (
+        <PdfView base64={dataUrlBase64(preview.data.dataUrl)} path={path} server={server} onFailed={onPdfFailed} />
+      ) : preview.data.kind === "video" || preview.data.kind === "audio" ? (
+        <MediaView
+          base64={dataUrlBase64(preview.data.dataUrl)}
+          path={path}
+          audio={preview.data.kind === "audio"}
+          meta={formatFileSize(preview.data.size)}
+        />
+      ) : preview.data.kind === "csv" ? (
+        <CsvView text={preview.data.text ?? ""} />
+      ) : preview.data.kind === "html" ? (
+        <HtmlView text={preview.data.text ?? ""} />
+      ) : preview.data.kind === "archive" ? (
+        <ZipView base64={dataUrlBase64(preview.data.dataUrl)} />
       ) : (
         <View style={{ flex: 1 }}>
-          <Empty title={name} body={t("mobile.noPreviewOpen")} />
+          <Empty
+            title={name}
+            body={preview.data.kind === "pdf" ? t("files.pdfFailed") : preview.data.kind === "office" ? t("files.officeHint") : t("mobile.noPreviewOpen")}
+          />
           <View style={{ paddingHorizontal: 24 }}>
             <Button onPress={() => void open()} pending={opening}>
               {t("mobile.openFile")}
@@ -128,6 +170,7 @@ export default function FileScreen() {
           </View>
         </View>
       )}
+      {actions.element}
     </View>
   );
 }
