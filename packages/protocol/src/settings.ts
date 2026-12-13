@@ -152,6 +152,49 @@ export const CoordinatorInput = z.discriminatedUnion("mode", [
 ]);
 export type CoordinatorInput = z.infer<typeof CoordinatorInput>;
 
+/**
+ * Where memory upkeep (the thread that checks the project's notes now and then) runs and with what.
+ * default: like the project's threads, working for the default folder's computer owner, so the folder's
+ * CLI with the project's default model, or the cloud when no computer of theirs fits. cli: with a CLI
+ * on the computer of the person who picked it (only they change it; the thread works for them there).
+ * cloud: in the cloud with that cloud CLI and the cloud's model; picking it counts as agreeing to spend
+ * plan usage, so upkeep in mode "auto" starts even when the project has no computer.
+ */
+export const UpkeepSettings = z.discriminatedUnion("mode", [
+  z.object({ mode: z.literal("default") }),
+  z.object({
+    mode: z.literal("cli"),
+    runnerId: RunnerId,
+    /** The computer's name, for the members who do not own it. */
+    computer: z.string(),
+    /** Whose computer it is: the person who picked it, who alone changes it. */
+    by: z.string(),
+    cli: CliId,
+    /** From the CLI's own list (RunnerCli.models); null: the project's default for the CLI, else the CLI's own. */
+    model: z.string().nullable(),
+    effort: z.string().nullable(),
+    /** The login it runs the CLI with (RunnerCli.accounts' id); null: the project's default for the CLI, else its own. */
+    account: CliAccountId.nullable().catch(null).default(null),
+  }),
+  z.object({ mode: z.literal("cloud"), cli: CloudCli }),
+]);
+export type UpkeepSettings = z.infer<typeof UpkeepSettings>;
+
+/** Sets where memory upkeep runs: back to the default, a CLI on one of your own computers with the project's folder, or the cloud. */
+export const UpkeepInput = z.discriminatedUnion("mode", [
+  z.object({ mode: z.literal("default") }),
+  z.object({
+    mode: z.literal("cli"),
+    runnerId: RunnerId,
+    cli: CliId,
+    model: z.string().trim().min(1).max(200).nullable(),
+    effort: z.string().trim().min(1).max(20).nullable(),
+    account: CliAccountId.nullable().default(null),
+  }),
+  z.object({ mode: z.literal("cloud"), cli: CloudCli }),
+]);
+export type UpkeepInput = z.infer<typeof UpkeepInput>;
+
 export const ProjectSettings = z.object({
   name: z.string(),
   provider: ProviderId.nullable(),
@@ -196,6 +239,8 @@ export const ProjectSettings = z.object({
   folderQueue: z.boolean().default(true),
   /** How the coordinator works; older servers never send it. One the app cannot read counts as the server's model. */
   coordinator: CoordinatorSettings.catch({ mode: "model" }).default({ mode: "model" }),
+  /** Where memory upkeep runs and with what; older servers never send it. One the app cannot read counts as the default. */
+  upkeep: UpkeepSettings.catch({ mode: "default" }).default({ mode: "default" }),
   /**
    * What each thread may use before its turn stops and the person it works for is asked whether to go on
    * (UsageBudget; a thread's own Thread.budget wins). Null: off, the default. Older servers never send it.
@@ -227,6 +272,7 @@ export const UpdateProjectSettingsInput = z.object({
   worktrees: z.boolean().optional(),
   folderQueue: z.boolean().optional(),
   coordinator: CoordinatorInput.optional(),
+  upkeep: UpkeepInput.optional(),
   /** Null turns it off; a budget with neither part set counts as off too. */
   threadBudget: UsageBudget.nullable().optional(),
   goalBudget: UsageBudget.nullable().optional(),

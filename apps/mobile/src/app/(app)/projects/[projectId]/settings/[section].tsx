@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Stack, useLocalSearchParams } from "expo-router";
 import { ScrollView, StyleSheet, View } from "react-native";
 import { CoordinatorSettingsSection } from "../../../../../components/project-settings/coordinator";
+import { UpkeepSettingsSection } from "../../../../../components/project-settings/upkeep";
 import { ConnectorSettings } from "../../../../../components/project-settings/connectors";
 import { FolderSettings } from "../../../../../components/project-settings/folders";
 import { ChecksSettings, DeleteProject, GeneralSettings, WorktreeSettings } from "../../../../../components/project-settings/general";
@@ -51,6 +52,7 @@ export default function ProjectSettingsSectionScreen() {
             <>
               <ThreadsSettings projectId={projectId} canManage={canManage} />
               <CoordinatorSettingsSection projectId={projectId} canManage={canManage} />
+              <UpkeepSettingsSection projectId={projectId} canManage={canManage} />
               <AdvancedModelSettings projectId={projectId} canManage={canManage} />
             </>
           )}

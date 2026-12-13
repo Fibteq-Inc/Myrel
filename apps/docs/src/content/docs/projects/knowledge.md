@@ -47,6 +47,12 @@ At the top of the memory list, owners and admins pick how it runs:
 
 **Check now** starts a check right away.
 
+Where it runs and with which model is set under **Memory upkeep** on the project settings' **Models** tab:
+
+- **Like the threads** (the default): the folder's CLI with the project's model, the same as a thread.
+- **On my computer**: a CLI, model and effort of its own on one of your computers with the project's folder. Only that computer's owner sets or changes it, and upkeep then runs there whoever starts it.
+- **In the cloud**: a CLI in the cloud, with the cloud's model. This uses your plan, so with **Automatic** it then also starts on its own in a project without a computer.
+
 ## Files
 
 The **Files** tab holds everything uploaded to the project, and the files Myrel creates for you.

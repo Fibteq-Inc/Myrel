@@ -142,6 +142,7 @@ describe("project settings", () => {
       worktrees: true,
       folderQueue: true,
       coordinator: { mode: "model" },
+      upkeep: { mode: "default" },
       threadBudget: null,
       goalBudget: null,
     });
