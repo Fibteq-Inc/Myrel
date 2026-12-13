@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { idPattern } from "./ids";
-import { LineAgent, ProjectId, TaskId, ThreadId, Timestamp } from "./models";
+import { LineAgent, LineCompaction, ProjectId, TaskId, ThreadId, Timestamp } from "./models";
 import { SshHostKey, SshHostName, SshKeyRef, SshLocalKey, SshResult, SshTarget } from "./ssh";
 
 /**
@@ -526,6 +526,11 @@ export const RunnerToServer = z.discriminatedUnion("type", [
     agent: LineAgent.optional(),
     /** How long the step took, when known (a subagent's run, on its ending line). */
     ms: z.number().nonnegative().optional(),
+    /**
+     * The CLI compacted its context (its text is empty, so older servers skip the frame). Older
+     * runners never send it.
+     */
+    compacted: LineCompaction.optional(),
   }),
   z.object({
     type: z.literal("task.done"),

@@ -241,6 +241,11 @@ export class RunnerAgent extends Agent<Env> {
         }
         const thread = await getAgentByName(this.env.THREAD_AGENT, task.thread_id);
         if (frame.usage) await thread.cliUsage(task.id, frame.usage);
+        // The CLI compacted its context: a line in the terminal, and the next turn sends everything again.
+        if (frame.compacted) {
+          await thread.taskEvents(task.id, [{ type: "compacted", ...frame.compacted }]);
+          return;
+        }
         // Empty text: only the usage changed (a subagent starting or ending may have none).
         if (!frame.text && !frame.agent?.state) return;
         const project = await getAgentByName(this.env.PROJECT_AGENT, task.project_id);

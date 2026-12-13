@@ -98,6 +98,7 @@ export const claudeCode: Harness = {
         return [{ type: "tool", name, title: title.slice(0, 500) }];
       });
     }
+    if (ev.type === "system" && ev.subtype === "compact_boundary") return [claudeCompaction(ev)];
     if (ev.type === "result") {
       const usage = obj(ev.usage);
       const events: RunnerEvent[] = [
@@ -114,6 +115,17 @@ export const claudeCode: Harness = {
     return [];
   },
 };
+
+/**
+ * Claude Code's compact_boundary system message: `compact_metadata` says whether it compacted by
+ * itself (auto) or on /compact (manual), and how many tokens the context held before.
+ */
+export function claudeCompaction(ev: Record<string, unknown>): Extract<RunnerEvent, { type: "compacted" }> {
+  const meta = obj(ev.compact_metadata);
+  const trigger = meta.trigger === "auto" || meta.trigger === "manual" ? meta.trigger : undefined;
+  const tokens = typeof meta.pre_tokens === "number" && Number.isFinite(meta.pre_tokens) && meta.pre_tokens > 0 ? Math.round(meta.pre_tokens) : undefined;
+  return { type: "compacted", ...(trigger && { trigger }), ...(tokens !== undefined && { tokens }) };
+}
 
 /** Claude Code's MCP config for the task: Myrel's tools and the thread's connectors, secrets as `{env:NAME}`. */
 export function claudeMcpConfig(spec: TaskSpec): Record<string, unknown> {

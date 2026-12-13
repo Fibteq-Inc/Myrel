@@ -159,6 +159,15 @@ export const RunnerEvent = z.discriminatedUnion("type", [
     ms: z.number().nonnegative().optional(),
     agent: EventAgent.optional(),
   }),
+  /**
+   * The harness compacted its context (summarized the conversation to make room): how (auto or
+   * manual) and the context's size in tokens before, when it says.
+   */
+  z.object({
+    type: z.literal("compacted"),
+    trigger: z.enum(["auto", "manual"]).optional(),
+    tokens: z.number().int().nonnegative().optional(),
+  }),
   /** Prose the harness wrote. The last one is the task's summary. */
   z.object({ type: z.literal("text"), text: z.string() }),
   z.object({ type: z.literal("pr"), url: z.string().url() }),

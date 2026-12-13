@@ -83,6 +83,16 @@ describe("CLI output parsing", () => {
     expect(ADAPTERS.codex.args({ access: "edit", resume: "s-2" }).slice(-3)).toEqual(["resume", "s-2", "-"]);
   });
 
+  it("reads Claude Code compacting its context", () => {
+    const state: ParseState = {};
+    // As Claude Code's stream-json prints it (SDKCompactBoundaryMessage): by itself, then on /compact.
+    const boundary = (compact_metadata: object) => JSON.stringify({ type: "system", subtype: "compact_boundary", session_id: "s-1", uuid: "u-1", compact_metadata });
+    ADAPTERS.claude.line(boundary({ trigger: "auto", pre_tokens: 167_342 }), state);
+    ADAPTERS.claude.line(boundary({ trigger: "manual", pre_tokens: 0 }), state);
+    expect(state.compactions).toEqual([{ trigger: "auto", tokens: 167_342 }, { trigger: "manual" }]);
+    expect(state.progress).toBeUndefined();
+  });
+
   it("runs Claude Code in auto mode and keeps Codex's auto sandbox at workspace-write", () => {
     const args = ADAPTERS.claude.args({ access: "auto", asks: true });
     expect(args).toEqual(expect.arrayContaining(["--permission-mode", "auto", "--permission-prompt-tool", "mcp__myrel__approve_access"]));
@@ -491,6 +501,22 @@ printf '{"type":"result","subtype":"success","is_error":false,"result":"%s in %s
       task: "task_01JTEST0000000000000000000",
       cwd: await realpath(folder),
     });
+  });
+
+  it("tells the server when the CLI compacted its context, in a frame older servers skip", async () => {
+    await fakeClaude(
+      `read prompt
+echo '{"type":"system","subtype":"init","session_id":"sess-7"}'
+echo '{"type":"system","subtype":"compact_boundary","session_id":"sess-7","compact_metadata":{"trigger":"auto","pre_tokens":158000}}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"Done"}'`,
+    );
+    const folder = join(home, "proj");
+    await mkdir(folder);
+    const frames = await run({ folders: [{ path: folder, name: "proj" }], access: "edit" }, folder);
+    expect(frames.filter((f) => f.type === "task.progress" && f.compacted)).toEqual([
+      { type: "task.progress", taskId: "task_01JTEST0000000000000000000", text: "", compacted: { trigger: "auto", tokens: 158_000 } },
+    ]);
+    expect(frames.at(-1)).toMatchObject({ type: "task.done", ok: true });
   });
 
   /** Starts an agent turn that may continue the session of turn `after`. */
