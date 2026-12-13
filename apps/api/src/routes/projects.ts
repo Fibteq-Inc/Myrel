@@ -48,6 +48,7 @@ import { blockedIds } from "../moderation";
 import { emailEnabled } from "../notifications/channels";
 import { sendInviteEmail } from "../notifications/invite";
 import { coordinatorSettings, type StoredCoordinator } from "../coordinator-cli";
+import { type StoredUpkeep, upkeepSettings } from "../upkeep-settings";
 import { getWorkspace, listWorkspaces, notifyProject, parseFolders, parseInfo, projectWorktrees, setWorkspaceFolder, workspaceClis } from "../runners";
 import { ownsComputer } from "../sandbox/backend";
 import { parseCliModels } from "../task-model";
@@ -163,7 +164,7 @@ export const projectRoutes = new Hono<AppEnv>()
 
     const db = createDb(c.env.DB);
     const current = await readSettings(c.env, id);
-    const { name, icon, color, model, taskTarget, cloudCli, cliModels, visualCheck, codeReview, checkModels, worktrees, folderQueue, coordinator, threadBudget, goalBudget } =
+    const { name, icon, color, model, taskTarget, cloudCli, cliModels, visualCheck, codeReview, checkModels, worktrees, folderQueue, coordinator, upkeep, threadBudget, goalBudget } =
       input.data;
     // The coordinator works with a CLI only on a computer of the person turning it on, one with this
     // project's folder and that CLI: their own subscription, and every member's message starts it there.
@@ -187,6 +188,28 @@ export const projectRoutes = new Hono<AppEnv>()
       }
       storedCoordinator = JSON.stringify({ mode: "cli", runnerId, cli, model: cliModel, effort, account, by: me.id } satisfies StoredCoordinator);
     } else if (coordinator) storedCoordinator = null;
+    // Memory upkeep on a CLI: like the coordinator's, only on a computer of the person picking it, one with
+    // this project's folder and that CLI. The cloud or the default: any owner or admin.
+    let storedUpkeep: string | null | undefined;
+    if (upkeep?.mode === "cli") {
+      if (!(await ownsComputer(c.env, upkeep.runnerId, me.id))) {
+        return c.json({ error: "forbidden", message: "Only the computer's owner can have memory upkeep run on it." }, 403);
+      }
+      const installed = await workspaceClis(c.env, id, { runnerId: upkeep.runnerId });
+      if (!installed) return c.json({ error: "invalid_input", message: "This project has no folder on that computer." }, 400);
+      const installedCli = installed.clis.find((cli) => cli.id === upkeep.cli);
+      if (!installedCli) return c.json({ error: "invalid_input", message: "That CLI is not on that computer." }, 400);
+      const saved = current.upkeep;
+      const before = saved.mode === "cli" && saved.runnerId === upkeep.runnerId && saved.cli === upkeep.cli ? saved.account : null;
+      // A new pick must be a login the computer has; the saved one may stay after it lost it.
+      if (upkeep.account && upkeep.account !== before && !installedCli.accounts?.some((a) => a.id === upkeep.account)) {
+        return c.json({ error: "invalid_input", message: "That account is not on that computer." }, 400);
+      }
+      const { runnerId, cli, model: cliModel, effort, account } = upkeep;
+      storedUpkeep = JSON.stringify({ mode: "cli", runnerId, cli, model: cliModel, effort, account, by: me.id } satisfies StoredUpkeep);
+    } else if (upkeep?.mode === "cloud") {
+      storedUpkeep = JSON.stringify({ mode: "cloud", cli: upkeep.cli } satisfies StoredUpkeep);
+    } else if (upkeep) storedUpkeep = null;
     let { provider = current.provider, keyId = current.keyId } = input.data;
     if (input.data.keyId) {
       // Only your own keys or the server's shared ones can be attached to a project.
@@ -215,6 +238,7 @@ export const projectRoutes = new Hono<AppEnv>()
         ...(worktrees !== undefined && { worktrees }),
         ...(folderQueue !== undefined && { folderQueue }),
         ...(storedCoordinator !== undefined && { coordinator: storedCoordinator }),
+        ...(storedUpkeep !== undefined && { upkeep: storedUpkeep }),
         ...(threadBudget !== undefined && { threadBudget: storeBudget(threadBudget) }),
         ...(goalBudget !== undefined && { goalBudget: storeBudget(goalBudget) }),
         llmProvider: provider,
@@ -950,6 +974,7 @@ async function readSettings(env: Env, projectId: string): Promise<ProjectSetting
       worktrees: projects.worktrees,
       folderQueue: projects.folderQueue,
       coordinator: projects.coordinator,
+      upkeep: projects.upkeep,
       threadBudget: projects.threadBudget,
       goalBudget: projects.goalBudget,
     })
@@ -958,6 +983,7 @@ async function readSettings(env: Env, projectId: string): Promise<ProjectSetting
   return {
     ...row!,
     coordinator: await coordinatorSettings(env, projectId, row!.coordinator),
+    upkeep: await upkeepSettings(env, projectId, row!.upkeep),
     provider: row!.provider as ProjectSettings["provider"],
     icon: ProjectIcon.nullable().catch(null).parse(row!.icon),
     color: ProjectColor.nullable().catch(null).parse(row!.color),

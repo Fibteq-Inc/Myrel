@@ -134,6 +134,7 @@ import type { VisualCheckRole } from "../checks/loop";
 import { CODE_REVIEW_ID, type CodeReviewRole } from "../checks/review";
 import { answerLine, relayLine } from "./relay-line";
 import { listWorkspaces, workspaceClis } from "../runners";
+import { type UpkeepPlacement, upkeepPlacement } from "../upkeep-settings";
 import { clip, type HomeChatLine, type HomeProjectView, type HomeThreadLine, type HomeThreadView, type ProjectOpenCard } from "../home/view";
 import { type RoutineHost, routineTools } from "./routine-tools";
 import { GOAL_CHECK_SEC, GOAL_MAX_IDLE, GOAL_MAX_MS, GOAL_MAX_THREADS, type Goal, goalBudgetOut, type GoalHost, goalSpendText, goalTools } from "./goal";
@@ -3618,6 +3619,8 @@ export class ProjectAgent extends Agent<Env> {
 
   /** Tasks run on a local folder's CLI (not forced to the cloud): upkeep then costs no plan usage. */
   private async runsLocally(): Promise<boolean> {
+    // Upkeep set to the cloud in the Models tab: someone agreed to spend plan usage on it.
+    if ((await upkeepPlacement(this.env, this.name))?.runner.id === CLOUD_RUNNER) return true;
     const [row] = await createDb(this.env.DB)
       .select({ taskTarget: schema.projects.taskTarget })
       .from(schema.projects)
@@ -3653,17 +3656,24 @@ export class ProjectAgent extends Agent<Env> {
     if (!upkeepDue({ threadsSince, lastRunAt, now: new Date() })) return;
     if (this.openUpkeepThread() || !this.hasNotes()) return;
     if (!upkeepActive(this.upkeepMode(), await this.runsLocally())) return;
+    const placement = await upkeepPlacement(this.env, this.name);
+    // Its computer is offline: the next finished thread tries again, rather than a thread that cannot start.
+    if (placement && !placement.online) return;
     // A local folder's owner runs it on their own CLI; otherwise it works for the project's owner.
-    const actor = (await workspaceClis(this.env, this.name))?.ownerId ?? (await this.projectOwner());
-    await this.startUpkeep(actor, false);
+    const actor = placement?.actor ?? (await workspaceClis(this.env, this.name))?.ownerId ?? (await this.projectOwner());
+    await this.startUpkeep(actor, false, placement);
   }
 
-  /** "Check now" from the Memory tab: works for whoever asked. */
+  /**
+   * "Check now" from the Memory tab: works for whoever asked, or for the owner of the computer upkeep is
+   * set to run on (their pick is what lets it run there).
+   */
   async runMemoryUpkeep(userId: string): Promise<{ thread: Thread } | { error: "running" | "no_notes" }> {
     const open = this.openUpkeepThread();
     if (open) return { error: "running" };
     if (!this.hasNotes()) return { error: "no_notes" };
-    return { thread: await this.startUpkeep(userId, true) };
+    const placement = await upkeepPlacement(this.env, this.name);
+    return { thread: await this.startUpkeep(placement?.actor ?? userId, true, placement) };
   }
 
   private hasNotes(): boolean {
@@ -3689,7 +3699,6 @@ export class ProjectAgent extends Agent<Env> {
     return row?.userId ?? null;
   }
 
-  /** Opens the upkeep thread under a project-chat line, the way the coordinator opens one for an ask. */
   /**
    * Opens a visual check's evaluator thread (see checks/loop.ts) the way memory upkeep opens its
    * thread: a line in the project chat, the thread under it with its CLI and computer, the brief,
@@ -3740,12 +3749,18 @@ export class ProjectAgent extends Agent<Env> {
     return thread;
   }
 
-  private async startUpkeep(actor: string | null, manual: boolean): Promise<Thread> {
+  /**
+   * Opens the upkeep thread under a project-chat line, the way the coordinator opens one for an ask. With a
+   * placement (the Models tab's upkeep setting) it gets that CLI, computer or the cloud, and model; without
+   * one, none of its own, so it runs like the project's threads.
+   */
+  private async startUpkeep(actor: string | null, manual: boolean, placement: UpkeepPlacement | null): Promise<Thread> {
     const threadsSince = Number(this.knowledge.getSetting(UPKEEP_KEYS.threadsSince) ?? 0);
     const notes = this.knowledge.listMemory().filter((m) => m.name !== MEMORY_INDEX).length;
     const root = this.sendMessage({ threadId: null, authorKind: "system", authorId: MEMORY_UPKEEP_ID, body: upkeepNotice(threadsSince, manual) });
     const brief = upkeepBrief(notes);
-    const thread = this.createThread(root.id, UPKEEP_TITLE);
+    const created = this.createThread(root.id, UPKEEP_TITLE, null, createId("thread"), placement?.cli ?? null, placement?.runner ?? null);
+    const thread = placement?.model ? (this.updateThread(created.id, { model: placement.model }) ?? created) : created;
     this.knowledge.setSetting(UPKEEP_KEYS.threadId, thread.id);
     this.knowledge.setSetting(UPKEEP_KEYS.lastRunAt, new Date().toISOString());
     this.knowledge.setSetting(UPKEEP_KEYS.threadsSince, "0");

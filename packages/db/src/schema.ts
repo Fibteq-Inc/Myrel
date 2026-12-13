@@ -158,6 +158,12 @@ export const projects = sqliteTable("projects", {
    * server's model, as always.
    */
   coordinator: text("coordinator"),
+  /**
+   * Where memory upkeep runs and with what: JSON { mode: "cli", runnerId, cli, model, effort, account, by } or
+   * { mode: "cloud", cli } (UpkeepSettings in @myrel/protocol, without the computer's name). null: like the
+   * project's threads, as always.
+   */
+  upkeep: text("upkeep"),
   /** What each thread may use before it stops and asks, JSON UsageBudget in @myrel/protocol; null = off (the default). */
   threadBudget: text("thread_budget"),
   /** What a standing goal may use in all unless its setter named another, JSON UsageBudget; null = off (the default). */

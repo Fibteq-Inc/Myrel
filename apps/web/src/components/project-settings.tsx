@@ -38,6 +38,7 @@ import { Switch } from "./ui/controls";
 import { EvaluatorPicker } from "./evaluator-picker";
 import { BudgetInputs } from "./budget-inputs";
 import { type CoordinatorDraft, CoordinatorSection, coordinatorChange, coordinatorDraft, ModeChoice } from "./coordinator-settings";
+import { type UpkeepDraft, UpkeepSection, upkeepChange, upkeepDraft, upkeepSummary } from "./upkeep-settings";
 import { Badge, Field, HowItWorks, List, Notice, Row, Section, Select } from "./settings";
 import {
   api,
@@ -220,7 +221,7 @@ function TabList({
 
 /** The settings with what a save is changing already in them, so a switch moves at once. */
 function withChange(settings: Settings, input: UpdateProjectSettingsInput): Settings {
-  const { coordinator: _coordinator, cliModels, ...rest } = input;
+  const { coordinator: _coordinator, upkeep: _upkeep, cliModels, ...rest } = input;
   const next = { ...settings } as Record<string, unknown>;
   for (const [key, value] of Object.entries(rest)) if (value !== undefined) next[key] = value;
   if (cliModels) next.cliModels = { ...settings.cliModels, ...cliModels };
@@ -567,8 +568,9 @@ function ModelForm({ projectId, canManage }: { projectId: string; canManage: boo
   const { data: providers } = useQuery(providersQuery);
   const { data: keys = [] } = useQuery(keysQuery);
   const save = useSaveSettings(projectId);
-  const [open, setOpen] = useState<"provider" | "model" | "coordinator" | null>(null);
-  const toggle = (row: "provider" | "model" | "coordinator") => setOpen(open === row ? null : row);
+  const { data: runners = [] } = useQuery(runnersQuery);
+  const [open, setOpen] = useState<"provider" | "model" | "coordinator" | "upkeep" | null>(null);
+  const toggle = (row: "provider" | "model" | "coordinator" | "upkeep") => setOpen(open === row ? null : row);
 
   const [model, setModel] = useState(settings.model ?? "");
   useEffect(() => setModel(settings.model ?? ""), [settings.model]);
@@ -577,6 +579,10 @@ function ModelForm({ projectId, canManage }: { projectId: string; canManage: boo
   const [coordinator, setCoordinator] = useState<CoordinatorDraft>(coordinatorDraft(settings.coordinator));
   // Reset only when the saved choice itself changes, not on every refetch of the settings.
   useEffect(() => setCoordinator(coordinatorDraft(settings.coordinator)), [savedCoordinator]);
+  // Memory upkeep's choice, kept the same way.
+  const savedUpkeep = JSON.stringify(settings.upkeep);
+  const [upkeep, setUpkeep] = useState<UpkeepDraft>(upkeepDraft(settings.upkeep));
+  useEffect(() => setUpkeep(upkeepDraft(settings.upkeep)), [savedUpkeep]);
 
   const provider = settings.provider ?? "";
   const keyId = settings.keyId ?? "";
@@ -613,6 +619,15 @@ function ModelForm({ projectId, canManage }: { projectId: string; canManage: boo
     if (change) save.mutate({ coordinator: change });
   }
 
+  function onUpkeep(next: UpkeepDraft) {
+    setUpkeep(next);
+    const change = upkeepChange(settings.upkeep, next);
+    if (change) save.mutate({ upkeep: change });
+  }
+  // A model's name from the CLI's own list, on the viewer's computers; else its id.
+  const cliModelName = (cli: CliId, id: string) =>
+    runners.flatMap((r) => r.clis).find((c) => c.id === cli)?.models?.find((m) => m.id === id)?.name ?? id;
+
   function onModel(e?: FormEvent) {
     e?.preventDefault();
     if ((model.trim() || null) !== (settings.model ?? null)) save.mutate({ model: model.trim() || null });
@@ -640,6 +655,20 @@ function ModelForm({ projectId, canManage }: { projectId: string; canManage: boo
               disabled={!canManage}
               serverModel={serverModel}
             />
+          </SummaryRow>
+        </ul>
+      </Section>
+
+      <Section title={t("upkeep.title")} description={t("upkeep.description")}>
+        <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-raised">
+          <SummaryRow
+            id="project-upkeep"
+            label={t("upkeep.title")}
+            summary={upkeepSummary(settings.upkeep, t, { cloudModel, modelName: cliModelName })}
+            open={open === "upkeep"}
+            onToggle={() => toggle("upkeep")}
+          >
+            <UpkeepSection projectId={projectId} saved={settings.upkeep} value={upkeep} onChange={onUpkeep} disabled={!canManage} cloudModel={cloudModel} />
           </SummaryRow>
         </ul>
       </Section>
