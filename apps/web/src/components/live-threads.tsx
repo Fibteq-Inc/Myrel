@@ -12,9 +12,9 @@ import { ProjectBadge } from "./project-badge";
 import { PeekHover, StateIcon } from "./thread-peek";
 
 type PickProps = {
-  /** The thread whose quick window is open, if any: its row shows as chosen. */
+  /** The thread open in the home page's main area, if any: its row shows as chosen. */
   selected: string | null;
-  /** Picking a row opens its thread's quick window. */
+  /** Picking a row opens its thread in the home page's main area. */
   onPick: (row: LiveThreadRow) => void;
 };
 
@@ -22,7 +22,7 @@ type PickProps = {
  * Threads across the person's projects that wait on them, by what they ask (a decision, a review,
  * something to unblock, a failure), then those at work, then those that replied and are not closed
  * yet: the home page's ongoing panel, and what its status bar opens on narrower screens. Resting on
- * one previews it; picking one opens its quick window; the arrow opens the thread.
+ * one previews it; picking one opens it in the home page's main area; the arrow opens it in its project.
  */
 export function LiveThreadList({ projects, ...pick }: { projects: Project[] } & PickProps) {
   const t = useT();
@@ -77,7 +77,7 @@ function Row({ row, selected, onPick }: { row: LiveThreadRow } & PickProps) {
       <div className={cn("group flex items-center rounded-lg", chosen ? "bg-accent-soft ring-1 ring-accent-line" : "hover:bg-hover")}>
         <button
           type="button"
-          aria-haspopup="dialog"
+          aria-current={chosen || undefined}
           onClick={() => onPick(row)}
           className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg py-1.5 pl-2.5 text-left outline-none focus-visible:ring-1 focus-visible:ring-accent"
         >

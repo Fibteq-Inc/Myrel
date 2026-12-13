@@ -13,11 +13,12 @@ import { useT } from "@myrel/i18n/react";
 import { decisionState, lastPromptSize, parsePlanUpdate, planChecklist, waitingMessages, waitsForAgent } from "@myrel/protocol";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { ChartColumn, CircleCheck, GitPullRequest, Maximize2, MessageSquareText, Minimize2, RotateCcw, X } from "lucide-react";
+import { ArrowUpRight, ChartColumn, CircleCheck, GitPullRequest, Maximize2, MessageSquareText, Minimize2, RotateCcw, X } from "lucide-react";
 import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useRef, useState } from "react";
 import { api, projectSettingsQuery } from "../../lib/api";
 import { useProjectContext } from "../../lib/project-context";
 import { cn, IconButton } from "../../lib/ui";
+import { ProjectBadge } from "../project-badge";
 import { ArtifactCards, ThreadOutputs } from "../artifacts";
 import {
   ChatSkeleton,
@@ -56,6 +57,9 @@ const CONVERSATION = "conversation";
  * to resize, maximize it to take the whole area, close it to go back to the
  * chat. Tabs under its header switch between the conversation and what the
  * thread changed, opened, ran and produced. On phones it covers the screen.
+ *
+ * On the home page (`home`) the same thread fills the main area in place of the home chat: it neither
+ * resizes nor covers the screen, names its project, and closing it goes back to the home chat.
  */
 export function ThreadPanel({
   threadId,
@@ -63,6 +67,7 @@ export function ThreadPanel({
   artifact,
   version,
   onOpenArtifact,
+  home,
 }: {
   threadId: string;
   me: string;
@@ -70,6 +75,7 @@ export function ThreadPanel({
   artifact?: string;
   version?: number;
   onOpenArtifact: (artifact: string | undefined, version?: number) => void;
+  home?: { onClose: () => void };
 }) {
   const t = useT();
   const { project, state, status, ready, emit, loadTasks } = useProjectContext();
@@ -92,7 +98,9 @@ export function ThreadPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [threadId, status]);
 
-  const close = () => void navigate({ to: "/projects/$projectId", params: { projectId: project.id } });
+  const close = home ? home.onClose : () => void navigate({ to: "/projects/$projectId", params: { projectId: project.id } });
+  // On the home page the panel is the main area itself.
+  const docked = !home && !panel.maximized;
 
   const thread = state.threads[threadId];
   const messages = thread ? threadMessages(state, thread.id) : [];
@@ -200,14 +208,14 @@ export function ThreadPanel({
     <aside
       ref={ref}
       aria-label={thread ? t("threadPanel.label", { title: thread.title }) : t("threadPanel.labelEmpty")}
-      style={panel.maximized ? undefined : { width: panel.width, maxWidth: `calc(100% - ${CHAT_MIN}px)` }}
+      style={docked ? { width: panel.width, maxWidth: `calc(100% - ${CHAT_MIN}px)` } : undefined}
       className={cn(
-        "relative flex min-w-0 flex-col border-line bg-sunken",
-        "max-lg:fixed max-lg:inset-0 max-lg:z-30 max-lg:!w-auto max-lg:!max-w-none",
-        panel.maximized ? "flex-1" : "flex-none lg:border-l",
+        "relative flex min-h-0 min-w-0 flex-col border-line bg-sunken",
+        !home && "max-lg:fixed max-lg:inset-0 max-lg:z-30 max-lg:!w-auto max-lg:!max-w-none",
+        docked ? "flex-none lg:border-l" : "flex-1",
       )}
     >
-      {!panel.maximized && (
+      {docked && (
         <div
           role="separator"
           aria-orientation="vertical"
@@ -238,6 +246,18 @@ export function ThreadPanel({
             <div className="ml-1.5 flex min-w-0 flex-1 flex-col leading-tight">
               <h2 className="truncate text-[14px] font-semibold">{thread.title}</h2>
               <span className="flex min-w-0 items-center gap-1.5 text-[11px]">
+                {/* On the home page, whose thread this is. */}
+                {home && (
+                  <>
+                    <span className="flex min-w-0 max-w-[40%] flex-none items-center gap-1 text-muted">
+                      <ProjectBadge name={project.name} icon={project.icon} color={project.color} size={14} />
+                      <span className="truncate">{project.name}</span>
+                    </span>
+                    <span aria-hidden="true" className="text-edge-strong">
+                      ·
+                    </span>
+                  </>
+                )}
                 {/* A visual check's evaluator says which thread's work it checks, and leads back to it. */}
                 {thread.parentId && state.threads[thread.parentId] && (
                   <>
@@ -329,24 +349,33 @@ export function ThreadPanel({
             >
               {thread.resolved ? <RotateCcw size={16} /> : <CircleCheck size={16} />}
             </IconButton>
-            <IconButton
-              type="button"
-              onClick={() => panel.update({ maximized: !panel.maximized })}
-              aria-label={panel.maximized ? t("threadPanel.restore") : t("threadPanel.maximize")}
-              title={panel.maximized ? t("threadPanel.restore") : t("threadPanel.maximize")}
-              className="size-8 max-lg:!hidden"
-            >
-              {panel.maximized ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
-            </IconButton>
-            <IconButton
-              type="button"
-              onClick={close}
-              aria-label={t("threadPanel.close")}
-              title={t("threadPanel.close")}
-              className="size-8"
-            >
-              <X size={17} />
-            </IconButton>
+            {home ? (
+              <Link
+                to="/projects/$projectId/threads/$threadId"
+                params={{ projectId: project.id, threadId: thread.id }}
+                aria-label={t("home.thread.openInProject")}
+                title={t("home.thread.openInProject")}
+                className="flex size-8 flex-none items-center justify-center rounded-md text-muted outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <ArrowUpRight size={16} aria-hidden="true" />
+              </Link>
+            ) : (
+              <IconButton
+                type="button"
+                onClick={() => panel.update({ maximized: !panel.maximized })}
+                aria-label={panel.maximized ? t("threadPanel.restore") : t("threadPanel.maximize")}
+                title={panel.maximized ? t("threadPanel.restore") : t("threadPanel.maximize")}
+                className="size-8 max-lg:!hidden"
+              >
+                {panel.maximized ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+              </IconButton>
+            )}
+            {/* On the home page the bar above leads back. */}
+            {!home && (
+              <IconButton type="button" onClick={close} aria-label={t("threadPanel.close")} title={t("threadPanel.close")} className="size-8">
+                <X size={17} />
+              </IconButton>
+            )}
           </header>
 
           <div id="thread-tabpanel" role="tabpanel" aria-labelledby={`thread-tab-${tool ?? CONVERSATION}`} className="flex min-h-0 flex-1">
@@ -358,6 +387,7 @@ export function ThreadPanel({
               wide={measured > 900}
               openArtifact={artifact}
               onUsage={() => openTool("usage")}
+              target={home ? `${project.name} › ${thread.title}` : undefined}
               className={current ? "hidden" : "flex"}
             />
             {current && <div className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-sunken">{current.content}</div>}
@@ -374,6 +404,7 @@ function Conversation({
   wide,
   openArtifact,
   onUsage,
+  target,
   className = "",
 }: {
   threadId: string;
@@ -382,6 +413,8 @@ function Conversation({
   openArtifact?: string;
   /** Opens the Usage tab. */
   onUsage: () => void;
+  /** Where the composer writes, named over it (the home page, where the home chat is a click away). */
+  target?: string;
   className?: string;
 }) {
   const t = useT();
@@ -556,6 +589,11 @@ function Conversation({
         )}
       </ScrollToEnd>
       <div className={cn("mx-auto w-full", wide ? "max-w-[808px]" : "")}>
+        {target && (
+          <p className="-mb-1 truncate px-4 pt-2 text-[11.5px] text-link sm:px-5" title={target}>
+            {target}
+          </p>
+        )}
         <Composer
           key={thread.id}
           placeholder={t("thread.placeholder")}

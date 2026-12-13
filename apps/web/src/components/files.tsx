@@ -1,7 +1,7 @@
 import { useT } from "@myrel/i18n/react";
 import { ApiError, codeLanguage } from "@myrel/client";
 import type { Attachment, ProjectFile } from "@myrel/protocol";
-import { useNavigate, useParams } from "@tanstack/react-router";
+import { useNavigate } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { Check, Copy, Download, File, FileCode, FileImage, FileText, LoaderCircle, Maximize2, Paperclip, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -13,7 +13,7 @@ import { CodeTokens, lineClass, useCodeLines } from "../lib/highlight";
 import { nextPreviewText, type PreviewText, previewTextFor } from "../lib/preview-text";
 import { IconButton } from "../lib/ui";
 import { ImageViewer } from "./image-viewer";
-import { useProjectView } from "./project-view";
+import { useProjectIds, useProjectView } from "./project-view";
 
 export function formatSize(bytes: number) {
   if (bytes < 1024) return `${bytes} B`;
@@ -74,8 +74,8 @@ export function FileIcon({ path, contentType, size = 15 }: { path: string; conte
 export function AttachmentList({ attachments, project }: { attachments?: Attachment[]; project?: string }) {
   const { go } = useProjectView();
   const navigate = useNavigate();
-  const params = useParams({ strict: false });
-  const projectId = project ?? params.projectId;
+  const ids = useProjectIds();
+  const projectId = project ?? ids.projectId;
   const [viewing, setViewing] = useState<Attachment | null>(null);
   const openInFiles = (path: string) =>
     project

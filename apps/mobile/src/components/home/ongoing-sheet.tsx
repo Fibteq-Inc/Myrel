@@ -3,7 +3,7 @@ import { useT } from "@myrel/i18n/react";
 import type { LiveThread, Project } from "@myrel/protocol";
 import { useQuery } from "@tanstack/react-query";
 import { type Href, useRouter } from "expo-router";
-import { ArrowUpRight, ChevronLeft, CircleAlert, CircleCheck, CircleDashed, CirclePause, History, MessageSquareReply } from "lucide-react-native";
+import { ChevronLeft, CircleAlert, CircleCheck, CircleDashed, CirclePause, History, MessageSquareReply } from "lucide-react-native";
 import { useMemo, useState } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -16,14 +16,15 @@ import { WaitingBadge } from "../thread-status";
 /**
  * What the home screen's status bar opens, from the bottom: the threads waiting for the person, by what
  * they ask (a decision, a review, something to unblock, a failure), then those at work, then those that
- * replied and are not closed yet, across their projects (the web's ongoing panel). Tapping one opens its
- * sheet (ThreadSheet); the arrow opens the thread.
+ * replied and are not closed yet, across their projects (the web's ongoing panel). Tapping one opens the
+ * thread; a long press opens its short sheet (ThreadSheet).
  */
 export function OngoingSheet({
   projects,
   selected,
   closedFirst = false,
   onPick,
+  onPeek,
   onClose,
 }: {
   projects: Project[];
@@ -31,6 +32,7 @@ export function OngoingSheet({
   /** Opens on the recently closed threads, as the status bar does when nothing is ongoing. */
   closedFirst?: boolean;
   onPick: (row: LiveThreadRow) => void;
+  onPeek: (row: LiveThreadRow) => void;
   onClose: () => void;
 }) {
   const t = useT();
@@ -80,12 +82,12 @@ export function OngoingSheet({
           ) : (
             <>
               {!live && <Text style={styles.empty}>{t("projects.liveEmpty")}</Text>}
-              <Group title={t("home.ongoing.decisions")} warn rows={decisions} selected={selected} onPick={onPick} onClose={onClose} />
-              <Group title={t("home.ongoing.reviews")} warn rows={reviews} selected={selected} onPick={onPick} onClose={onClose} />
-              <Group title={t("home.ongoing.blocked")} warn rows={blocked} selected={selected} onPick={onPick} onClose={onClose} />
-              <Group title={t("home.ongoing.failed")} bad rows={failed} selected={selected} onPick={onPick} onClose={onClose} />
-              <Group title={t("status.working")} rows={working} selected={selected} onPick={onPick} onClose={onClose} />
-              <Group title={t("status.replied")} rows={replied} selected={selected} onPick={onPick} onClose={onClose} />
+              <Group title={t("home.ongoing.decisions")} warn rows={decisions} selected={selected} onPick={onPick} onPeek={onPeek} onClose={onClose} />
+              <Group title={t("home.ongoing.reviews")} warn rows={reviews} selected={selected} onPick={onPick} onPeek={onPeek} onClose={onClose} />
+              <Group title={t("home.ongoing.blocked")} warn rows={blocked} selected={selected} onPick={onPick} onPeek={onPeek} onClose={onClose} />
+              <Group title={t("home.ongoing.failed")} bad rows={failed} selected={selected} onPick={onPick} onPeek={onPeek} onClose={onClose} />
+              <Group title={t("status.working")} rows={working} selected={selected} onPick={onPick} onPeek={onPeek} onClose={onClose} />
+              <Group title={t("status.replied")} rows={replied} selected={selected} onPick={onPick} onPeek={onPeek} onClose={onClose} />
             </>
           )}
         </ScrollView>
@@ -140,6 +142,7 @@ function Group({
   rows,
   selected,
   onPick,
+  onPeek,
   onClose,
 }: {
   title: string;
@@ -148,6 +151,7 @@ function Group({
   rows: LiveThreadRow[];
   selected: string | null;
   onPick: (row: LiveThreadRow) => void;
+  onPeek: (row: LiveThreadRow) => void;
   onClose: () => void;
 }) {
   const colors = useColors();
@@ -159,17 +163,28 @@ function Group({
         {title} · {rows.length}
       </Text>
       {rows.map((row) => (
-        <Row key={row.thread.id} row={row} chosen={selected === row.thread.id} onPick={onPick} onClose={onClose} />
+        <Row key={row.thread.id} row={row} chosen={selected === row.thread.id} onPick={onPick} onPeek={onPeek} onClose={onClose} />
       ))}
     </View>
   );
 }
 
-function Row({ row, chosen, onPick, onClose }: { row: LiveThreadRow; chosen: boolean; onPick: (row: LiveThreadRow) => void; onClose: () => void }) {
+function Row({
+  row,
+  chosen,
+  onPick,
+  onPeek,
+  onClose,
+}: {
+  row: LiveThreadRow;
+  chosen: boolean;
+  onPick: (row: LiveThreadRow) => void;
+  onPeek: (row: LiveThreadRow) => void;
+  onClose: () => void;
+}) {
   const t = useT();
   const colors = useColors();
   const styles = useStyles();
-  const router = useRouter();
   const relativeTime = useRelativeTime();
   const { project, thread } = row;
   // A thread at work shows how far its plan is as a bar; "2/5" stays as the bar's label.
@@ -179,9 +194,14 @@ function Row({ row, chosen, onPick, onClose }: { row: LiveThreadRow; chosen: boo
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ selected: chosen }}
+        accessibilityHint={t("home.ongoing.peekHint")}
         onPress={() => {
           onClose();
           onPick(row);
+        }}
+        onLongPress={() => {
+          onClose();
+          onPeek(row);
         }}
         style={({ pressed }) => [styles.pick, pressed && { opacity: 0.6 }]}
       >
@@ -208,18 +228,6 @@ function Row({ row, chosen, onPick, onClose }: { row: LiveThreadRow; chosen: boo
         </View>
         <WaitingBadge count={thread.cards} />
         <Text style={styles.age}>{relativeTime(thread.updatedAt)}</Text>
-      </Pressable>
-      <Pressable
-        accessibilityRole="link"
-        accessibilityLabel={t("home.ongoing.open", { thread: thread.title })}
-        hitSlop={8}
-        onPress={() => {
-          onClose();
-          router.push(`/projects/${project.id}/threads/${thread.id}` as Href);
-        }}
-        style={({ pressed }) => [styles.open, pressed && { opacity: 0.6 }]}
-      >
-        <ArrowUpRight size={17} color={colors.subtle} />
       </Pressable>
     </View>
   );
@@ -270,10 +278,9 @@ const useStyles = makeStyles((colors) =>
     group: { fontSize: 11.5, fontWeight: "500", letterSpacing: 0.6, textTransform: "uppercase", paddingHorizontal: 8, paddingTop: 10, paddingBottom: 4 },
     row: { flexDirection: "row", alignItems: "center", borderRadius: radius.md },
     chosen: { backgroundColor: colors.accentSoft, borderWidth: 1, borderColor: colors.accentLine },
-    pick: { flex: 1, flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 9, paddingLeft: 8, minWidth: 0 },
+    pick: { flex: 1, flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 9, paddingHorizontal: 8, minWidth: 0 },
     threadTitle: { color: colors.fg, fontSize: 14, fontWeight: "500" },
     sub: { color: colors.subtle, fontSize: 12 },
-    open: { width: 40, height: 40, alignItems: "center", justifyContent: "center" },
     titleRow: { flexDirection: "row", alignItems: "center", gap: 4 },
     back: { width: 32, height: 32, alignItems: "center", justifyContent: "center" },
     history: { marginLeft: "auto", width: 40, height: 40, alignItems: "center", justifyContent: "center", borderRadius: radius.md },

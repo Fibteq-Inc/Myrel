@@ -16,7 +16,7 @@ import {
   threadIdFromHref,
   withoutDecisions,
 } from "@myrel/protocol";
-import { Link, useParams } from "@tanstack/react-router";
+import { Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { Check, Copy, FileText, MessagesSquare, MonitorSmartphone } from "lucide-react";
 import { Fragment, memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -26,7 +26,7 @@ import remarkGfm from "remark-gfm";
 import { filesQuery, runnersQuery, workspaceQuery } from "../../lib/api";
 import { CodeTokens, useCodeLines } from "../../lib/highlight";
 import { FilePreview, ImageFileViewer, isImageFile } from "../files";
-import { useProjectView } from "../project-view";
+import { useProjectIds, useProjectView } from "../project-view";
 import { DecisionCard, DecisionSteps } from "./decision-card";
 
 export type DecisionHandlers = {
@@ -73,7 +73,7 @@ const MarkdownBody = memo(function MarkdownBody({
   answers,
   onChoose,
 }: BodyProps) {
-  const { projectId } = useParams({ strict: false });
+  const { projectId } = useProjectIds();
   const files = useMentionedFiles(body, useProjectFiles(projectId));
   // react-markdown parses again on every draw, so the drawn body is kept until what it shows changes:
   // the project's file list arriving after the conversation (or a thread opening beside it) leaves it be.
@@ -293,7 +293,7 @@ function FileCode({ projectId, code }: { projectId: string; code: string }) {
 function FileChip({ projectId, file, children }: { projectId: string; file: FileRef; children: ReactNode }) {
   const t = useT();
   // Read here rather than by the message, so a thread opening beside the conversation does not redraw its messages.
-  const { threadId } = useParams({ strict: false });
+  const { threadId } = useProjectIds();
   const [open, setOpen] = useState(false);
   const elsewhere = file.kind === "elsewhere";
   return (

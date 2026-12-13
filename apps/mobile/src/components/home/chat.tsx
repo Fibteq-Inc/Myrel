@@ -113,10 +113,12 @@ function useOpenPlace() {
  * from what it reads there; work it suggests comes as a forward card they send or let go; a message
  * tagged with @project (or a thread) goes straight there and its answer comes back here. Cards waiting
  * for them sit at the bottom, under one line saying what is at work; that line opens the threads at work
- * or waiting, and tapping one opens its sheet (what it is doing, its cards, a box to write to it).
+ * or waiting: tapping one opens the whole thread, a long press its sheet (what it is doing, its cards, a
+ * box to write to it).
  */
 export function HomeChat({ projects }: { projects: Project[] }) {
   const t = useT();
+  const router = useRouter();
   const colors = useColors();
   const styles = useStyles();
   const insets = useSafeAreaInsets();
@@ -246,21 +248,22 @@ export function HomeChat({ projects }: { projects: Project[] }) {
     setDraft(text);
     composerInput.current?.focus();
   }, []);
-  // The thread whose sheet is open, picked in the ongoing list or in the strip of waiting cards.
+  // A thread picked in the ongoing list opens whole, on its own screen; back returns here.
+  const pickThread = (row: LiveThreadRow) => router.push(`/projects/${row.project.id}/threads/${row.thread.id}` as Href);
+  // A long press shows the thread's short sheet instead: plan, latest messages, its cards.
   const [peek, setPeek] = useState<LiveThreadRow | null>(null);
-  const pickThread = (row: LiveThreadRow) => {
+  const peekThread = (row: LiveThreadRow) => {
     // After the ongoing sheet's slide-out: iOS shows no second modal while one is still leaving.
     setTimeout(() => setPeek(row), 350);
   };
-  // A card in the strip opens its thread's sheet, where the card is answered beside the agent's words.
-  const openCard = useCallback((group: HomeCardGroup, project: Project | undefined) => {
-    const first = group.cards[0]!;
-    if (!first.threadId || !project) return;
-    setPeek({
-      project,
-      thread: { id: first.threadId, title: first.threadTitle ?? "", state: "waiting", needs: "decision", cards: group.cards.length, step: null, progress: null, updatedAt: first.createdAt },
-    });
-  }, []);
+  // A card in the strip opens its thread, where the card is answered under the agent's latest words.
+  const openCard = useCallback(
+    (group: HomeCardGroup, project: Project | undefined) => {
+      const first = group.cards[0]!;
+      if (first.threadId && project) router.push(`/projects/${project.id}/threads/${first.threadId}` as Href);
+    },
+    [router],
+  );
 
   // KeyboardAvoidingView measures itself from its parent, so the header above it is made up for (see Conversation).
   const frame = useRef<ComponentRef<typeof View>>(null);
@@ -373,6 +376,7 @@ export function HomeChat({ projects }: { projects: Project[] }) {
           selected={peek?.thread.id ?? null}
           closedFirst={ongoingOpen === "closed"}
           onPick={pickThread}
+          onPeek={peekThread}
           onClose={() => setOngoingOpen(false)}
         />
       )}

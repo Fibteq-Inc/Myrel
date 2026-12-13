@@ -30,7 +30,7 @@ import { AttachmentList, PendingAttachments } from "./files";
 import { ClosedThreadList, LiveThreadList, liveThreadCount, RecentlyClosed, useClosedThreads } from "./live-threads";
 import { HomeMarkdown } from "./home-card";
 import { ProjectBadge } from "./project-badge";
-import { ThreadQuickWindow } from "./thread-peek";
+import { HomeThread } from "./home-thread";
 
 const NO_NAMES: Record<string, string> = {};
 
@@ -51,10 +51,26 @@ const SENT_GLOW = "sent-glow";
  * from what it reads there; work it suggests comes as a forward card they send or let go. A message
  * tagged with @project (or a thread) goes straight there, and the answer comes back here. Cards waiting
  * for them sit at the end of the chat. On wide screens a panel beside the chat lists the threads at work
- * or waiting, across projects; resting on one previews it, picking one opens its quick window. On narrower
+ * or waiting, across projects; resting on one previews it, picking one opens the whole thread in the
+ * chat's place (`open`), the chat kept underneath so it is as it was on the way back. On narrower
  * screens the status line over the composer opens the same list.
  */
-export function HomeCoordinator({ projects, header }: { projects: Project[]; header: ReactNode }) {
+export function HomeCoordinator({
+  projects,
+  header,
+  me,
+  open,
+  onOpen,
+  onClose,
+}: {
+  projects: Project[];
+  header: ReactNode;
+  me: string;
+  /** The thread shown in the chat's place. */
+  open: { projectId: string; threadId: string } | null;
+  onOpen: (projectId: string, threadId: string) => void;
+  onClose: () => void;
+}) {
   const t = useT();
   const queryClient = useQueryClient();
   const { data: chat } = useQuery({
@@ -83,18 +99,16 @@ export function HomeCoordinator({ projects, header }: { projects: Project[]; hea
     setHeldVersion((v) => v + 1);
   }, [older, chat?.before]);
   const [mention, setMention] = useState<Mention | null>(null);
-  // The thread whose quick window is open, picked in the ongoing list or in the strip of waiting cards.
-  const [peek, setPeek] = useState<LiveThreadRow | null>(null);
-  const pickThread = setPeek;
-  // A card in the strip opens its thread's quick window, where the card is answered beside the agent's words.
-  const openCard = useCallback((group: HomeCardGroup, project: Project | undefined) => {
-    const first = group.cards[0]!;
-    if (!first.threadId || !project) return;
-    setPeek({
-      project,
-      thread: { id: first.threadId, title: first.threadTitle ?? "", state: "waiting", needs: "decision", cards: group.cards.length, step: null, progress: null, updatedAt: first.createdAt },
-    });
-  }, []);
+  // A thread picked in the ongoing list opens in the chat's place.
+  const pickThread = useCallback((row: LiveThreadRow) => onOpen(row.project.id, row.thread.id), [onOpen]);
+  // A card in the strip opens its thread, where the card is answered under the agent's latest words.
+  const openCard = useCallback(
+    (group: HomeCardGroup, project: Project | undefined) => {
+      const first = group.cards[0]!;
+      if (first.threadId && project) onOpen(project.id, first.threadId);
+    },
+    [onOpen],
+  );
   // The composer writes what the empty state's example questions put there.
   const [draft, setDraft] = useState("");
   const composerInput = useRef<HTMLTextAreaElement>(null);
@@ -239,7 +253,8 @@ export function HomeCoordinator({ projects, header }: { projects: Project[]; hea
 
   return (
     <div className="flex min-h-0 flex-1">
-      <section aria-label={t("home.title")} className="flex min-h-0 min-w-0 flex-1 flex-col">
+      {/* Hidden, not unmounted, while a thread is open: its place in the chat, draft and cards stay as they were. */}
+      <section aria-label={t("home.title")} hidden={!!open} className="flex min-h-0 min-w-0 flex-1 flex-col [&[hidden]]:hidden">
         {header}
         <div className="relative flex min-h-0 flex-1 flex-col">
           <div
@@ -297,7 +312,7 @@ export function HomeCoordinator({ projects, header }: { projects: Project[]; hea
           <StatusLine
             projects={projects}
             cards={cardCount}
-            selected={peek?.thread.id ?? null}
+            selected={open?.threadId ?? null}
             onPick={pickThread}
             onCards={() => {
               const show = () => document.getElementById("home-cards")?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -324,8 +339,18 @@ export function HomeCoordinator({ projects, header }: { projects: Project[]; hea
           />
         </div>
       </section>
-      <OngoingPanel projects={projects} selected={peek?.thread.id ?? null} onPick={pickThread} />
-      {peek && <ThreadQuickWindow key={peek.thread.id} row={peek} projects={projects} onClose={() => setPeek(null)} />}
+      {open && (
+        <HomeThread
+          key={open.projectId}
+          projectId={open.projectId}
+          threadId={open.threadId}
+          projects={projects}
+          me={me}
+          cards={cardCount}
+          onClose={onClose}
+        />
+      )}
+      <OngoingPanel projects={projects} selected={open?.threadId ?? null} onPick={pickThread} />
     </div>
   );
 }
@@ -1067,7 +1092,7 @@ function TrackThreadRow({ projectId, thread }: { projectId: string; thread: Home
       <CircleCheck {...props} className="flex-none text-ok" />
     );
   // A thread at work says how far its plan is; the step itself is in the ongoing panel, the preview and
-  // the quick window (and this row's tooltip), where it has room. Here a long step pushed the title to
+  // the thread (and this row's tooltip), where it has room. Here a long step pushed the title to
   // nothing and the pull request out of the card.
   const label =
     thread.state === "working"
@@ -1278,8 +1303,8 @@ function SummaryList({ title, rows, tone }: { title: string; rows: HomeSummaryTh
 
 /**
  * Cards waiting for the person's answer across their projects, at the end of the home chat, as one line
- * each: where it comes from and what it asks. A line opens that thread's quick window, where the card is
- * answered with the agent's own words above it; a card in a project chat opens that chat.
+ * each: where it comes from and what it asks. A line opens that thread in the chat's place, where the card
+ * is answered under the agent's own words; a card in a project chat opens that chat.
  */
 function HomeCards({ projects, onCount, onOpen }: { projects: Project[]; onCount: (count: number) => void; onOpen: (group: HomeCardGroup, project: Project | undefined) => void }) {
   const t = useT();

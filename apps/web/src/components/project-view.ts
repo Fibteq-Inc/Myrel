@@ -1,5 +1,5 @@
-import { useNavigate, useSearch } from "@tanstack/react-router";
-import { useCallback } from "react";
+import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
+import { createContext, useCallback, useContext } from "react";
 import type { KnowledgeSection } from "./project-knowledge";
 import { type ProjectSettingsTab, projectSettingsTab } from "./project-settings";
 
@@ -59,17 +59,38 @@ export function viewSearch(view: ProjectView, rest: Omit<ProjectSearch, "view"> 
   return { view: view === "chat" ? undefined : view, item: undefined, v: undefined, section: undefined, list: undefined, ...rest };
 }
 
+/**
+ * A project's thread shown outside the project's pages (the home page's main area), so what inside it
+ * reads the project and thread from the URL finds them here instead.
+ */
+export const ProjectPlace = createContext<{ projectId: string; threadId?: string } | null>(null);
+
+/** The project (and thread) on screen: from the project's URL, or from a thread shown on the home page. */
+export function useProjectIds(): { projectId?: string; threadId?: string } {
+  const params = useParams({ strict: false });
+  const place = useContext(ProjectPlace);
+  return place ?? { projectId: params.projectId, threadId: params.threadId };
+}
+
 /** The open tab, and a way to switch tabs without closing the open thread. */
 export function useProjectView() {
   const search = useSearch({ strict: false }) as ProjectSearch;
   const navigate = useNavigate();
+  const place = useContext(ProjectPlace);
   const go = useCallback(
     (view: ProjectView, rest: Omit<ProjectSearch, "view"> = {}) =>
-      void navigate({
-        to: ".",
-        search: ((prev: Record<string, unknown>) => ({ ...prev, ...viewSearch(view, rest) })) as never,
-      }),
-    [navigate],
+      // Outside the project's pages a tab is the project's own: going there leaves the home page.
+      place
+        ? void navigate({
+            to: place.threadId ? "/projects/$projectId/threads/$threadId" : "/projects/$projectId",
+            params: { projectId: place.projectId, threadId: place.threadId } as never,
+            search: viewSearch(view, rest) as never,
+          })
+        : void navigate({
+            to: ".",
+            search: ((prev: Record<string, unknown>) => ({ ...prev, ...viewSearch(view, rest) })) as never,
+          }),
+    [navigate, place],
   );
-  return { view: (search.view ?? "chat") as ProjectView, search, go };
+  return { view: place ? "chat" : ((search.view ?? "chat") as ProjectView), search: place ? {} : search, go };
 }
