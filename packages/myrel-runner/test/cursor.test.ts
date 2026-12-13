@@ -20,14 +20,17 @@ afterEach(() => {
 
 describe("Cursor CLI arguments", () => {
   it("runs headless with JSON events, the prompt on stdin", () => {
-    const base = ["-p", "--output-format", "stream-json", "--trust"];
+    // Only full access trusts the folder for the person; below it the folder must be one they trusted in Cursor.
+    const base = ["-p", "--output-format", "stream-json"];
     // Ask mode reads and answers; plan mode would leave out Myrel's tools.
     expect(cursor.args({ access: "read" })).toEqual([...base, "--mode", "ask"]);
     // Edits and commands in its sandbox: the workspace, no network.
     expect(cursor.args({ access: "edit" })).toEqual([...base, "--sandbox", "enabled"]);
     expect(cursor.args({ access: "auto" })).toEqual([...base, "--sandbox", "enabled"]);
     // --force would take commands out of the sandbox, so only full access uses it.
-    expect(cursor.args({ access: "full" })).toEqual([...base, "--force", "--sandbox", "disabled"]);
+    expect(cursor.args({ access: "full" })).toEqual([...base, "--trust", "--force", "--sandbox", "disabled"]);
+    expect(cursor.accessNote?.("edit", "/code/app")).toContain("cursor-agent once in /code/app");
+    expect(cursor.accessNote?.("full", "/code/app")).toBeUndefined();
     expect(cursor.args({ access: "edit", dirs: ["/code/lib"], resume: "chat-1", extra: ["--approve-mcps"] })).toEqual([
       ...base,
       "--sandbox",
