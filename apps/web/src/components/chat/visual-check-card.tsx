@@ -4,9 +4,10 @@ import type { VisualCheckAction, VisualCheckCard as Card, VisualCheckStatus } fr
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Check, CircleAlert, CircleCheck, CircleDashed, CircleX, Image, LoaderCircle, ScanEye, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { api } from "../../lib/api";
 import { cn, errorMessage } from "../../lib/ui";
+import { useMediaUrl } from "../file-previews/views";
 import { useProjectView } from "../project-view";
 import { Command } from "../runners";
 
@@ -24,7 +25,7 @@ function fileName(path: string): string {
   return path.slice(path.lastIndexOf("/") + 1);
 }
 
-/** A project file as an image URL for as long as the component shows it. */
+/** A project file as an image URL for as long as the component shows it (see useMediaUrl). */
 function useFileImage(projectId: string, path: string | null) {
   const { data: blob } = useQuery({
     queryKey: ["projects", projectId, "file-image", path],
@@ -32,14 +33,7 @@ function useFileImage(projectId: string, path: string | null) {
     enabled: !!path,
     staleTime: Number.POSITIVE_INFINITY,
   });
-  const [url, setUrl] = useState<string | null>(null);
-  useEffect(() => {
-    if (!blob) return;
-    const next = URL.createObjectURL(blob);
-    setUrl(next);
-    return () => URL.revokeObjectURL(next);
-  }, [blob]);
-  return url;
+  return useMediaUrl(blob, path ?? "");
 }
 
 /**

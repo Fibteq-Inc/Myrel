@@ -8,6 +8,7 @@ export * from "./knowledge";
 export * from "./paths";
 export * from "./usage";
 export * from "./settings";
+export * from "./permissions";
 export * from "./runner";
 export * from "./ssh";
 export * from "./artifacts";

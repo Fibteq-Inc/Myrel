@@ -2,13 +2,14 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
-import type { CliId, CliLimits, RunnerToServer, ServerToRunner, TaskGithub } from "@myrel/protocol";
+import { CLI_NAMES, type CliId, type CliLimits, type RunnerToServer, type ServerToRunner, type TaskGithub } from "@myrel/protocol";
 import { type AcpMcpServer, AcpTurn } from "./acp";
 import { type AppServerAsk, type AppServerAskInput, AppServerTurn, type AppServerTurnOptions, approveAccess, askConnectorQuestion } from "./app-server";
 import { checkpointTurn } from "./checkpoints";
 import { ClaudeStreamTurn } from "./claude-stream";
 import { accountEnv, signInHint } from "./accounts";
 import { ADAPTERS, type ClaudeSessionTotals, type CliAdapter, hasAppServer, hasStreamInput, modelFlags, type ParseState, safeModel } from "./clis";
+import { rulesNote } from "./permissions";
 import { childEnv, type RunnerConfig, type SessionStore, type StoredSession } from "./config";
 import { GitCredentials, threadTrailerEnv } from "./github";
 import { sandboxed, sandboxNote } from "./sandbox";
@@ -169,6 +170,7 @@ export class TaskRunner {
         access: config.access,
         dirs,
         ...(task.reviewModel && { reviewModel: task.reviewModel }),
+        ...(task.rules && { rules: task.rules }),
         ...(skills && { skills: { plugin: skills.plugin, dir: skills.skills } }),
       });
     }
@@ -187,6 +189,9 @@ export class TaskRunner {
     }
     // Where the CLI works without asking, so Myrel only asks about what is really outside.
     if (task.agent) this.send({ type: "task.folders", taskId: task.taskId, folders: [cwd, ...dirs] });
+    // The project's permission rules this CLI cannot apply, said once in the turn's log.
+    const ruled = task.rules?.length && task.agent ? rulesNote(task.cli, CLI_NAMES[task.cli], task.rules) : null;
+    if (ruled) this.send({ type: "task.note", taskId: task.taskId, text: ruled });
 
     // A session that cannot be resumed (deleted, or from another CLI version) fails before any
     // output: the turn then starts a new session with the whole thread.
@@ -445,7 +450,16 @@ export class TaskRunner {
       // other folders when the run may change files at all.
       const writable = config.access === "read" ? [] : dirs;
       const folders = adapter.acpFolders ? { read: [...(skills ? [skills.skills] : []), ...(config.access === "read" ? dirs : [])], write: writable } : undefined;
-      const session = { cwd, prompt: input, mcpServers: agent.mcpServers ?? [], resume, dirs, folders, ...adapter.acp(config.access, safeModel(task.model)) };
+      const session = {
+        cwd,
+        prompt: input,
+        mcpServers: agent.mcpServers ?? [],
+        resume,
+        dirs,
+        folders,
+        ...(task.rules && task.agent && { rules: task.rules }),
+        ...adapter.acp(config.access, safeModel(task.model)),
+      };
       state.acp = new AcpTurn(io, session, state);
       state.acp.start();
     } else if (run.appServer) {

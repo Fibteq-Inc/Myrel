@@ -256,6 +256,7 @@ export async function startRunner(opts: StartOptions = {}): Promise<RunnerHandle
         "goal-check",
         "cli-update",
         "checkpoints",
+        "permission-rules",
         ...(updates === "service" ? (["update"] as const) : []),
         ...(statsOn() ? (["stats"] as const) : []),
       ],

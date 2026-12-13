@@ -16,16 +16,19 @@ type View = { scale: number; x: number; y: number };
  *
  * A null `url` is a picture still loading (a message's attachment opens the viewer before its
  * file arrives); `error` replaces it when it could not be loaded. With `onOpenInFiles` the toolbar
- * also leads to the file in the project's files tab.
+ * also leads to the file in the project's files tab. The download button uses `downloadUrl`, a URL
+ * that only ever saves the bytes (see useDownloadUrl); without one the toolbar has none.
  */
 export function ImageViewer({
   url,
+  downloadUrl,
   name,
   error,
   onClose,
   onOpenInFiles,
 }: {
   url: string | null;
+  downloadUrl?: string | null;
   name: string;
   error?: string;
   onClose: () => void;
@@ -192,9 +195,9 @@ export function ImageViewer({
             <FolderOpen size={16} />
           </IconButton>
         )}
-        {url && (
+        {url && downloadUrl && (
           <a
-            href={url}
+            href={downloadUrl}
             download={name}
             aria-label={t("files.download")}
             title={t("files.download")}
