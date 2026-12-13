@@ -10,8 +10,11 @@ import { suspiciousSignals } from "../agents/external";
 /** A tool as a server lists it (MCP 2025-06-18 and 2026-07-28 alike). */
 export type RawTool = { name?: unknown; title?: unknown; description?: unknown; inputSchema?: unknown; annotations?: unknown };
 
-/** What Myrel keeps of a listed tool: the description people read, and what approval pins. */
-export type ScannedTool = { name: string; description?: string; fingerprint: string; signals: ToolSignal[] };
+/**
+ * What Myrel keeps of a listed tool: the description people read, and what approval pins. readOnly:
+ * its annotations say it changes nothing (`readOnlyHint`), as the server claims it.
+ */
+export type ScannedTool = { name: string; description?: string; fingerprint: string; signals: ToolSignal[]; readOnly?: true };
 
 /** Past these, a description (or all of a tool's text) is far longer than a tool needs: room to hide instructions in. */
 const LONG_DESCRIPTION = 5000;
@@ -108,5 +111,6 @@ export async function scanTool(raw: unknown): Promise<ScannedTool | null> {
     ...(typeof tool.description === "string" && { description: tool.description.slice(0, 300) }),
     fingerprint: await toolFingerprint(tool),
     signals: toolSignals(tool),
+    ...((tool.annotations as { readOnlyHint?: unknown } | null | undefined)?.readOnlyHint === true && { readOnly: true as const }),
   };
 }
