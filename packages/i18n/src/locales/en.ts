@@ -842,7 +842,7 @@ export const en = {
   "ssh.continueSetup": "Finish setup",
   "ssh.rule": "Rule",
   "ssh.rule.ask": "Ask for every command",
-  "ssh.rule.askDetail": "Each command waits for your OK on a card in the thread. You can allow the server for the rest of a turn; destructive commands always ask.",
+  "ssh.rule.askDetail": "Each command waits for your OK on a card in the thread. You can allow the server for the rest of a turn; commands that look destructive still ask, a guess on their text rather than a guarantee.",
   "ssh.rule.off": "Off",
   "ssh.rule.offDetail": "The server stays here, but agents cannot use it.",
   "ssh.ruleIntro": "How agents may use {name}:",

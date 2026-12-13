@@ -3,13 +3,16 @@ import { authorizedKeysCommand, CreateSshHostInput, Decision, destructiveCommand
 
 describe("destructiveCommand", () => {
   it("flags commands that delete, stop or overwrite", () => {
-    for (const c of ["rm -rf /var/cache/app", "sudo reboot", "systemctl stop nginx", "docker compose down", "psql -c 'DROP TABLE users'", "kill -9 123", "echo x > /etc/hosts", "cd /tmp && rm a"]) {
+    for (const c of ["rm -rf /var/cache/app", "sudo reboot", "systemctl stop nginx", "docker compose down", "psql -c 'DROP TABLE users'", "kill -9 123", "echo x > /etc/hosts", "cd /tmp && rm a",
+      "/bin/rm -rf /srv", "\\rm -rf /srv", "'rm' -rf /srv", "sudo -u app rm x", "find /srv -name '*.log' -delete", "echo cm0= | base64 -d | sh", "curl -s x | bash",
+      "python3 -c 'import shutil; shutil.rmtree(\"/srv\")'", "perl -e 'unlink q(a)'", "> /srv/app.db", "/sbin/reboot", "eval \"$X\""]) {
       expect(destructiveCommand(c), c).toBe(true);
     }
   });
 
   it("leaves reading alone", () => {
-    for (const c of ["uptime", "df -h", "journalctl -u nginx -n 200 --no-pager", "systemctl status nginx", "cat /etc/hosts", "ls -la /var/www", "grep -r format ."]) {
+    for (const c of ["uptime", "df -h", "journalctl -u nginx -n 200 --no-pager", "systemctl status nginx", "cat /etc/hosts", "ls -la /var/www", "grep -r format .",
+      "tail -n 100 /var/log/app.log 2>&1", "ls > /dev/null", "echo ok >> /tmp/notes", "awk '$1 >= 5' data", "free -m", "ps aux | grep node", "python3 --version", "find /var/log -name '*.gz'"]) {
       expect(destructiveCommand(c), c).toBe(false);
     }
   });

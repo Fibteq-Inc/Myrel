@@ -840,7 +840,7 @@ export const tr: Catalog = {
   "ssh.continueSetup": "Kurulumu bitir",
   "ssh.rule": "Kural",
   "ssh.rule.ask": "Her komutta sor",
-  "ssh.rule.askDetail": "Her komut thread'deki kartta senin onayını bekler. Sunucuya bir tur boyunca izin verebilirsin; yıkıcı komutlar yine de her seferinde sorulur.",
+  "ssh.rule.askDetail": "Her komut thread'deki kartta senin onayını bekler. Sunucuya bir tur boyunca izin verebilirsin; yıkıcı görünen komutlar yine sorulur. Bu, komut metnine bakan bir tahmindir, kesin bir sınır değildir.",
   "ssh.rule.off": "Kapalı",
   "ssh.rule.offDetail": "Sunucu burada kayıtlı kalır ama ajanlar kullanamaz.",
   "ssh.ruleIntro": "Ajanlar {name} sunucusunu nasıl kullanabilir:",
