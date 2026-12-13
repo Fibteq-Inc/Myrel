@@ -24,7 +24,7 @@
     "@myrel/protocol": "workspace:*",
     "@myrel/runner-core": "workspace:*",
     "agents": "0.28.1",
-    "better-auth": "1.7.16",
+    "better-auth": "1.7.30",
     "drizzle-orm": "0.45.4",
     "hono": "4.13.16",
     "zod": "4.6.7"
