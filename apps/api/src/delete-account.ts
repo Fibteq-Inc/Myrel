@@ -2,6 +2,7 @@ import { createDb, schema } from "@myrel/db";
 import { getAgentByName } from "agents";
 import { and, asc, eq, inArray, ne } from "drizzle-orm";
 import { beforeDeleteAccount, type LimitCheck } from "./extensions";
+import { leaveOrganizationsForGood } from "./orgs/access";
 import { deleteProject } from "./projects/delete";
 import { deleteOwnerFiles } from "./skills/store";
 
@@ -23,6 +24,8 @@ const SUCCESSION = { owner: 0, admin: 1, member: 2 } as const;
 export async function deleteAccount(env: Env, userId: string): Promise<LimitCheck> {
   const ready = await beforeDeleteAccount(env, userId);
   if (!ready.ok) return ready;
+  // Organizations first, so their projects already have their next owner when the loop below looks.
+  await leaveOrganizationsForGood(env, userId, deleteProject);
   const db = createDb(env.DB);
   const mine = await db
     .select({ projectId: projectMembers.projectId, role: projectMembers.role })

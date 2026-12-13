@@ -7,6 +7,7 @@ import { eq } from "drizzle-orm";
 import { captchaPlugins } from "./captcha";
 import { legalLinks } from "./extensions";
 import { admitNewUser } from "./instance";
+import { orgPlugins } from "./orgs/plugin";
 import { trustedOrigins } from "./origins";
 import { sendPasswordResetEmail, sendVerificationEmail, verificationRequired } from "./verification";
 
@@ -78,7 +79,7 @@ export function createAuth(env: Env) {
       },
     },
     // Bearer tokens let native clients (desktop, Expo) authenticate without cookies.
-    plugins: [bearer(), ...captchaPlugins(env)],
+    plugins: [bearer(), ...captchaPlugins(env), ...orgPlugins(env)],
     telemetry: { enabled: false },
   });
   self.ctx = auth.$context;
