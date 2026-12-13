@@ -93,3 +93,8 @@ export function heldMessage(state: Pick<ToolState, "held">, tool: string, connec
         : "it is new";
   return `The tool ${tool} of ${connector} is waiting for approval in the connector's settings because ${why}. Tell the person; a project owner or admin (or, for a personal connector, its owner) can approve it there. Carry on without it until then.`;
 }
+
+/** Why a call of a tool that is not among a connector's approved ones is refused, for the agent to pass on. */
+export function unapprovedMessage(tool: string, connector: string): string {
+  return `The tool ${tool} is not one of the approved tools of ${connector}. Use only the tools its listing shows; a new tool waits for approval in the connector's settings, which a project owner or admin (or, for a personal connector, its owner) gives there.`;
+}
