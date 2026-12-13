@@ -29,7 +29,9 @@ overrides:
   "ws@>=8.0.0 <8.23.0": ^8.23.0
   "node-forge@<1.4.4": ^1.4.4
   "terser@>=5.0.0 <5.51.3": ^5.51.3
-  "glob@>=13.0.0 <13.0.7": ^13.0.7
+  # @expo/fingerprint (Expo 58) asks for minimatch ^10; no 10.x fixes GHSA-g3hv-75wg-m249 or
+  # GHSA-c859-jr93-m5j4. 11.x keeps the Minimatch class it uses and only needs Node 20+.
+  "minimatch@>=7.0.0 <11.0.8": ^11.0.8
   # css-what has no fix below 8.1.0 (GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942, GHSA-9j36-46c5-8qff).
   # svgo 4 (Astro, docs build) asks for ^7, react-native-svg's css-select 5 for ^6; 8.x keeps the
   # same API and only drops the CommonJS build, which Node 24 loads through require(esm).
