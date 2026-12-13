@@ -1311,7 +1311,9 @@ function HomeCards({ projects, onCount, onOpen }: { projects: Project[]; onCount
   const waiting = projects.some((p) => (p.activity?.waiting ?? 0) > 0);
   // Asked again as the projects' waiting counts change, so a card answered elsewhere goes away.
   const signature = projects.map((p) => `${p.id}:${p.activity?.waiting ?? 0}`).join(",");
-  const { data: cards = [] } = useQuery({ ...homeCardsQuery, queryKey: [...homeCardsQuery.queryKey, signature], enabled: waiting });
+  const { data: everyCard = [] } = useQuery({ ...homeCardsQuery, queryKey: [...homeCardsQuery.queryKey, signature], enabled: waiting });
+  // Only the projects shown (the org switcher's scope).
+  const cards = everyCard.filter((c) => projects.some((p) => p.id === c.projectId));
   const count = waiting ? cards.length : 0;
   useEffect(() => onCount(count), [count, onCount]);
   if (count === 0) return null;

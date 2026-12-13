@@ -35,6 +35,7 @@ import { GithubRepos } from "./github-repos";
 import { useBlockMember } from "./moderation";
 import { ProjectFolders } from "./project-folders";
 import { ProjectLookPicker } from "./project-badge";
+import { MoveToOrg, OrgManagedNotice } from "./org-settings";
 import { ConfirmDialog } from "./ui/confirm-dialog";
 import { Switch } from "./ui/controls";
 import { EvaluatorPicker } from "./evaluator-picker";
@@ -127,6 +128,7 @@ export function ProjectSettings({
           {tab === "general" && (
             <>
               <GeneralTab projectId={projectId} canManage={canManage} />
+              {project.role === "owner" && !project.organizationId && <MoveToOrg project={project} />}
               {project.role === "owner" && <DangerZone projectId={projectId} name={project.name} />}
             </>
           )}
@@ -158,7 +160,7 @@ export function ProjectSettings({
               <SshHosts projectId={projectId} canManage={canManage} />
             </>
           )}
-          {tab === "members" && <Members projectId={projectId} myRole={project.role} />}
+          {tab === "members" && <Members projectId={projectId} myRole={project.role} organizationId={project.organizationId ?? null} />}
         </div>
       </div>
     </div>
@@ -1114,13 +1116,14 @@ function CliDefaultFields({
  * The project's members and, for owners and admins, its pending invites in the same list. "Invite
  * people" opens the invite form above it.
  */
-function Members({ projectId, myRole }: { projectId: string; myRole: ProjectRole }) {
+function Members({ projectId, myRole, organizationId }: { projectId: string; myRole: ProjectRole; organizationId: string | null }) {
   const t = useT();
   const confirm = useConfirm();
   const { user } = useRouteContext({ from: "/_app" });
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const canManage = myRole === "owner" || myRole === "admin";
+  // An organization's project takes its people from the organization: the list only shows them.
+  const canManage = !organizationId && (myRole === "owner" || myRole === "admin");
   const { data: members = [] } = useQuery(membersQuery(projectId));
   const { data: invites = [] } = useQuery({ ...projectInvitesQuery(projectId), enabled: canManage });
   const [inviting, setInviting] = useState(false);
@@ -1156,6 +1159,7 @@ function Members({ projectId, myRole }: { projectId: string; myRole: ProjectRole
         ) : undefined
       }
     >
+      {organizationId && <OrgManagedNotice organizationId={organizationId} />}
       {inviting && <InviteForm projectId={projectId} onClose={() => setInviting(false)} />}
       <List empty={t("members.empty")}>
         {[
@@ -1217,7 +1221,7 @@ function Members({ projectId, myRole }: { projectId: string; myRole: ProjectRole
                       <Ban size={15} />
                     </IconButton>
                   ))}
-                {(editable || isMe) && (
+                {(editable || (isMe && !organizationId)) && (
                   <IconButton
                     type="button"
                     aria-label={isMe ? t("members.leave") : t("members.removeLabel", { name: m.name })}

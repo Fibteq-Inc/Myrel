@@ -10,6 +10,7 @@ import {
   Blocks,
   Check,
   ChevronRight,
+  ChevronsUpDown,
   House,
   Languages,
   LogOut,
@@ -20,8 +21,10 @@ import {
   Server,
   Settings,
 } from "lucide-react";
-import { Fragment, type FormEvent, useState } from "react";
+import { Fragment, type FormEvent, useEffect, useRef, useState } from "react";
+import type { Organization } from "@myrel/protocol";
 import { api, canChooseServer, platform, projectsQuery, runnersQuery, server } from "../../lib/api";
+import { type OrgScope, scopeOf, useOrgScope } from "../../lib/org-scope";
 import { cn, errorMessage, MyrelMark, UserAvatar } from "../../lib/ui";
 import { NotificationBell } from "../notifications";
 import { ProjectBadge } from "../project-badge";
@@ -60,10 +63,7 @@ export function AppSidebar({ user, onSignOut }: { user: SessionUser; onSignOut: 
 
   return (
     <nav aria-label={t("rail.main")} className="flex h-full w-[264px] flex-none flex-col border-r border-line bg-rail lg:w-[248px]">
-      <Link to="/" aria-label={t("rail.home")} className="flex h-14 flex-none items-center gap-2.5 px-4">
-        <MyrelMark size={28} />
-        <span className="text-[15px] font-semibold text-fg">Myrel</span>
-      </Link>
+      <SidebarTop pathname={pathname} />
 
       <div className="flex flex-none flex-col gap-0.5 px-2">
         {NAV_ITEMS.map((item) => (
@@ -104,13 +104,119 @@ export function AppSidebar({ user, onSignOut }: { user: SessionUser; onSignOut: 
 }
 
 /**
+ * The sidebar's top: Myrel's mark, or for someone in an organization the org switcher, which picks
+ * whose projects the app shows: their own or one organization's. Opening a project of another scope
+ * (from a notification, a link) switches to it.
+ */
+function SidebarTop({ pathname }: { pathname: string }) {
+  const { t } = useI18n();
+  const navigate = useNavigate();
+  const { scope, org, orgs, setScope } = useOrgScope();
+  const { data: projects = [] } = useQuery(projectsQuery);
+  const current = pathname.startsWith("/projects/") ? pathname.split("/")[2] : undefined;
+  const followed = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    // Only when the open project changes, so picking another scope while one is open is not undone.
+    const project = current ? projects.find((p) => p.id === current) : undefined;
+    // Waits for the organizations too: without them there is no scope to switch.
+    if (!project || orgs.length === 0 || followed.current === current) return;
+    followed.current = current;
+    if (scopeOf(project) !== scope) setScope(scopeOf(project));
+  }, [current, projects, orgs.length, scope, setScope]);
+
+  if (orgs.length === 0) {
+    return (
+      <Link to="/" aria-label={t("rail.home")} className="flex h-14 flex-none items-center gap-2.5 px-4">
+        <MyrelMark size={28} />
+        <span className="text-[15px] font-semibold text-fg">Myrel</span>
+      </Link>
+    );
+  }
+  // What waits for the person in the scopes not shown, so switching away does not hide it.
+  const waitingIn = (s: OrgScope) => projects.some((p) => scopeOf(p) === s && (p.activity?.waiting ?? 0) > 0);
+  const elsewhere = ["personal", ...orgs.map((o) => o.id)].some((s) => s !== scope && waitingIn(s));
+  const pick = (next: OrgScope, close: () => void) => {
+    close();
+    if (next === scope) return;
+    setScope(next);
+    // A project of the scope left behind would stay open beside the other scope's list.
+    if (current) void navigate({ to: "/" });
+  };
+  const name = org?.name ?? t("orgs.personal");
+  return (
+    <div className="flex h-14 flex-none items-center px-2 [&>div]:min-w-0 [&>div]:flex-1">
+      <Menu
+        label={t("orgs.switch")}
+        className="flex h-11 w-full items-center gap-2.5 rounded-lg px-2 text-left transition-colors hover:bg-hover"
+        panelClassName="w-[232px]"
+        trigger={
+          <>
+            <ProjectBadge name={name} size={26} />
+            <span className="min-w-0 flex-1 truncate text-[14px] font-semibold text-fg">{name}</span>
+            {elsewhere && <span className="size-1.5 flex-none rounded-full bg-warn" aria-label={t("orgs.waitingElsewhere")} />}
+            <ChevronsUpDown size={14} className="flex-none text-subtle" aria-hidden="true" />
+          </>
+        }
+      >
+        {(close) => (
+          <>
+            <MenuItem onSelect={() => pick("personal", close)}>
+              <ProjectBadge name={t("orgs.personal")} size={20} />
+              <span className="min-w-0 flex-1 truncate">{t("orgs.personal")}</span>
+              <ScopeMark current={scope === "personal"} waiting={waitingIn("personal")} />
+            </MenuItem>
+            {orgs.map((o) => (
+              <MenuItem key={o.id} onSelect={() => pick(o.id, close)}>
+                <ProjectBadge name={o.name} size={20} />
+                <span className="min-w-0 flex-1 truncate">{o.name}</span>
+                <ScopeMark current={scope === o.id} waiting={waitingIn(o.id)} />
+              </MenuItem>
+            ))}
+            <MenuSeparator />
+            {org && (
+              <MenuItem
+                icon={<Settings size={15} />}
+                onSelect={() => {
+                  close();
+                  void navigate({ to: "/settings/orgs/$orgId", params: { orgId: org.id } });
+                }}
+              >
+                {t("orgs.settingsOf", { name: org.name })}
+              </MenuItem>
+            )}
+            <MenuItem
+              icon={<Plus size={15} />}
+              onSelect={() => {
+                close();
+                void navigate({ to: "/settings/orgs" });
+              }}
+            >
+              {t("orgs.new")}
+            </MenuItem>
+          </>
+        )}
+      </Menu>
+    </div>
+  );
+}
+
+function ScopeMark({ current, waiting }: { current: boolean; waiting: boolean }) {
+  const { t } = useI18n();
+  if (current) return <Check size={14} className="flex-none text-accent" aria-label={t("sidebar.current")} />;
+  if (waiting) return <span className="size-1.5 flex-none rounded-full bg-warn" aria-label={t("orgs.waiting")} />;
+  return null;
+}
+
+/**
  * The person's projects, each with its open threads under it: the one open on the page, and any they unfold.
  * Pinned ones come first, in the server's order, set apart from the rest by a line.
  */
 function SidebarProjects({ pathname }: { pathname: string }) {
   const { t } = useI18n();
   // Polled so each project's live work stays current; the home page shares the same query.
-  const { data: projects = [] } = useQuery({ ...projectsQuery, refetchInterval: 15_000 });
+  const { data: all = [] } = useQuery({ ...projectsQuery, refetchInterval: 15_000 });
+  const { inScope, org } = useOrgScope();
+  const projects = inScope(all);
   const current = pathname.startsWith("/projects/") ? pathname.split("/")[2] : undefined;
   const [unfolded, setUnfolded] = useState<Record<string, boolean>>({});
   const [creating, setCreating] = useState(false);
@@ -132,7 +238,7 @@ function SidebarProjects({ pathname }: { pathname: string }) {
           <Plus size={15} aria-hidden="true" />
         </button>
       </div>
-      {creating && <NewProject onDone={() => setCreating(false)} />}
+      {creating && <NewProject org={org} onDone={() => setCreating(false)} />}
       <ul className="min-h-0 flex-1 overflow-y-auto px-2 pb-2 pt-1">
         {projects.map((p, i) => (
           <Fragment key={p.id}>
@@ -245,14 +351,14 @@ function SidebarThread({ projectId, thread, active }: { projectId: string; threa
   );
 }
 
-/** A name, then the new project opens. */
-function NewProject({ onDone }: { onDone: () => void }) {
+/** A name, then the new project opens; in the organization chosen in the switcher, if one is. */
+function NewProject({ org, onDone }: { org: Organization | null; onDone: () => void }) {
   const { t } = useI18n();
   const [name, setName] = useState("");
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const create = useMutation({
-    mutationFn: (name: string) => api.createProject({ name }),
+    mutationFn: (name: string) => api.createProject({ name, ...(org && { organizationId: org.id }) }),
     onSuccess: async (project) => {
       onDone();
       await queryClient.invalidateQueries({ queryKey: projectsQuery.queryKey });
@@ -276,6 +382,7 @@ function NewProject({ onDone }: { onDone: () => void }) {
         autoFocus
         className="h-8 w-full rounded-lg border border-edge bg-field px-2.5 text-[13px] text-fg outline-none placeholder:text-subtle focus:border-accent"
       />
+      {org && <p className="px-1 text-[11.5px] text-subtle">{t("orgs.newProjectIn", { name: org.name })}</p>}
       {create.error && <p className="px-1 text-xs text-bad">{errorMessage(create.error, t)}</p>}
     </form>
   );

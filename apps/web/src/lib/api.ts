@@ -92,6 +92,10 @@ export const homeThreadQuery = (projectId: string, threadId: string) =>
   queryOptions({ queryKey: ["home", "thread", projectId, threadId], queryFn: () => api.homeThread(projectId, threadId), staleTime: PEEK_STALE_MS });
 export const homeSettingsQuery = queryOptions({ queryKey: ["home", "settings"], queryFn: () => api.homeSettings() });
 export const myInvitesQuery = queryOptions({ queryKey: ["invites"], queryFn: () => api.listMyInvites() });
+/** Under "invites" too, so whatever refreshes the invitations refreshes both kinds. */
+export const myOrgInvitesQuery = queryOptions({ queryKey: ["invites", "orgs"], queryFn: () => api.listMyOrgInvitations() });
+export const orgsQuery = queryOptions({ queryKey: ["orgs"], queryFn: () => api.listOrgs() });
+export const orgQuery = (id: string) => queryOptions({ queryKey: ["orgs", id], queryFn: () => api.getOrg(id) });
 export const adminSettingsQuery = queryOptions({ queryKey: ["admin-settings"], queryFn: () => api.getAdminSettings() });
 export const projectSettingsQuery = (id: string) =>
   queryOptions({ queryKey: ["projects", id, "settings"], queryFn: () => api.getProjectSettings(id) });

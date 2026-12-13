@@ -1,4 +1,4 @@
-import type { Member, Project } from "@myrel/protocol";
+import type { Member, MyOrgInvitation, Organization, OrganizationDetail, OutsideOrg, Project } from "@myrel/protocol";
 import { env } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
@@ -173,5 +173,72 @@ describe("organizations", () => {
     // An expired one does not.
     await env.DB.prepare("UPDATE invitation SET expires_at = 0 WHERE email = ?").bind(email).run();
     expect(await admitNewUser(closed, email)).toEqual({ ok: false });
+  });
+
+  it("lists a person's organizations, their people and the invitations addressed to them", async () => {
+    const owner = await signUp();
+    const plain = await signUp();
+    const invitee = await signUp();
+    const outsider = await signUp();
+    const org = await createOrg(owner);
+    await join(org, owner, plain);
+    await createProject(owner.token, "P", org);
+    await createProject(owner.token, "Mine");
+    expect((await post("/api/auth/organization/invite-member", owner.token, { organizationId: org, email: invitee.email, role: "admin" })).status).toBe(200);
+
+    const list = (await (await api("/api/orgs", { token: plain.token })).json()) as { organizations: Organization[] };
+    expect(list.organizations).toEqual([expect.objectContaining({ id: org, name: "Acme", role: "member", memberCount: 2, projectCount: 1 })]);
+    expect(((await (await api("/api/orgs", { token: outsider.token })).json()) as { organizations: Organization[] }).organizations).toEqual([]);
+
+    // Owners and admins see who was invited; members see only the people.
+    const asOwner = (await (await api(`/api/orgs/${org}`, { token: owner.token })).json()) as OrganizationDetail;
+    expect(asOwner.members.map((m) => `${m.userId}:${m.role}`).sort()).toEqual([`${owner.id}:owner`, `${plain.id}:member`].sort());
+    expect(asOwner.invitations).toEqual([expect.objectContaining({ email: invitee.email, role: "admin" })]);
+    const asMember = (await (await api(`/api/orgs/${org}`, { token: plain.token })).json()) as OrganizationDetail;
+    expect(asMember.invitations).toEqual([]);
+    expect((await api(`/api/orgs/${org}`, { token: outsider.token })).status).toBe(404);
+
+    const mine = (await (await api("/api/orgs/invitations", { token: invitee.token })).json()) as { invitations: MyOrgInvitation[] };
+    expect(mine.invitations).toEqual([expect.objectContaining({ organizationId: org, organizationName: "Acme", role: "admin" })]);
+    expect(((await (await api("/api/orgs/invitations", { token: outsider.token })).json()) as { invitations: MyOrgInvitation[] }).invitations).toEqual([]);
+  });
+
+  it("moves a person's own project into an organization once everyone in it is in the organization", async () => {
+    const owner = await signUp();
+    const plain = await signUp();
+    const partner = await signUp();
+    const org = await createOrg(owner);
+    await join(org, owner, plain);
+    const { project } = await createProject(owner.token, "Mine");
+    const move = (token: string) => post(`/api/projects/${project!.id}/organization`, token, { organizationId: org });
+
+    // The partner was let into the project, and someone else is still invited: both must be in the organization first.
+    await env.DB.prepare("INSERT INTO project_members (project_id, user_id, role, created_at) VALUES (?, ?, 'admin', ?)").bind(project!.id, partner.id, Date.now()).run();
+    expect((await post(`/api/projects/${project!.id}/invites`, owner.token, { email: "later@example.com" })).status).toBe(201);
+    const blocked = await move(owner.token);
+    expect(blocked.status).toBe(409);
+    const why = (await blocked.json()) as OutsideOrg;
+    expect(why.people.map((p) => p.userId)).toEqual([partner.id]);
+    expect(why.invites.map((i) => i.email)).toEqual(["later@example.com"]);
+
+    // A plain member of the organization cannot move it in, and the partner, not its owner, cannot either.
+    await join(org, owner, partner);
+    expect((await move(partner.token)).status).toBe(403);
+    await env.DB.prepare("DELETE FROM project_invites WHERE project_id = ?").bind(project!.id).run();
+
+    const moved = await move(owner.token);
+    expect(moved.status).toBe(200);
+    expect(((await moved.json()) as { project: Project }).project).toMatchObject({ organizationId: org, role: "owner" });
+    // Everyone in the organization is in it now, with their organization role.
+    expect(await members(owner.token, project!.id)).toEqual([`${owner.id}:owner`, `${plain.id}:member`, `${partner.id}:member`].sort());
+    expect((await move(owner.token)).status).toBe(409);
+  });
+
+  it("scopes usage to the person's own projects or one organization's", async () => {
+    const owner = await signUp();
+    const org = await createOrg(owner);
+    for (const q of ["", "?org=personal", `?org=${org}`]) {
+      expect((await api(`/api/usage${q}`, { token: owner.token })).status).toBe(200);
+    }
   });
 });

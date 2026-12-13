@@ -13,10 +13,11 @@ import { duration, harnessName } from "./chat/message-stats";
 import { seriesColor, UsageChart } from "./usage-chart";
 
 /** Usage the filter covers, across the caller's projects or one of them. */
-export function useUsage(filter: UsageFilter) {
+/** `org`: the org switcher's scope ("personal" or an organization's id); left out, every project. */
+export function useUsage(filter: UsageFilter, org?: string | null) {
   return useQuery({
-    queryKey: ["usage", filter],
-    queryFn: () => api.getUsage(usageQuery(filter)),
+    queryKey: ["usage", filter, org ?? null],
+    queryFn: () => api.getUsage({ ...usageQuery(filter), org: org ?? null }),
     placeholderData: keepPreviousData,
   });
 }

@@ -94,6 +94,10 @@ import type {
   UpdateRoutineInputRaw,
   UsageQuery,
   UsageSummary,
+  MyOrgInvitation,
+  Organization,
+  OrganizationDetail,
+  OrgRole,
   CreateSshHostInput,
   SshHost,
   SshHostKey,
@@ -537,6 +541,74 @@ export class ApiClient {
 
   async declineInvite(id: string) {
     await this.request(`/api/account/invites/${encodeURIComponent(id)}`, { method: "DELETE" });
+  }
+
+  // --- organizations ---
+  // Reads are Myrel's (/api/orgs); changes go through Better Auth's organization endpoints, whose hooks
+  // bring the organization's projects in line (apps/api src/orgs).
+
+  async listOrgs() {
+    return (await this.request<{ organizations: Organization[] }>("/api/orgs")).organizations;
+  }
+
+  async getOrg(id: string) {
+    return this.request<OrganizationDetail>(`/api/orgs/${encodeURIComponent(id)}`);
+  }
+
+  /** Invitations to organizations addressed to the signed-in person. */
+  async listMyOrgInvitations() {
+    return (await this.request<{ invitations: MyOrgInvitation[] }>("/api/orgs/invitations")).invitations;
+  }
+
+  async createOrg(input: { name: string; slug: string }) {
+    // keepCurrentActiveOrganization: Myrel passes the organization explicitly and leaves the session's alone.
+    return this.request<{ id: string; name: string; slug: string }>("/api/auth/organization/create", {
+      method: "POST",
+      body: { ...input, keepCurrentActiveOrganization: true },
+    });
+  }
+
+  async updateOrg(organizationId: string, data: { name?: string; slug?: string }) {
+    await this.request("/api/auth/organization/update", { method: "POST", body: { organizationId, data } });
+  }
+
+  /** Only an organization without projects can be deleted. */
+  async deleteOrg(organizationId: string) {
+    await this.request("/api/auth/organization/delete", { method: "POST", body: { organizationId } });
+  }
+
+  async inviteToOrg(organizationId: string, email: string, role: Exclude<OrgRole, "owner">) {
+    await this.request("/api/auth/organization/invite-member", { method: "POST", body: { organizationId, email, role, resend: true } });
+  }
+
+  async cancelOrgInvitation(invitationId: string) {
+    await this.request("/api/auth/organization/cancel-invitation", { method: "POST", body: { invitationId } });
+  }
+
+  async acceptOrgInvitation(invitationId: string) {
+    await this.request("/api/auth/organization/accept-invitation", { method: "POST", body: { invitationId } });
+  }
+
+  async rejectOrgInvitation(invitationId: string) {
+    await this.request("/api/auth/organization/reject-invitation", { method: "POST", body: { invitationId } });
+  }
+
+  /** `memberId` is the membership's id (OrgMember.id). */
+  async updateOrgMemberRole(organizationId: string, memberId: string, role: OrgRole) {
+    await this.request("/api/auth/organization/update-member-role", { method: "POST", body: { organizationId, memberId, role } });
+  }
+
+  async removeOrgMember(organizationId: string, memberId: string) {
+    await this.request("/api/auth/organization/remove-member", { method: "POST", body: { organizationId, memberIdOrEmail: memberId } });
+  }
+
+  async leaveOrg(organizationId: string) {
+    await this.request("/api/auth/organization/leave", { method: "POST", body: { organizationId } });
+  }
+
+  /** Moves a person's own project into one of their organizations; 409 outside_org lists who must join first. */
+  async moveProjectToOrg(projectId: string, organizationId: string) {
+    return (await this.request<{ project: Project }>(`${projectPath(projectId)}/organization`, { method: "POST", body: { organizationId } })).project;
   }
 
   // --- connectors (MCP servers) ---
@@ -1002,7 +1074,7 @@ export class ApiClient {
   /** Model usage across the caller's projects, bucketed by day in the caller's time zone. */
   getUsage(input: UsageQuery) {
     const query = new URLSearchParams({ tzOffset: String(input.tzOffset ?? 0) });
-    for (const key of ["days", "from", "to", "projectId", "cli", "runtime", "scope"] as const) {
+    for (const key of ["days", "from", "to", "projectId", "cli", "runtime", "scope", "org"] as const) {
       const value = input[key];
       if (value) query.set(key, String(value));
     }
