@@ -101,7 +101,7 @@ describe("CLI updates", () => {
     expect(() => updater.request("muse", "Muse Code 1.4.28")).toThrow(/no update command/);
   });
 
-  it("knows each CLI's own update command, and Muse Code has none", () => {
+  it("knows each CLI's own update command; Muse Code and DeepSeek Harness have none", () => {
     const commands = Object.fromEntries(Object.values(ADAPTERS).map((a) => [a.id, a.update ?? null])) as Record<CliId, string[] | null>;
     expect(commands).toEqual({
       claude: ["update"],
@@ -114,6 +114,8 @@ describe("CLI updates", () => {
       kimi: ["upgrade", "--yes"],
       qwen: ["update"],
       minimax: ["update"],
+      // Updated with npm (npm install -g @deepseek-ai/dsh@latest).
+      dsh: null,
     });
   });
 

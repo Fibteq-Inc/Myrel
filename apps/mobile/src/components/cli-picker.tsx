@@ -1,6 +1,6 @@
 import type { MessageKey } from "@myrel/i18n";
 import { useI18n, useT } from "@myrel/i18n/react";
-import { CLI_NAMES, CLOUD_RUNNER, type CliId, type CliLimits, type CliLogin, cliLogins, type CliModelDefaults, CloudCli, EFFORT_LEVELS, effortsFor, MAX_THREAD_CLIS, OWN_ACCOUNT, type ProjectWorkspace, type RunnerCli, type Thread, toggleCli } from "@myrel/protocol";
+import { CLI_NAMES, CLOUD_RUNNER, type CliId, type CliLimits, type CliLogin, cliLogins, type CliModelDefaults, CloudCli, EFFORT_LEVELS, effortsFor, isExperimentalCli, MAX_THREAD_CLIS, OWN_ACCOUNT, type ProjectWorkspace, type RunnerCli, type Thread, toggleCli } from "@myrel/protocol";
 import { cliMark, sessionUse, threadLogin as loginOf } from "@myrel/client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronDown, Cloud, Lock, SlidersHorizontal, Sparkles, SquareTerminal } from "lucide-react-native";
@@ -670,6 +670,7 @@ export function Option({
 }) {
   const colors = useColors();
   const styles = useStyles();
+  const t = useT();
   return (
     <Pressable
       accessibilityRole={kind === "radio" ? "radio" : "checkbox"}
@@ -685,6 +686,7 @@ export function Option({
       <Text style={styles.optionText} numberOfLines={wrap ? undefined : 1}>
         {title}
       </Text>
+      {isExperimentalCli(cli) && <Text style={styles.experimental}>{t("cliPicker.experimental")}</Text>}
       {note && <Text style={styles.optionNote}>{note}</Text>}
     </Pressable>
   );
@@ -732,6 +734,7 @@ const useStyles = makeStyles((colors) =>
     markOn: { borderColor: colors.accent, backgroundColor: colors.accent },
     optionText: { flex: 1, color: colors.body, fontSize: 15 },
     optionNote: { color: colors.subtle, fontSize: 13 },
+    experimental: { color: colors.subtle, fontSize: 11, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.subtle, borderRadius: 8, paddingHorizontal: 6, overflow: "hidden" },
     done: { alignItems: "center", borderRadius: radius.md, backgroundColor: colors.hover, paddingVertical: 12 },
     doneText: { color: colors.fg, fontSize: 15, fontWeight: "600" },
     note: {
