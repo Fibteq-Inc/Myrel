@@ -37,3 +37,20 @@ export const ServerInfo = z.object({
   legal: z.object({ terms: z.string().url(), privacy: z.string().url(), version: z.string() }).nullable().default(null),
 });
 export type ServerInfo = z.infer<typeof ServerInfo>;
+
+/** How long proving it is still the person (POST /api/account/step-up) counts for the session. */
+export const STEP_UP_SEC = 5 * 60;
+
+/**
+ * Proving it is still the person before a step that lets the computer run code: the authenticator
+ * app's code (or a recovery code, `recovery`) when two-step sign-in is on, else the password.
+ */
+export const StepUpInput = z.object({
+  code: z.string().trim().min(1).max(40).optional(),
+  recovery: z.boolean().optional(),
+  password: z.string().min(1).max(200).optional(),
+});
+export type StepUpInput = z.infer<typeof StepUpInput>;
+
+/** The 403 a step answers when the session has not proved itself recently; `method` is what to ask for. */
+export type StepUpRequired = { error: "step_up_required"; method: "code" | "password" };

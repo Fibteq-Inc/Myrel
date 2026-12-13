@@ -16,6 +16,12 @@ function api(path: string, init: RequestInit & { token?: string } = {}) {
   return exports.default.fetch(new Request(`${BASE}${path}`, { ...init, headers }));
 }
 
+/** Proves it is still the person (password, no 2FA) before a step that lets the computer run code. */
+async function stepUp(token: string) {
+  const res = await api("/api/account/step-up", { method: "POST", token, body: JSON.stringify({ password: "correct-horse-battery" }) });
+  expect(res.status).toBe(200);
+}
+
 async function signUp() {
   const res = await api("/api/auth/sign-up/email", {
     method: "POST",
@@ -491,6 +497,8 @@ describe("local workspace", () => {
     const read = await api(`/api/runners/${runner.id}/claude/settings?account=work`, { token: user });
     expect(read.status).toBe(200);
     expect(await read.json()).toEqual({ editorId, revision, content: '{"token":"__MYREL_HIDDEN_test__"}' });
+    // Writing it asks the person to prove it is them first (step-up.ts).
+    await stepUp(user);
     const write = await api(`/api/runners/${runner.id}/claude/settings`, {
       method: "PUT",
       token: user,
@@ -1718,6 +1726,10 @@ describe("runner settings and updates", () => {
     const { frames, send } = await connectRunner(token, ["folders", "settings"], { settings, updates: "service" });
     await until(async () => (await listRunners(user))[0]?.settings, "settings in the list");
 
+    // Full access asks the person to prove it is them first (step-up.ts).
+    const refused = await api(`/api/runners/${runner.id}`, { method: "PATCH", token: user, body: JSON.stringify({ settings: { access: "full" } }) });
+    expect(refused.status).toBe(403);
+    await stepUp(user);
     const patch = api(`/api/runners/${runner.id}`, {
       method: "PATCH",
       token: user,
