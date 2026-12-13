@@ -98,3 +98,32 @@ describe("threadPrompt budget", () => {
     expect(size!.droppedMessages).toBe(0);
   });
 });
+
+describe("threadPrompt for a session that continues", () => {
+  const note = (body: string, isNew: boolean) => ({ body, createdAt: "2026-10-26T10:00:00.000Z", isNew });
+  const extra = {
+    notes: [note("OLD NOTE", false), note("NEW NOTE", true)],
+    githubEvents: [note("OLD EVENT", false), note("NEW EVENT", true)],
+    routineRuns: [
+      { name: "old run", prompt: "OLD RUN", createdAt: "2026-10-26T10:00:00.000Z", isNew: false },
+      { name: "new run", prompt: "NEW RUN", createdAt: "2026-10-26T10:00:00.000Z", isNew: true },
+    ],
+  };
+
+  it("sends only the new notes, GitHub events and routine runs, which the session does not hold yet", () => {
+    const short = threadPrompt(input([message(2, "hello")], { ...extra, followUp: true }));
+    for (const fresh of ["NEW NOTE", "NEW EVENT", "NEW RUN"]) expect(short).toContain(fresh);
+    for (const old of ["OLD NOTE", "OLD EVENT", "OLD RUN"]) expect(short).not.toContain(old);
+    // A whole prompt (a new session) still gets all of them.
+    const whole = threadPrompt(input([message(2, "hello")], extra));
+    for (const all of ["OLD NOTE", "NEW NOTE", "OLD EVENT", "NEW EVENT", "OLD RUN", "NEW RUN"]) expect(whole).toContain(all);
+  });
+
+  it("puts the time last, so turns of a thread share everything before it for the prompt cache", () => {
+    const a = threadPrompt(input([message(2, "hello")], { now: new Date("2026-10-26T11:00:00.000Z") }));
+    const b = threadPrompt(input([message(2, "hello")], { now: new Date("2026-10-26T11:47:13.000Z") }));
+    const at = a.indexOf("Current time:");
+    expect(at).toBeGreaterThan(a.indexOf("hello"));
+    expect(b.slice(0, at)).toBe(a.slice(0, at));
+  });
+});

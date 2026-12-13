@@ -621,9 +621,7 @@ export function coordinatorTools(
       return found.map((c) => `${renderThread(c.thread)} · last change ${c.thread.updatedAt.slice(0, 10)}\n${indent(`asked: ${clip(c.ask.replace(/\s+/g, " "), CANDIDATE_ASK_MAX)}`)}`).join("\n");
     },
   });
-  if (opts.stalled) return [...memory, search, relay, messageThread];
-  if (opts.onlyThreadUpdates) return [...memory, search, relay];
-  return [
+  const all: Tool[] = [
     ...memory,
     search,
     relay,
@@ -799,6 +797,21 @@ export function coordinatorTools(
       },
     }),
   ];
+  // Every turn gets the same tools, in the same order: they come first in the model's prompt, so a
+  // turn that only looks at thread updates used to miss the provider's prompt cache from its first
+  // line. What such a turn may not do is refused when called instead (see observingOnly).
+  if (!opts.stalled && !opts.onlyThreadUpdates) return all;
+  const allowed = new Set([...memory.map((t) => t.name), search.name, relay.name, ...(opts.stalled ? [messageThread.name] : [])]);
+  return all.map((t) => (allowed.has(t.name) ? t : observingOnly(t)));
+}
+
+/** What a tool a turn that only looks at thread updates may not use answers instead of running. */
+export const OBSERVING_REFUSAL =
+  "Not in this turn: it only looks at thread updates. Pass on what changes another open thread's work with relay_to_thread (message_thread when a thread waits on you), otherwise call no tools.";
+
+/** The tool as it is offered to a turn that only looks at thread updates: listed the same, refused when called. */
+export function observingOnly(t: Tool): Tool {
+  return { ...t, run: async () => OBSERVING_REFUSAL };
 }
 
 /**

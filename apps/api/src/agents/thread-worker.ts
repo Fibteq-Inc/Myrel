@@ -117,14 +117,17 @@ export function threadPrompt(input: {
     m.seq > input.lastSeenSeq || (editedSince(m, input.lastSeenAt) && input.editsTaken?.[m.id] !== m.editedAt);
   const shown = input.followUp ? input.messages.filter(isNew) : input.messages;
   const history = shown.map((m) => renderMessage(m, input.names, { isNew: isNew(m) }));
-  const notes = input.notes.map((n) => `- ${n.createdAt}${n.isNew ? " · NEW" : ""}: ${n.body}`);
-  const github = (input.githubEvents ?? []).map((g) => `- ${g.createdAt}${g.isNew ? " · NEW" : ""}: ${g.body}`);
+  // A session that continues the last turn holds the earlier notes, events and runs already: only
+  // the new ones go again (they were about a third of such a prompt, the same text every turn).
+  const fresh = <T extends { isNew: boolean }>(items: T[]) => (input.followUp ? items.filter((i) => i.isNew) : items);
+  const notes = fresh(input.notes).map((n) => `- ${n.createdAt}${n.isNew ? " · NEW" : ""}: ${n.body}`);
+  const github = fresh(input.githubEvents ?? []).map((g) => `- ${g.createdAt}${g.isNew ? " · NEW" : ""}: ${g.body}`);
   const pulls = (input.pullRequests ?? []).map(renderPullRequest);
-  const runs = input.routineRuns.map((r) => `- ${r.createdAt}${r.isNew ? " · NEW" : ""}: "${r.name}": ${r.prompt}`);
+  const runs = fresh(input.routineRuns).map((r) => `- ${r.createdAt}${r.isNew ? " · NEW" : ""}: "${r.name}": ${r.prompt}`);
   const mine = input.routines.filter((r) => r.target.kind === "thread" && r.target.threadId === input.thread.id);
   // Once each: lasting records every section it passes, for the next turn to compare with.
   const head = [
-    `Project: ${input.projectName}\nThread: "${input.thread.title}"${input.thread.resolved ? " (resolved)" : ""}\nCurrent time: ${input.now.toISOString()} (default time zone ${input.defaultTimezone})`,
+    `Project: ${input.projectName}\nThread: "${input.thread.title}"${input.thread.resolved ? " (resolved)" : ""}`,
     lasting(renderKnowledge(input.knowledge)),
     lasting(`## Brief from the coordinator\n${input.brief}`),
     lasting(
@@ -138,7 +141,9 @@ export function threadPrompt(input: {
   ];
   const tail = [
     pulls.length ? lasting(`## Pull requests this thread opened (live from GitHub)\n${pulls.join("\n")}`) : "",
-    github.length ? `## GitHub events on those pull requests (NEW = since your last turn)\n${github.join("\n\n")}` : "",
+    github.length
+      ? `## ${input.followUp ? "New GitHub events on those pull requests (earlier ones are in this session already)" : "GitHub events on those pull requests (NEW = since your last turn)"}\n${github.join("\n\n")}`
+      : "",
     input.artifacts?.length
       ? lasting(
           `## Artifacts in this project (newest first; pass artifact_id to update one)\n${input.artifacts
@@ -154,6 +159,9 @@ export function threadPrompt(input: {
         : `## Your current plan, as the thread shows it\n${input.thread.statusText}`
       : "",
     input.resumeNote ?? "",
+    // The time last: near the top it made every turn's prompt differ from there on, so a cloud turn
+    // (a new run with the whole thread each time) shared almost nothing with the provider's cache.
+    `Current time: ${input.now.toISOString()} (default time zone ${input.defaultTimezone})`,
     "Continue the work now.",
   ];
   const conversation = (left: { history: number; notes: number }) => {
@@ -165,7 +173,11 @@ export function threadPrompt(input: {
       messages: input.followUp
         ? `## New in the thread since your last turn, oldest first (the earlier messages are in this session already; one marked edited is an earlier message a person changed, so its new text replaces the old)\n${messages || "(no new messages)"}`
         : `## Thread so far, oldest first (NEW = arrived, or edited by its author, since your last turn)\n${messages || "(no messages yet)"}`,
-      notes: noteText ? `## Notes from the coordinator (people can open each under a one-line marker in the thread)\n${noteText}` : "",
+      notes: noteText
+        ? input.followUp
+          ? `## New notes from the coordinator (earlier ones are in this session already; people can open each under a one-line marker in the thread)\n${noteText}`
+          : `## Notes from the coordinator (people can open each under a one-line marker in the thread)\n${noteText}`
+        : "",
     };
   };
   const render = (left: { history: number; notes: number }) => {

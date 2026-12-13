@@ -1966,10 +1966,10 @@ describe("coordinator and thread agent", () => {
     const look = prompts.at(-1)!;
     expect(look).toContain("no standing goal is open");
     expect(look).toContain("I wait until the coordinator writes GPU sende.");
-    // It may only pass notes on: no new threads, nothing in the project chat.
+    // It may only pass notes on: no new threads, nothing in the project chat. Those tools stay listed,
+    // the same as in the turn that started the thread (for the prompt cache), and refuse when called.
     expect(tools.at(-1)).toContain("message_thread");
-    expect(tools.at(-1)).not.toContain("start_thread");
-    expect(tools.at(-1)).not.toContain("post_message");
+    expect(tools.at(-1)).toEqual(tools[0]);
     await until(async () => ((await replies()).includes("Taking them now.") ? true : null), "note reached the thread");
     await turnOver();
     const chat = (await agent.getMessagesAfter(0)).messages.filter((m: Message) => m.threadId === null);
