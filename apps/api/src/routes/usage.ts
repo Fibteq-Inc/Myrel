@@ -4,6 +4,13 @@ import { Hono } from "hono";
 import { type AppEnv, requireUser } from "../middleware";
 
 const DAY_MS = 86_400_000;
+
+/**
+ * The caller's projects in the scope the apps show (their org switcher): with ?<n> null every project,
+ * '' their own projects, else one organization's.
+ */
+const scoped = (n: number) => `SELECT pm.project_id FROM project_members pm JOIN projects sp ON sp.id = pm.project_id
+  WHERE pm.user_id = ?3 AND (?${n} IS NULL OR (?${n} = '' AND sp.organization_id IS NULL) OR sp.organization_id = ?${n})`;
 const TOP_THREADS = 8;
 
 /**
@@ -12,7 +19,8 @@ const TOP_THREADS = 8;
  * model, and cloud turns from before turn_stats. A turn in both is turn_stats' alone. `turn` is 1 on one
  * row of each turn, so turns add up however the rows are grouped.
  *
- * ?1 from, ?2 to (excluded), ?3 the caller, ?4 project, ?5 harness, ?6 runtime, ?7 1 = the caller's own.
+ * ?1 from, ?2 to (excluded), ?3 the caller, ?4 project, ?5 harness, ?6 runtime, ?7 1 = the caller's own,
+ * ?8 the scope (see scoped).
  */
 const TURNS = `WITH turns AS (
   SELECT 1 AS turn, t.project_id, t.thread_id, t.user_id, CASE WHEN t.thread_id IS NULL THEN 'coordinator' ELSE 'thread' END AS agent,
@@ -22,7 +30,7 @@ const TURNS = `WITH turns AS (
     CASE WHEN t.model_ms > 0 THEN t.output_tokens ELSE 0 END AS model_output_tokens, t.outcome = 'failed' AS failed
   FROM turn_stats t
   WHERE t.ended_at >= ?1 AND t.ended_at < ?2 AND (?4 IS NULL OR t.project_id = ?4)
-    AND t.project_id IN (SELECT project_id FROM project_members WHERE user_id = ?3)
+    AND t.project_id IN (${scoped(8)})
   UNION ALL
   SELECT ROW_NUMBER() OVER (PARTITION BY u.turn_id ORDER BY MIN(u.created_at)) = 1, u.project_id, u.thread_id, u.user_id, u.agent,
     'cloud', CASE u.agent WHEN 'coordinator' THEN '${COORDINATOR_HARNESS}' ELSE '${UNKNOWN_HARNESS}' END,
@@ -32,7 +40,7 @@ const TURNS = `WITH turns AS (
     CASE u.agent WHEN 'coordinator' THEN SUM(u.output_tokens) ELSE 0 END, 0
   FROM usage_events u
   WHERE u.created_at >= ?1 AND u.created_at < ?2 AND (?4 IS NULL OR u.project_id = ?4)
-    AND u.project_id IN (SELECT project_id FROM project_members WHERE user_id = ?3)
+    AND u.project_id IN (${scoped(8)})
     AND NOT EXISTS (SELECT 1 FROM turn_stats t WHERE t.id = u.turn_id)
   GROUP BY u.turn_id, u.provider, COALESCE(u.served_model, u.model)
 )`;
@@ -68,7 +76,7 @@ type Slice = Totals & {
  * Usage across every project the caller is a member of.
  * Query: days (whole days ending today; 30 unless given) or from and to (YYYY-MM-DD, both included),
  * projectId, cli (a harness name), runtime (local or cloud), scope (all, or mine: the turns that worked
- * for the caller), tzOffset (minutes, as Date#getTimezoneOffset) so days are the viewer's.
+ * for the caller), org (personal or an organization's id: the org switcher's scope), tzOffset (minutes, as Date#getTimezoneOffset) so days are the viewer's.
  */
 export const usageRoutes = new Hono<AppEnv>().use(requireUser).get("/", async (c) => {
   const offsetMs = Math.max(-840, Math.min(840, Math.trunc(Number(c.req.query("tzOffset")) || 0))) * 60_000;
@@ -99,7 +107,10 @@ export const usageRoutes = new Hono<AppEnv>().use(requireUser).get("/", async (c
   const cli = c.req.query("cli") || null;
   const runtime = c.req.query("runtime");
   const userId = c.get("user").id;
-  const args = [from, to, userId, projectId, cli, runtime === "local" || runtime === "cloud" ? runtime : null, c.req.query("scope") === "mine" ? 1 : 0];
+  // org: "personal" for the caller's own projects, an organization's id for its projects; absent, all.
+  const orgParam = c.req.query("org");
+  const org = orgParam === undefined || orgParam === "" ? null : orgParam === "personal" ? "" : orgParam;
+  const args = [from, to, userId, projectId, cli, runtime === "local" || runtime === "cloud" ? runtime : null, c.req.query("scope") === "mine" ? 1 : 0, org];
   const db = c.env.DB;
 
   // One pass over the turns, as fine as any breakdown needs; the breakdowns are added up from it.
@@ -107,7 +118,7 @@ export const usageRoutes = new Hono<AppEnv>().use(requireUser).get("/", async (c
     db
       .prepare(
         `${TURNS}
-         SELECT strftime('%Y-%m-%d', (at - ?8) / 1000, 'unixepoch') AS date, turns.project_id AS projectId, p.name AS name,
+         SELECT strftime('%Y-%m-%d', (at - ?9) / 1000, 'unixepoch') AS date, turns.project_id AS projectId, p.name AS name,
            agent, runtime, harness, provider, model, ${TOTALS}
          FROM turns LEFT JOIN projects p ON p.id = turns.project_id
          WHERE ${FILTER} GROUP BY 1, 2, 4, 5, 6, 7, 8`,
@@ -125,9 +136,9 @@ export const usageRoutes = new Hono<AppEnv>().use(requireUser).get("/", async (c
       .prepare(
         `SELECT COUNT(*) AS runs, COALESCE(SUM(seconds), 0) AS seconds FROM sandbox_runs
          WHERE ended_at >= ?1 AND ended_at < ?2 AND (?4 IS NULL OR project_id = ?4)
-           AND project_id IN (SELECT project_id FROM project_members WHERE user_id = ?3)`,
+           AND project_id IN (${scoped(8)})`,
       )
-      .bind(...args.slice(0, 4)),
+      .bind(...args),
     // Pull requests merged in the range (updated_at is when its state last changed), and every turn of the
     // threads that opened them: what a merged pull request took. "Mine": threads whose turns worked for the caller.
     db
@@ -135,14 +146,14 @@ export const usageRoutes = new Hono<AppEnv>().use(requireUser).get("/", async (c
         `WITH pulls AS (
            SELECT project_id, thread_id FROM pull_requests
            WHERE state = 'merged' AND updated_at >= ?1 AND updated_at < ?2 AND (?4 IS NULL OR project_id = ?4)
-             AND project_id IN (SELECT project_id FROM project_members WHERE user_id = ?3)
+             AND project_id IN (${scoped(6)})
              AND (?5 = 0 OR thread_id IN (SELECT thread_id FROM turn_stats WHERE user_id = ?3 AND thread_id IS NOT NULL))
          )
          SELECT (SELECT COUNT(*) FROM pulls) AS pulls,
            COALESCE(SUM(t.input_tokens + t.output_tokens), 0) AS tokens, COALESCE(SUM(t.cost_micros), 0) AS costMicros
          FROM turn_stats t WHERE t.thread_id IN (SELECT DISTINCT thread_id FROM pulls)`,
       )
-      .bind(from, to, userId, projectId, c.req.query("scope") === "mine" ? 1 : 0),
+      .bind(from, to, userId, projectId, c.req.query("scope") === "mine" ? 1 : 0, org),
   ]);
 
   const rows = slices!.results.map((r) => ({ ...(r as unknown as Slice), ...totalsOf(r) }));

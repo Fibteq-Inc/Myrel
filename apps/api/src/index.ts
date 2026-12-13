@@ -15,6 +15,7 @@ import { verificationRequired } from "./verification";
 import type { AppEnv } from "./middleware";
 import { trustedOrigins } from "./origins";
 import { accountRoutes } from "./routes/account";
+import { orgRoutes } from "./routes/orgs";
 import { adminRoutes } from "./routes/admin";
 import { fileLinkRoutes, knowledgeRoutes } from "./routes/knowledge";
 import { githubRoutes } from "./routes/github";
@@ -218,6 +219,7 @@ const app = new Hono<AppEnv>()
   .route("/account/connectors", accountConnectorRoutes)
   .route("/account/skills", accountSkillRoutes)
   .route("/account", accountRoutes)
+  .route("/orgs", orgRoutes)
   .route("/admin", adminRoutes)
   .route("/projects/:id/artifacts", artifactRoutes)
   .route("/projects/:projectId/routines", routineRoutes)

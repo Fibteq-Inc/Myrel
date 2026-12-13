@@ -30,6 +30,8 @@ import {
   SEARCH_MIN,
   SYNC_PAGE_SIZE,
   ThreadId,
+  MoveProjectInput,
+  type OutsideOrg,
 } from "@myrel/protocol";
 import { getAgentByName } from "agents";
 import { and, desc, eq, isNull, ne, or, sql } from "drizzle-orm";
@@ -47,7 +49,7 @@ import { deleteProject } from "../projects/delete";
 import { detachMember, MANAGED_BY_ORG, orgRole, projectRoleOf, syncOrgAccess } from "../orgs/access";
 import { blockedIds } from "../moderation";
 import { emailEnabled } from "../notifications/channels";
-import { sendInviteEmail } from "../notifications/invite";
+import { inviteLink, sendInviteEmail } from "../notifications/invite";
 import { coordinatorSettings, type StoredCoordinator } from "../coordinator-cli";
 import { type StoredUpkeep, upkeepSettings } from "../upkeep-settings";
 import { getWorkspace, listWorkspaces, notifyProject, parseFolders, parseInfo, projectWorktrees, setWorkspaceFolder, workspaceClis } from "../runners";
@@ -174,6 +176,53 @@ export const projectRoutes = new Hono<AppEnv>()
     if (project.role !== "owner") return c.json({ error: "forbidden", message: "Only owners can delete a project." }, 403);
     await deleteProject(c.env, id);
     return c.body(null, 204);
+  })
+  // Moves a person's own project into one of their organizations. One way only for now (İsmail,
+  // 2026-12-13): an organization's project does not go back to a person.
+  .post("/:id/organization", async (c) => {
+    const id = c.req.param("id");
+    const me = c.get("user");
+    const project = await findMembership(c.env, id, me.id);
+    if (!project) return c.json({ error: "not_found" }, 404);
+    const input = MoveProjectInput.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return c.json({ error: "invalid_input", issues: input.error.issues }, 400);
+    const { organizationId } = input.data;
+    if (project.organizationId) {
+      return c.json({ error: "already_in_org", message: "The project already belongs to an organization." }, 409);
+    }
+    const role = await orgRole(c.env, organizationId, me.id);
+    if (!role) return c.json({ error: "not_found", message: "No such organization." }, 404);
+    // It hands the project to the organization's people, so it takes both sides' say.
+    if (project.role !== "owner" || projectRoleOf(role) === "member") {
+      return c.json({ error: "forbidden", message: "Moving a project takes its owner who is also an owner or admin of the organization." }, 403);
+    }
+    // An organization's project has no outside members: everyone else must be in the organization first.
+    const [{ results: people }, { results: invites }] = await Promise.all([
+      c.env.DB.prepare(
+        `SELECT u.id AS userId, u.name, u.email FROM project_members pm JOIN user u ON u.id = pm.user_id
+         WHERE pm.project_id = ?1 AND NOT EXISTS (SELECT 1 FROM member m WHERE m.organization_id = ?2 AND m.user_id = pm.user_id)
+         ORDER BY pm.created_at`,
+      )
+        .bind(id, organizationId)
+        .all<{ userId: string; name: string; email: string }>(),
+      c.env.DB.prepare("SELECT id, email FROM project_invites WHERE project_id = ? ORDER BY created_at").bind(id).all<{ id: string; email: string }>(),
+    ]);
+    if (people.length > 0 || invites.length > 0) {
+      return c.json(
+        {
+          error: "outside_org",
+          message: "Everyone in the project must be in the organization first: invite them to it, or remove them and cancel open invitations.",
+          people,
+          invites,
+        } satisfies OutsideOrg,
+        409,
+      );
+    }
+    // The guard keeps two moves at once from both going through.
+    await c.env.DB.prepare("UPDATE projects SET organization_id = ? WHERE id = ? AND organization_id IS NULL").bind(organizationId, id).run();
+    await syncOrgAccess(c.env, organizationId);
+    const moved = await findMembership(c.env, id, me.id);
+    return moved ? c.json({ project: moved }) : c.json({ error: "not_found" }, 404);
   })
   .get("/:id/settings", async (c) => {
     const id = c.req.param("id");
@@ -401,9 +450,7 @@ export const projectRoutes = new Hono<AppEnv>()
     // The invitee hears of it by email when the server can send one; someone with an account opens
     // their invitations, anyone else signs up with the address.
     if (emailEnabled(c.env)) {
-      const [account] = await db.select({ id: user.id }).from(user).where(sql`lower(${user.email}) = ${email}`);
-      const origin = c.env.BETTER_AUTH_URL?.replace(/\/$/, "") || new URL(c.req.url).origin;
-      const link = `${origin}${account ? "/settings/invites" : "/login?signup"}`;
+      const link = await inviteLink(c.env, c.req.url, email);
       try {
         await sendInviteEmail(c.env, { to: email, projectName: project.name, inviterName: me.name, link });
       } catch (err) {

@@ -1,6 +1,8 @@
 import type { BetterAuthPlugin } from "better-auth";
 import { APIError, createAuthMiddleware } from "better-auth/api";
 import { organization } from "better-auth/plugins/organization";
+import { emailEnabled } from "../notifications/channels";
+import { inviteLink, sendInviteEmail } from "../notifications/invite";
 import { verificationRequired } from "../verification";
 import { syncOrgAccess } from "./access";
 
@@ -24,6 +26,18 @@ export function orgPlugins(env: Env): BetterAuthPlugin[] {
       cancelPendingInvitationsOnReInvite: true,
       // Accepting, rejecting or reading an invitation takes the verified owner of its address.
       requireEmailVerificationOnInvitation: true,
+      // As with a project invitation: the invitee hears of it by email when the server can send one.
+      // A failed email leaves the invitation in place; they still find it under Settings → Invitations.
+      sendInvitationEmail: async ({ email, organization, inviter }, request) => {
+        const base = request?.url ?? env.BETTER_AUTH_URL;
+        if (!emailEnabled(env) || !base) return;
+        try {
+          const link = await inviteLink(env, base, email);
+          await sendInviteEmail(env, { to: email, organizationName: organization.name, inviterName: inviter.user.name, link });
+        } catch (err) {
+          console.error("organization invite email failed", (err as { code?: unknown }).code, err);
+        }
+      },
       organizationHooks: {
         afterAddMember: sync,
         afterAcceptInvitation: sync,
