@@ -852,6 +852,15 @@ export class ApiClient {
     return this.request<{ ok: true }>(path, { method: "POST", body: {} });
   }
 
+  /**
+   * Puts the files of the thread's worktree on the person's computer back to how they were before
+   * this turn (`undo`: undoes the last such restore). Only for the computer's owner.
+   */
+  restoreTask(projectId: string, threadId: string, taskId: string, undo = false) {
+    const path = `/api/projects/${encodeURIComponent(projectId)}/threads/${encodeURIComponent(threadId)}/tasks/${encodeURIComponent(taskId)}/restore`;
+    return this.request<{ ok: true; files: number }>(path, { method: "POST", body: { undo } });
+  }
+
   /** Stops the thread's running turn so the messages waiting for it go to its agent now. */
   interruptThread(projectId: string, threadId: string) {
     const path = `/api/projects/${encodeURIComponent(projectId)}/threads/${encodeURIComponent(threadId)}/interrupt`;

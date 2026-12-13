@@ -12,11 +12,12 @@ import {
   FoldVertical,
   GitCompareArrows,
   GitPullRequest,
+  RotateCcw,
   Square,
   SquareTerminal,
 } from "lucide-react-native";
 import { type ComponentRef, memo, useEffect, useMemo, useRef, useState } from "react";
-import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Alert, Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { formatDuration, formatTokens } from "../../lib/format";
 import { useSession } from "../../lib/session";
 import { makeStyles, mono, radius, useColors } from "../../theme";
@@ -44,6 +45,7 @@ export function TerminalTab({ projectId, tasks, output }: { projectId: string; t
     );
   }
   const sorted = newestFirst(tasks);
+  const busy = tasks.some((task) => task.status === "running");
   const days: { day: string; tasks: Task[] }[] = [];
   for (const task of sorted.slice(0, limit)) {
     const day = localDay(task.createdAt);
@@ -58,7 +60,15 @@ export function TerminalTab({ projectId, tasks, output }: { projectId: string; t
             {dayLabel(t, locale, dayTasks[0]!.createdAt)}
           </Text>
           {dayTasks.map((task) => (
-            <TaskRow key={task.id} projectId={projectId} task={task} lines={output[task.id]} latest={task.id === sorted[0]!.id} />
+            <TaskRow
+              key={task.id}
+              projectId={projectId}
+              task={task}
+              lines={output[task.id]}
+              latest={task.id === sorted[0]!.id}
+              busy={busy}
+              newer={newerThan(sorted, task.checkpoint?.restoredAt)}
+            />
           ))}
         </View>
       ))}
@@ -173,7 +183,71 @@ function useTaskLog(projectId: string, task: Task, wanted: boolean): TerminalLin
 }
 
 /** `lines`: the task's output held in the project's state; absent when it was not fetched yet. */
-const TaskRow = memo(function TaskRow({ projectId, task, lines: held, latest }: { projectId: string; task: Task; lines?: TerminalLine[]; latest: boolean }) {
+/** Whether any task started after `at` (a restore, which a later turn makes final). */
+function newerThan(tasks: Task[], at: string | null | undefined): boolean {
+  return !!at && tasks.some((task) => task.createdAt > at);
+}
+
+/**
+ * For the person whose computer a turn ran on: puts the thread's worktree files back to how they were
+ * before it, and undoes that until the next turn starts. Hidden while a turn runs.
+ */
+function RestoreButton({ projectId, task, busy, newer }: { projectId: string; task: Task; busy: boolean; newer: boolean }) {
+  const colors = useColors();
+  const styles = useStyles();
+  const t = useT();
+  const { api, user } = useSession();
+  const [working, setWorking] = useState(false);
+  const checkpoint = task.checkpoint;
+  if (!checkpoint || !user || checkpoint.ownerId !== user.id || busy) return null;
+  const undo = !!checkpoint.restoredAt && checkpoint.undo && !newer;
+  const go = () =>
+    Alert.alert(undo ? t("tasks.undoRestoreTitle") : t("tasks.restoreTitle"), undo ? t("tasks.undoRestoreBody") : t("tasks.restoreBody"), [
+      { text: t("mobile.cancel"), style: "cancel" },
+      {
+        text: undo ? t("tasks.undoRestore") : t("tasks.restoreAction"),
+        style: "destructive",
+        onPress: () => {
+          setWorking(true);
+          api
+            .restoreTask(projectId, task.threadId, task.id, undo)
+            .catch((err: unknown) => Alert.alert(t("tasks.restoreFailed"), errorMessage(err, t("common.error"))))
+            .finally(() => setWorking(false));
+        },
+      },
+    ]);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={undo ? t("tasks.undoRestore") : t("tasks.restore")}
+      disabled={working}
+      hitSlop={6}
+      onPress={go}
+      style={[styles.action, working && { opacity: 0.5 }]}
+    >
+      <RotateCcw size={11} color={colors.muted} />
+      {undo && <Text style={styles.stop}>{t("tasks.undoRestore")}</Text>}
+    </Pressable>
+  );
+}
+
+const TaskRow = memo(function TaskRow({
+  projectId,
+  task,
+  lines: held,
+  latest,
+  busy,
+  newer,
+}: {
+  projectId: string;
+  task: Task;
+  lines?: TerminalLine[];
+  latest: boolean;
+  /** A turn of the thread is running: its files cannot be put back now. */
+  busy: boolean;
+  /** A turn started after this one's files were put back, so that can no longer be undone. */
+  newer: boolean;
+}) {
   const colors = useColors();
   const styles = useStyles();
   const { t, locale } = useI18n();
@@ -225,6 +299,7 @@ const TaskRow = memo(function TaskRow({ projectId, task, lines: held, latest }: 
           {clock} · {dur(Math.max(0, total))}
         </Text>
         {task.prUrl && <PullRequestLink url={task.prUrl} />}
+        <RestoreButton projectId={projectId} task={task} busy={busy} newer={newer} />
         {running && (
           <Pressable
             accessibilityRole="button"
