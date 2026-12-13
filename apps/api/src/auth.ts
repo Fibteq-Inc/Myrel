@@ -7,6 +7,7 @@ import { eq } from "drizzle-orm";
 import { captchaPlugins } from "./captcha";
 import { legalLinks } from "./extensions";
 import { admitNewUser } from "./instance";
+import { orgPlugins } from "./orgs/plugin";
 import { trustedOrigins } from "./origins";
 import { dropSecondFactors, twoFactorPlugins } from "./two-factor";
 import { sendPasswordResetEmail, sendVerificationEmail, verificationRequired } from "./verification";
@@ -87,7 +88,7 @@ export function createAuth(env: Env, origin?: string) {
     },
     // Bearer tokens let native clients (desktop, Expo) authenticate without cookies.
     // The two-factor bridge must come after bearer: see cookielessBridge in two-factor.ts.
-    plugins: [bearer(), ...captchaPlugins(env), ...twoFactorPlugins(env, origin)],
+    plugins: [bearer(), ...captchaPlugins(env), ...twoFactorPlugins(env, origin), ...orgPlugins(env)],
     telemetry: { enabled: false },
   });
   self.ctx = auth.$context;
