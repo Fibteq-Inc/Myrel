@@ -411,15 +411,15 @@
     {
       "idx": 58,
       "version": "6",
-      "when": 1797185879695,
-      "tag": "0058_github_user_repo_checks",
+      "when": 1797184678124,
+      "tag": "0058_permission_rules",
       "breakpoints": true
     },
     {
       "idx": 59,
       "version": "6",
-      "when": 1797186075426,
-      "tag": "0059_sandbox_active_spend",
+      "when": 1797187952357,
+      "tag": "0059_github_rights_and_turn_spend",
       "breakpoints": true
     }
   ]

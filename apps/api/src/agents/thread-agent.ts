@@ -158,6 +158,7 @@ import { answerResearch, pollResearch, type ResearchHost, readResearch, requestR
 import { handleMcp, type ModelCallReport, type Tool, tool } from "../llm";
 import { getWorkspace, projectFolderMode, runnerBrowser, runnerHasFeature, setWorkspaceFolder, workspaceClis } from "../runners";
 import { projectCloudNetwork } from "../sandbox/egress";
+import { projectPermissionRules, RULES_OUTDATED } from "../permission-rules";
 import { cloudHarness, localBackend, localCanceller, localGithubToken, ownsComputer, projectCloudCli, projectGithubSecrets, sandboxBackend, type TaskPlace, taskGithubTokens, taskPlace } from "../sandbox/backend";
 import { readWorkspace, threadWorkspace, type WorkspaceView } from "../sandbox/workspace";
 import {
@@ -1178,7 +1179,11 @@ export class ThreadAgent extends Agent<Env> {
         // The thread's login for the CLI, else the project's; one the computer lost runs the CLI's own.
         const login = resolveAccount({ thread: input.threadAccount, project: defaults[workspace.cli]?.account }, installed);
         const reviewModel = resolveReviewModel(workspace.cli, defaults, await personReviewModels(this.env, input.requester), installed);
-        const backend = localBackend(this.env, { projectId, threadId, workspace, agent, model, github, account: login.account, reviewModel, shared: input.shared, parallel: input.parallel });
+        // The project's permission rules go only to a runner that applies them; an older one runs without, and the turn says so.
+        const projectRules = await projectPermissionRules(this.env, projectId);
+        const rulesApply = projectRules.length > 0 && (await runnerHasFeature(this.env, workspace.runnerId, "permission-rules"));
+        const rules = rulesApply ? projectRules : undefined;
+        const backend = localBackend(this.env, { projectId, threadId, workspace, agent, model, github, account: login.account, reviewModel, shared: input.shared, parallel: input.parallel, rules });
         const unavailable = backend.unavailable(spec);
         if (unavailable) throw new Error(unavailable);
         // The person's own CLI does the work, so the run shows that CLI.
@@ -1190,6 +1195,7 @@ export class ThreadAgent extends Agent<Env> {
           language,
         );
         await this.taskEvents(taskId, LOCAL_PHASES);
+        if (projectRules.length && !rulesApply) await this.taskEvents(taskId, [{ type: "log", stream: "system", text: RULES_OUTDATED }]);
         if (login.missing) {
           const text = `${CLI_NAMES[workspace.cli]} has no account "${login.missing}" on ${workspace.runnerName} anymore, so this turn runs with its own login there. Pick another account for this thread from its message box if you like.`;
           await this.taskEvents(taskId, [{ type: "log", stream: "system", text }]);

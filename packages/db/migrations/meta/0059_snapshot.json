@@ -1,8 +1,8 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "5650ce80-0c63-4a66-bb7f-2371579ce990",
-  "prevId": "0c9433cb-c503-4181-a438-6503d7663f68",
+  "id": "1cf06496-c040-4c75-8a88-8a1b6c40871c",
+  "prevId": "e7877e4a-40c4-4b17-b7c2-b74e7259c985",
   "tables": {
     "account": {
       "name": "account",
@@ -2568,6 +2568,13 @@
         },
         "cloud_network": {
           "name": "cloud_network",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "permission_rules": {
+          "name": "permission_rules",
           "type": "text",
           "primaryKey": false,
           "notNull": false,

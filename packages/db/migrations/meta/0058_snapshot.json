@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "0c9433cb-c503-4181-a438-6503d7663f68",
+  "id": "e7877e4a-40c4-4b17-b7c2-b74e7259c985",
   "prevId": "fc552d6f-2385-424c-a1cd-5e6606c7e08a",
   "tables": {
     "account": {
@@ -1335,44 +1335,6 @@
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
-    "github_user_repo_checks": {
-      "name": "github_user_repo_checks",
-      "columns": {
-        "user_id": {
-          "name": "user_id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "checked_at": {
-          "name": "checked_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "github_user_repo_checks_user_id_user_id_fk": {
-          "name": "github_user_repo_checks_user_id_user_id_fk",
-          "tableFrom": "github_user_repo_checks",
-          "tableTo": "user",
-          "columnsFrom": [
-            "user_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
     "github_user_repos": {
       "name": "github_user_repos",
       "columns": {
@@ -2568,6 +2530,13 @@
         },
         "cloud_network": {
           "name": "cloud_network",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "permission_rules": {
+          "name": "permission_rules",
           "type": "text",
           "primaryKey": false,
           "notNull": false,

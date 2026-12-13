@@ -135,6 +135,11 @@ export const projects = sqliteTable("projects", {
    * @myrel/protocol: only the default hosts and these); null = everything, as always.
    */
   cloudNetwork: text("cloud_network"),
+  /**
+   * The project's permission rules for the CLIs on members' computers: JSON PermissionRule[] in
+   * @myrel/protocol, in order (the last that matches decides); null = none.
+   */
+  permissionRules: text("permission_rules"),
   /** Interface work gets a visual check by a separate evaluator thread before its pull request (off by default). */
   visualCheck: integer("visual_check", { mode: "boolean" }).notNull().default(false),
   /** The CLIs that may judge its visual checks, JSON CheckModels in @myrel/protocol; null: the person's own list, else any other CLI. */
