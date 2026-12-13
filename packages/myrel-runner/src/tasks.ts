@@ -5,6 +5,7 @@ import { join, sep } from "node:path";
 import type { CliId, CliLimits, RunnerToServer, ServerToRunner, TaskGithub } from "@myrel/protocol";
 import { type AcpMcpServer, AcpTurn } from "./acp";
 import { type AppServerAsk, type AppServerAskInput, AppServerTurn, type AppServerTurnOptions, approveAccess, askConnectorQuestion } from "./app-server";
+import { checkpointTurn } from "./checkpoints";
 import { ClaudeStreamTurn } from "./claude-stream";
 import { accountEnv, signInHint } from "./accounts";
 import { ADAPTERS, type ClaudeSessionTotals, type CliAdapter, hasAppServer, hasStreamInput, modelFlags, type ParseState, safeModel } from "./clis";
@@ -178,6 +179,12 @@ export class TaskRunner {
       ? `\n\n(myrel-runner: worked on branch ${isolated.worktree.branch} in ${isolated.cwd}, a git worktree of ${folder}.)`
       : "";
     if (isolated) this.worktrees.set(task.taskId, isolated.worktree.path);
+    // The worktree as it is before the agent's turn, so the person can put its files back later.
+    if (isolated && task.agent) {
+      const commit = await checkpointTurn(isolated.worktree.path, task.threadId, task.taskId);
+      if (commit) this.send({ type: "task.checkpoint", taskId: task.taskId, commit });
+      else log("  could not save a checkpoint of the worktree before this turn");
+    }
     // Where the CLI works without asking, so Myrel only asks about what is really outside.
     if (task.agent) this.send({ type: "task.folders", taskId: task.taskId, folders: [cwd, ...dirs] });
 

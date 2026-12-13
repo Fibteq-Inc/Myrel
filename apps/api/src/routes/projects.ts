@@ -641,6 +641,18 @@ export const projectRoutes = new Hono<AppEnv>()
     const cancelled = await agent.cancelTask(c.req.param("taskId"));
     return cancelled.ok ? c.json({ ok: true }) : c.json({ error: "cannot_cancel", message: cancelled.error }, 409);
   })
+  // Puts the files of the thread's worktree back to how they were before a turn (undo: undoes that),
+  // on the computer the turn ran on: only by the person whose computer it is.
+  .post("/:id/threads/:threadId/tasks/:taskId/restore", async (c) => {
+    const user = c.get("user");
+    const thread = await findThread(c.env, c.req.param("id"), c.req.param("threadId"), user.id);
+    if (!thread) return c.json({ error: "not_found" }, 404);
+    const body = (await c.req.json().catch(() => null)) as { undo?: unknown } | null;
+    const agent = await getAgentByName(c.env.THREAD_AGENT, thread);
+    const done = await agent.restoreTurn(c.req.param("taskId"), { id: user.id, name: user.name }, body?.undo === true);
+    if (done.ok) return c.json({ ok: true, files: done.files });
+    return c.json({ error: done.code, message: done.error }, done.code === "not_found" ? 404 : done.code === "forbidden" ? 403 : 409);
+  })
   // Stops the thread's running turn so the messages waiting for it go now.
   .post("/:id/threads/:threadId/interrupt", async (c) => {
     const thread = await findThread(c.env, c.req.param("id"), c.req.param("threadId"), c.get("user").id);
