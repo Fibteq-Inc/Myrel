@@ -9,9 +9,14 @@ import { legalLinks } from "./extensions";
 import { admitNewUser } from "./instance";
 import { orgPlugins } from "./orgs/plugin";
 import { trustedOrigins } from "./origins";
+import { dropSecondFactors, twoFactorPlugins } from "./two-factor";
 import { sendPasswordResetEmail, sendVerificationEmail, verificationRequired } from "./verification";
 
-export function createAuth(env: Env) {
+/**
+ * `origin`: the origin the request came to, for passkeys when BETTER_AUTH_URL is not set (see
+ * two-factor.ts); only the /api/auth handler needs it.
+ */
+export function createAuth(env: Env, origin?: string) {
   // afterEmailVerification needs the instance it is part of.
   const self: { ctx?: Promise<AuthInternals> } = {};
   const auth = betterAuth({
@@ -44,7 +49,10 @@ export function createAuth(env: Env) {
         expiresIn: 24 * 60 * 60,
         sendVerificationEmail: async ({ user, url }) => sendVerificationEmail(env, user.email, firstPasswordLink(url)),
         // Runs once, when an address is first verified: see firstVerification.
-        afterEmailVerification: async (user): Promise<void> => firstVerification(self.ctx!, user.id),
+        afterEmailVerification: async (user): Promise<void> => {
+          await dropSecondFactors(env, user.id);
+          await firstVerification(self.ctx!, user.id);
+        },
       },
     }),
     user: {
@@ -79,7 +87,8 @@ export function createAuth(env: Env) {
       },
     },
     // Bearer tokens let native clients (desktop, Expo) authenticate without cookies.
-    plugins: [bearer(), ...captchaPlugins(env), ...orgPlugins(env)],
+    // The two-factor bridge must come after bearer: see cookielessBridge in two-factor.ts.
+    plugins: [bearer(), ...captchaPlugins(env), ...twoFactorPlugins(env, origin), ...orgPlugins(env)],
     telemetry: { enabled: false },
   });
   self.ctx = auth.$context;

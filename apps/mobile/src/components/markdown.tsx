@@ -47,8 +47,21 @@ class MyrelRenderer extends Renderer {
     private readonly projectFiles: ReadonlySet<string>,
     private readonly linkStyle: TextStyle | undefined,
     selectable: boolean,
+    private readonly imageLabel: (alt: string) => string,
   ) {
     super({ selectable });
+  }
+
+  // A picture from the web stays a link until someone opens it: loading it at once would send
+  // whatever an agent put in its address to that host, whoever reads the message.
+  override image(uri: string, alt?: string, style?: ImageStyle, title?: string): ReactNode {
+    const target = unwrapHref(uri);
+    if (!/^(https?:)?\/\//i.test(target)) return super.image(uri, alt, style, title);
+    return (
+      <Text key={this.getKey()} accessibilityRole="link" style={[this.linkStyle, outsideImage]} onPress={() => openOutside(target)}>
+        {this.imageLabel(alt || target)}
+      </Text>
+    );
   }
 
   override code(text: string, language?: string, containerStyle?: ViewStyle, textStyle?: TextStyle): ReactNode {
@@ -96,6 +109,7 @@ class MyrelRenderer extends Renderer {
   }
 
   override linkImage(href: string, imageUrl: string, alt?: string, style?: ImageStyle, title?: string): ReactNode {
+    if (/^(https?:)?\/\//i.test(unwrapHref(imageUrl))) return this.image(imageUrl, alt, style, title);
     return (
       <Pressable key={this.getKey()} accessibilityRole="link" onPress={() => this.onLink(unwrapHref(href))}>
         {this.image(imageUrl, alt, style, title)}
@@ -247,6 +261,7 @@ export function MessageMarkdown({
   /** Off in chat messages: a long press there opens the message's actions (with Select text) instead. */
   selectable?: boolean;
 }) {
+  const t = useT();
   const theme = useTheme();
   const markedStyles = useMarkedStyles();
   const { projectFiles } = useFileRefContext();
@@ -260,8 +275,9 @@ export function MessageMarkdown({
   }, [hasDecision, body]);
   // Rebuilding the renderer re-parses the message, so only do it when what it draws changes.
   const renderer = useMemo(
-    () => new MyrelRenderer(hasDecision ? { answers, onChoose, body } : undefined, onLink, projectFiles, markedStyles.link, selectable),
-    [hasDecision, answers, onChoose, body, onLink, projectFiles, markedStyles.link, selectable],
+    () =>
+      new MyrelRenderer(hasDecision ? { answers, onChoose, body } : undefined, onLink, projectFiles, markedStyles.link, selectable, (alt) => t("issues.image", { alt })),
+    [hasDecision, answers, onChoose, body, onLink, projectFiles, markedStyles.link, selectable, t],
   );
   const elements = useMarkdown(steps ? steps.text : body, { colorScheme: theme, renderer, tokenizer, styles: markedStyles });
   if (!steps) return <View>{elements}</View>;

@@ -1226,11 +1226,13 @@ export class ThreadAgent extends Agent<Env> {
         // The sandbox's disk does not outlive it; the thread's workspace keeps the work outside the
         // repositories between turns (the repositories' own work goes to GitHub, see saveRepos).
         const [github, files, workspace] = await Promise.all([
-          projectGithubSecrets(this.env, projectId, spec.timeoutSec),
+          projectGithubSecrets(this.env, projectId),
           this.attachmentLinks(origin, input.attachments),
           threadWorkspace(this.env, threadId, spec.timeoutSec + WATCHDOG_GRACE_SEC),
         ]);
-        Object.assign(secrets, github);
+        Object.assign(secrets, github.secrets);
+        // Revoked when the turn ends or is cancelled (revokeGithub), not left valid for the hour.
+        if (github.tokens.length) this.githubTokens.set(taskId, github.tokens);
         if (files.length) secrets.MYREL_FILES = JSON.stringify(files);
         const backend = sandboxBackend(this.env, threadId, input.requester ?? "", await projectCloudNetwork(this.env, projectId));
         const unavailable = backend.unavailable(spec);
