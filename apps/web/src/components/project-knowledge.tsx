@@ -2,12 +2,11 @@ import type { MessageKey } from "@myrel/i18n";
 import { useI18n, useT } from "@myrel/i18n/react";
 import { MEMORY_INDEX, type MemoryEntry, MemoryUpkeepMode } from "@myrel/protocol";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Brain, Check, ExternalLink, Plus, ScrollText, Trash2, TriangleAlert, Upload } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
-import { api, filesQuery, instructionsQuery, memoryQuery, memoryUpkeepQuery, projectQuery, repoInstructionsQuery } from "../lib/api";
+import { Brain, Check, ExternalLink, Plus, ScrollText, Trash2, TriangleAlert } from "lucide-react";
+import { type ReactNode, useEffect, useState } from "react";
+import { api, instructionsQuery, memoryQuery, memoryUpkeepQuery, projectQuery, repoInstructionsQuery } from "../lib/api";
 import { Button, errorMessage, GhostButton, Input } from "../lib/ui";
 import { OutsideMarkdown } from "./chat/markdown";
-import { displayName, FileIcon, FilePreview, formatSize } from "./files";
 import { useConfirm } from "./ui/confirm";
 import { Select } from "./ui/controls";
 
@@ -17,31 +16,6 @@ const SECTIONS: { id: KnowledgeSection; label: MessageKey; icon: ReactNode }[] =
   { id: "memory", label: "knowledge.tabMemory", icon: <Brain size={15} aria-hidden="true" /> },
   { id: "instructions", label: "knowledge.tabInstructions", icon: <ScrollText size={15} aria-hidden="true" /> },
 ];
-
-/** The project's shared files, with a preview beside the list. Rendered by the project's files tab. */
-export function ProjectFiles({ projectId, file, onOpen }: { projectId: string; file?: string; onOpen: (file?: string) => void }) {
-  const t = useT();
-  return (
-    <div className="flex min-h-0 flex-1">
-      <div
-        className={`min-w-0 flex-col lg:flex lg:max-w-[420px] lg:border-r lg:border-line ${
-          file ? "hidden" : "flex"
-        } flex-1`}
-      >
-        <FilesTab projectId={projectId} selected={file} onOpen={onOpen} />
-      </div>
-      {file ? (
-        <div className="flex min-w-0 flex-1 flex-col bg-sunken">
-          <FilePreview projectId={projectId} path={file} onClose={() => onOpen()} />
-        </div>
-      ) : (
-        <div className="hidden flex-1 items-center justify-center text-[13px] text-subtle lg:flex">
-          {t("knowledge.pickFile")}
-        </div>
-      )}
-    </div>
-  );
-}
 
 /**
  * What agents work from besides files, one section at a time: the memory
@@ -79,112 +53,6 @@ export function ProjectKnowledge({
       </div>
       <div className="mx-auto flex min-h-0 w-full max-w-[760px] flex-1 flex-col">
         {section === "memory" ? <MemoryTab projectId={projectId} /> : <InstructionsTab projectId={projectId} />}
-      </div>
-    </div>
-  );
-}
-
-function FilesTab({
-  projectId,
-  selected,
-  onOpen,
-}: {
-  projectId: string;
-  selected?: string;
-  onOpen: (path: string) => void;
-}) {
-  const t = useT();
-  const confirm = useConfirm();
-  const queryClient = useQueryClient();
-  const { data: files = [], isPending } = useQuery(filesQuery(projectId));
-  const input = useRef<HTMLInputElement>(null);
-  const [error, setError] = useState<string | null>(null);
-  const refresh = () => queryClient.invalidateQueries({ queryKey: filesQuery(projectId).queryKey });
-
-  const upload = useMutation({
-    mutationFn: async (picked: File[]) => {
-      for (const f of picked) await api.putFile(projectId, f.name, f);
-    },
-    onSuccess: refresh,
-    onError: (err) => setError(errorMessage(err, t)),
-  });
-
-  async function remove(path: string) {
-    if (!(await confirm({ title: t("knowledge.deleteFileConfirm", { path }), action: t("knowledge.delete"), danger: true }))) return;
-    try {
-      await api.deleteFile(projectId, path);
-      await refresh();
-    } catch (err) {
-      setError(errorMessage(err, t));
-    }
-  }
-
-  // Group by folder so the list reads like a file tree.
-  const folders = new Map<string, typeof files>();
-  for (const f of files) {
-    const folder = f.path.includes("/") ? f.path.slice(0, f.path.lastIndexOf("/")) : "";
-    folders.set(folder, [...(folders.get(folder) ?? []), f]);
-  }
-
-  return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex flex-none items-center gap-2 px-4 py-3">
-        <p className="flex-1 text-[13px] text-subtle">{t("knowledge.filesIntro")}</p>
-        <GhostButton type="button" onClick={() => input.current?.click()} disabled={upload.isPending}>
-          <Upload size={14} aria-hidden="true" />
-          {upload.isPending ? t("knowledge.uploading") : t("knowledge.upload")}
-        </GhostButton>
-        <input
-          ref={input}
-          type="file"
-          multiple
-          hidden
-          onChange={(e) => {
-            setError(null);
-            const picked = [...(e.target.files ?? [])];
-            e.target.value = "";
-            if (picked.length) upload.mutate(picked);
-          }}
-        />
-      </div>
-      {error && <p className="px-4 pb-2 text-[13px] text-bad">{error}</p>}
-      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-4">
-        {!isPending && files.length === 0 && (
-          <p className="px-2 py-10 text-center text-[13px] text-subtle">
-            {t("knowledge.filesEmpty")}
-          </p>
-        )}
-        {[...folders].map(([folder, list]) => (
-          <div key={folder} className="mb-2">
-            {folder && <div className="px-2 pb-1 pt-2 font-mono text-xs text-subtle">{folder}/</div>}
-            <ul>
-              {list.map((f) => (
-                <li
-                  key={f.path}
-                  className={`group flex items-center rounded-lg hover:bg-hover ${f.path === selected ? "bg-hover" : ""}`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => onOpen(f.path)}
-                    className="flex min-w-0 flex-1 items-center gap-2.5 px-2 py-2 text-left"
-                  >
-                    <FileIcon path={f.path} contentType={f.contentType} />
-                    <span className="truncate">{displayName(f.path)}</span>
-                    <span className="ml-auto flex-none text-xs text-subtle">{formatSize(f.size)}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => remove(f.path)}
-                    aria-label={t("knowledge.deleteFile", { path: f.path })}
-                    className="mr-1 rounded p-1.5 text-subtle opacity-0 hover:text-bad focus:opacity-100 group-hover:opacity-100"
-                  >
-                    <Trash2 size={14} />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ))}
       </div>
     </div>
   );

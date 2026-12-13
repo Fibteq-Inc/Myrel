@@ -3588,6 +3588,14 @@ export class ProjectAgent extends Agent<Env> {
     return this.knowledge.forgetFile(path);
   }
 
+  moveFiles(from: string, to: string) {
+    return this.knowledge.moveFiles(from, to);
+  }
+
+  deleteFolder(folder: string) {
+    return this.knowledge.deleteFolder(folder);
+  }
+
   /** Attachments for a message, from project file paths; throws on a path with no file. */
   attachmentsFor(paths: string[]) {
     return this.knowledge.attachmentsFor(paths.map(normalizeFilePath));

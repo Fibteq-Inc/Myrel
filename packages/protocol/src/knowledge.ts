@@ -29,6 +29,10 @@ export const ProjectFile = z.object({
 });
 export type ProjectFile = z.infer<typeof ProjectFile>;
 
+/** Moving or renaming a file, or a folder with everything in it. */
+export const MoveFileInput = z.object({ from: FilePath, to: FilePath });
+export type MoveFileInput = z.infer<typeof MoveFileInput>;
+
 export const MemoryName = z
   .string()
   .trim()

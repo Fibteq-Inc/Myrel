@@ -9,6 +9,7 @@ export * from "./platform";
 export * from "./home";
 export * from "./home-cards";
 export * from "./live-threads";
+export * from "./project-files";
 export * from "./project-pins";
 export * from "./project-state";
 export * from "./routines";

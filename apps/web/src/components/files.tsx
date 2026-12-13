@@ -1,69 +1,31 @@
 import { useT } from "@myrel/i18n/react";
-import { ApiError, codeLanguage } from "@myrel/client";
+import { ApiError, codeLanguage, displayName, fileKind, formatFileSize, mediaTypeFor, subtitleFor } from "@myrel/client";
 import type { Attachment, ProjectFile } from "@myrel/protocol";
 import { useNavigate } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { Check, Copy, Download, File, FileCode, FileImage, FileText, LoaderCircle, Maximize2, Paperclip, X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { Check, ChevronLeft, ChevronRight, Copy, Download, LoaderCircle, Maximize2, Paperclip, X } from "lucide-react";
+import { lazy, type ReactNode, Suspense, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { api } from "../lib/api";
+import { api, membersQuery } from "../lib/api";
 import { CodeTokens, lineClass, useCodeLines } from "../lib/highlight";
 import { nextPreviewText, type PreviewText, previewTextFor } from "../lib/preview-text";
-import { IconButton } from "../lib/ui";
+import { cn, IconButton, useRelativeTime } from "../lib/ui";
+import { FileIcon } from "./file-previews/file-icon";
+import { AudioView, CsvView, DownloadButton, FileCard, HtmlView, useObjectUrl, VideoView, ZipView } from "./file-previews/views";
 import { ImageViewer } from "./image-viewer";
 import { useProjectIds, useProjectView } from "./project-view";
 
-export function formatSize(bytes: number) {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-}
+export { displayName, FileIcon };
+export const formatSize = formatFileSize;
 
-/** Upload names start with a time stamp so they stay unique; people only need the original name. */
-export function displayName(path: string) {
-  const name = path.split("/").at(-1)!;
-  return path.startsWith("uploads/") ? name.replace(/^[0-9a-z]+-/, "") : name;
-}
-
-type Kind = "image" | "pdf" | "markdown" | "text" | "other";
-
-/**
- * Pictures by extension. Files stored before uploads were typed by their name can carry a form or
- * octet-stream type (an agent's `curl --data-binary`), so the name decides as well.
- */
-const IMAGE_TYPES: Record<string, string> = {
-  png: "image/png",
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  gif: "image/gif",
-  webp: "image/webp",
-  avif: "image/avif",
-  bmp: "image/bmp",
-};
-
-function imageType(path: string): string | undefined {
-  return IMAGE_TYPES[/\.([a-z0-9]+)$/i.exec(path)?.[1]?.toLowerCase() ?? ""];
-}
-
-function kindOf(path: string, contentType: string): Kind {
-  if (contentType.startsWith("image/") || imageType(path)) return "image";
-  if (contentType === "application/pdf") return "pdf";
-  if (/\.(md|markdown)$/i.test(path) || contentType.startsWith("text/markdown")) return "markdown";
-  if (contentType.startsWith("text/") || /json|xml|javascript|yaml|sql/.test(contentType) || codeLanguage(path)) return "text";
-  return "other";
-}
+/** The PDF viewer brings pdf.js with it, so it loads only when a PDF opens. */
+const PdfView = lazy(() => import("./file-previews/pdf-view"));
 
 /** Whether a file shows as a picture: by its type, or by its name when the type says otherwise. */
 export function isImageFile(path: string, contentType = "") {
-  return kindOf(path, contentType) === "image";
-}
-
-export function FileIcon({ path, contentType, size = 15 }: { path: string; contentType: string; size?: number }) {
-  const kind = kindOf(path, contentType);
-  const Icon = kind === "image" ? FileImage : kind === "markdown" || kind === "pdf" ? FileText : kind === "text" ? FileCode : File;
-  return <Icon size={size} className="flex-none text-muted" aria-hidden="true" />;
+  return fileKind(path, contentType) === "image";
 }
 
 /**
@@ -188,14 +150,14 @@ function useFileContent({ projectId, path, contentType, local }: FileSource) {
     retry: local ? false : undefined,
   });
   const type = contentType ?? blob.data?.type ?? "";
-  const kind = kindOf(path, type);
-  // A picture stored with another type still shows: the image gets its type from the name.
+  const kind = fileKind(path, type);
+  // Media stored with another type still plays: it gets its type from the name.
   const data = useMemo(() => {
-    const type = blob.data && kind === "image" && !blob.data.type.startsWith("image/") ? imageType(path) : undefined;
-    return type ? new Blob([blob.data!], { type }) : blob.data;
-  }, [blob.data, kind, path]);
+    const named = mediaTypeFor(path);
+    return blob.data && named && blob.data.type !== named ? new Blob([blob.data], { type: named }) : blob.data;
+  }, [blob.data, path]);
   const url = useObjectUrl(data);
-  return { blob, type, kind, url };
+  return { blob, data, type, kind, url };
 }
 
 function loadError(t: ReturnType<typeof useT>, error: unknown) {
@@ -217,37 +179,139 @@ export function ImageFileViewer({ onClose, onOpenInFiles, ...source }: FileSourc
   );
 }
 
-/** A file's preview, with its own header (copy, full screen, download, close). */
+const TEXT_KINDS = new Set(["text", "markdown", "csv", "html"]);
+
+/**
+ * A file's preview with its own header: the folders above it (clickable with `onFolder`), its name,
+ * size, date and who wrote it, a Preview/Code switch for Markdown, CSV and HTML, and copy, full
+ * screen, download and close. The files tab adds previous/next (`onStep`, also ← →) and its menu.
+ */
 export function FilePreview({
   projectId,
   path,
   contentType,
   local,
   onClose,
-}: FileSource & { onClose?: () => void }) {
+  file,
+  onStep,
+  onFolder,
+  actions,
+  siblings,
+}: FileSource & {
+  onClose?: () => void;
+  /** The file's record in the project: its size, date and author go in the header. */
+  file?: ProjectFile;
+  onStep?: (dir: 1 | -1) => void;
+  onFolder?: (folder: string) => void;
+  actions?: ReactNode;
+  /** The project's file paths, to find a video's subtitles next to it. */
+  siblings?: string[];
+}) {
   const t = useT();
-  const { blob, type, kind, url } = useFileContent({ projectId, path, contentType, local });
+  const relative = useRelativeTime();
+  const { blob, data, type, kind, url } = useFileContent({ projectId, path, contentType: contentType ?? file?.contentType, local });
+  const members = useQuery({ ...membersQuery(projectId), enabled: !!file && file.updatedByKind === "user" });
   // The text stays on screen while a refetch (on window focus too) reads the file again: clearing it
   // first emptied the preview for a moment and its scroll went back to the top.
   const [loaded, setLoaded] = useState<PreviewText | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
+  const [raw, setRaw] = useState(false);
+  const [pixels, setPixels] = useState<{ w: number; h: number } | null>(null);
   useEffect(() => {
-    if (!blob.data || (kind !== "text" && kind !== "markdown")) return;
+    setRaw(false);
+    setPixels(null);
+  }, [path]);
+  useEffect(() => {
+    if (!blob.data || !TEXT_KINDS.has(kind)) return;
     let live = true;
     void blob.data.text().then((text) => live && setLoaded((old) => nextPreviewText(old, path, text)));
     return () => {
       live = false;
     };
   }, [blob.data, kind, path]);
-  const text = kind === "text" || kind === "markdown" ? previewTextFor(loaded, path) : null;
+  const text = TEXT_KINDS.has(kind) ? previewTextFor(loaded, path) : null;
+
+  // ← → step through the folder, unless someone is typing or a window is open over the preview.
+  useEffect(() => {
+    if (!onStep) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      const el = e.target as HTMLElement | null;
+      if (el?.closest("input, textarea, select, [contenteditable=true], [role=tree], dialog[open], video, audio")) return;
+      if (document.querySelector("dialog[open]")) return;
+      e.preventDefault();
+      onStep(e.key === "ArrowRight" ? 1 : -1);
+    };
+    addEventListener("keydown", onKey);
+    return () => removeEventListener("keydown", onKey);
+  }, [onStep]);
+
+  const name = displayName(path);
+  const folders = path.split("/").slice(0, -1);
+  const author = file
+    ? file.updatedByKind === "user"
+      ? t("files.uploadedBy", { name: members.data?.find((m) => m.id === file.updatedBy)?.name ?? t("files.someone") })
+      : t("files.writtenByMyrel")
+    : null;
+  const meta = [
+    file ? formatFileSize(file.size) : data ? formatFileSize(data.size) : null,
+    pixels ? `${pixels.w} × ${pixels.h}` : null,
+    file ? relative(file.updatedAt) : null,
+    author,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const subtitle = kind === "video" && siblings ? subtitleFor(path, siblings) : undefined;
+  const download = url ? <DownloadButton url={url} name={name} label={t("files.download")} /> : null;
+  const switchable = text !== null && (kind === "markdown" || kind === "csv" || kind === "html");
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex h-12 flex-none items-center gap-2 border-b border-line px-4">
-        <FileIcon path={path} contentType={type} />
-        <span className="min-w-0 flex-1 truncate font-medium" title={path}>
-          {path}
-        </span>
+      <div className="flex min-h-14 flex-none items-center gap-1 border-b border-line bg-ground py-1.5 pl-4 pr-2">
+        <div className="min-w-0 flex-1">
+          {folders.length > 0 && (
+            <nav aria-label={t("files.folderPath")} className="flex min-w-0 items-center gap-0.5 overflow-hidden whitespace-nowrap text-[11.5px] text-subtle">
+              {folders.map((part, i) => {
+                const folder = folders.slice(0, i + 1).join("/");
+                return (
+                  <span key={folder} className="flex min-w-0 items-center gap-0.5">
+                    {i > 0 && <ChevronRight size={11} className="flex-none" aria-hidden="true" />}
+                    {onFolder ? (
+                      <button type="button" onClick={() => onFolder(folder)} className="truncate rounded px-0.5 hover:bg-hover hover:text-fg">
+                        {part}
+                      </button>
+                    ) : (
+                      <span className="truncate">{part}</span>
+                    )}
+                  </span>
+                );
+              })}
+            </nav>
+          )}
+          <div className="flex min-w-0 items-center gap-2">
+            {!folders.length && <FileIcon path={path} contentType={type} />}
+            <span className="min-w-0 truncate font-medium text-fg" title={path}>
+              {name}
+            </span>
+          </div>
+          {meta && <p className="truncate text-[11.5px] text-subtle">{meta}</p>}
+        </div>
+        {switchable && (
+          <div role="group" aria-label={t("files.viewAs")} className="mr-1 hidden flex-none rounded-lg border border-edge p-0.5 sm:inline-flex">
+            {[false, true].map((code) => (
+              <button
+                key={String(code)}
+                type="button"
+                aria-pressed={raw === code}
+                onClick={() => setRaw(code)}
+                className={cn("rounded-md px-2 py-0.5 text-xs", raw === code ? "bg-hover text-fg" : "text-muted hover:text-fg")}
+              >
+                {code ? (kind === "csv" ? t("files.asText") : t("files.asCode")) : kind === "csv" ? t("files.asTable") : t("files.asPreview")}
+              </button>
+            ))}
+          </div>
+        )}
         {text !== null && <CopyFileButton text={text} />}
         {url && kind === "image" && (
           <IconButton type="button" onClick={() => setFullscreen(true)} aria-label={t("files.openFullscreen")} title={t("files.openFullscreen")}>
@@ -257,42 +321,86 @@ export function FilePreview({
         {url && (
           <a
             href={url}
-            download={displayName(path)}
+            download={name}
             aria-label={t("files.download")}
             title={t("files.download")}
-            className="inline-flex size-9 items-center justify-center rounded-lg text-muted hover:bg-hover hover:text-fg"
+            className="inline-flex size-9 flex-none items-center justify-center rounded-lg text-muted hover:bg-hover hover:text-fg"
           >
             <Download size={16} />
           </a>
         )}
+        {actions}
         {onClose && (
-          <IconButton type="button" onClick={onClose} aria-label={t("files.closePreview")}>
+          <IconButton type="button" onClick={onClose} aria-label={t("files.closePreview")} title={t("files.closePreview")}>
             <X size={16} />
           </IconButton>
         )}
       </div>
-      <div className="min-h-0 flex-1 overflow-auto">
-        {blob.isPending && <p className="p-5 text-[13px] text-subtle">{t("files.loading")}</p>}
-        {blob.isError && (
-          <p className="p-5 text-[13px] text-bad">
-            {loadError(t, blob.error)}
-          </p>
-        )}
-        {url && kind === "image" && (
-          <button type="button" onClick={() => setFullscreen(true)} title={t("files.openFullscreen")} className="block w-full cursor-zoom-in p-5">
-            <img src={url} alt={displayName(path)} className="mx-auto max-w-full" />
-          </button>
-        )}
-        {url && kind === "image" && fullscreen && <ImageViewer url={url} name={displayName(path)} onClose={() => setFullscreen(false)} />}
-        {url && kind === "pdf" && <iframe src={url} title={path} className="size-full min-h-[70vh] bg-white" />}
-        {text !== null && kind === "markdown" && (
-          <div className="prose-myrel p-5">
-            <Markdown remarkPlugins={[remarkGfm]}>{text}</Markdown>
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <div className={cn("min-h-0 flex-1", kind === "pdf" && url ? "flex flex-col" : "overflow-auto")}>
+          {blob.isPending && <p className="p-5 text-[13px] text-subtle">{t("files.loading")}</p>}
+          {blob.isError && <p className="p-5 text-[13px] text-bad">{loadError(t, blob.error)}</p>}
+          {url && kind === "image" && (
+            <button
+              type="button"
+              onClick={() => setFullscreen(true)}
+              title={t("files.openFullscreen")}
+              className="flex min-h-full w-full cursor-zoom-in items-center justify-center p-5"
+            >
+              <img
+                src={url}
+                alt={name}
+                onLoad={(e) => setPixels({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
+                className="max-w-full bg-[conic-gradient(var(--color-hover)_25%,transparent_0_50%,var(--color-hover)_0_75%,transparent_0)] bg-[length:16px_16px]"
+              />
+            </button>
+          )}
+          {url && kind === "image" && fullscreen && <ImageViewer url={url} name={name} onClose={() => setFullscreen(false)} />}
+          {data && kind === "pdf" && (
+            <Suspense fallback={<p className="p-5 text-[13px] text-subtle">{t("files.loading")}</p>}>
+              <PdfView data={data} name={name} />
+            </Suspense>
+          )}
+          {url && kind === "video" && <VideoView url={url} projectId={projectId} subtitle={subtitle} download={download} />}
+          {url && kind === "audio" && <AudioView url={url} name={name} meta={meta} download={download} />}
+          {text !== null && kind === "markdown" && !raw && (
+            <div className="prose-myrel mx-auto max-w-[860px] p-5">
+              <Markdown remarkPlugins={[remarkGfm]}>{text}</Markdown>
+            </div>
+          )}
+          {text !== null && kind === "csv" && !raw && <CsvView text={text} />}
+          {text !== null && kind === "html" && !raw && <HtmlView text={text} title={name} />}
+          {text !== null && (kind === "text" || raw) && <TextView text={text} language={codeLanguage(path)} />}
+          {data && kind === "archive" && (
+            <ZipView data={data} card={<FileCard path={path} kind={kind} meta={meta} download={download} />} />
+          )}
+          {data && (kind === "office" || kind === "other") && (
+            <div className="mx-auto max-w-xl p-5">
+              <FileCard path={path} kind={kind} meta={meta} hint={kind === "office" ? t("files.officeHint") : t("files.noPreviewShort")} download={download} />
+            </div>
+          )}
+        </div>
+        {onStep && (kind === "image" || kind === "markdown" || kind === "text") && (
+          <div className="absolute bottom-3 right-5 flex gap-1.5">
+            <IconButton
+              type="button"
+              onClick={() => onStep(-1)}
+              aria-label={t("files.previous")}
+              title={`${t("files.previous")} (←)`}
+              className="size-8 border border-edge bg-raised"
+            >
+              <ChevronLeft size={16} />
+            </IconButton>
+            <IconButton
+              type="button"
+              onClick={() => onStep(1)}
+              aria-label={t("files.next")}
+              title={`${t("files.next")} (→)`}
+              className="size-8 border border-edge bg-raised"
+            >
+              <ChevronRight size={16} />
+            </IconButton>
           </div>
-        )}
-        {text !== null && kind === "text" && <TextView text={text} language={codeLanguage(path)} />}
-        {blob.data && kind === "other" && (
-          <p className="p-5 text-[13px] text-subtle">{t("files.noPreview")}</p>
         )}
       </div>
     </div>
@@ -368,15 +476,4 @@ function CopyFileButton({ text }: { text: string }) {
       </IconButton>
     </>
   );
-}
-
-function useObjectUrl(blob: Blob | undefined) {
-  const [url, setUrl] = useState<string | null>(null);
-  useEffect(() => {
-    if (!blob) return setUrl(null);
-    const next = URL.createObjectURL(blob);
-    setUrl(next);
-    return () => URL.revokeObjectURL(next);
-  }, [blob]);
-  return url;
 }
