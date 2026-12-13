@@ -8,7 +8,12 @@ import { NavToggle, PaneHeader } from "../../components/shell/shell";
 import { api, homeChatQuery, projectsQuery } from "../../lib/api";
 import { MyrelMark, Button, errorMessage, Input } from "../../lib/ui";
 
+/** A thread open in the home page's main area, in place of the home chat. */
+type HomeSearch = { project?: string; thread?: string };
+
 export const Route = createFileRoute("/_app/")({
+  validateSearch: (s: Record<string, unknown>): HomeSearch =>
+    typeof s.project === "string" && typeof s.thread === "string" ? { project: s.project, thread: s.thread } : {},
   // The projects decide between the chat and the first-project form; the chat starts loading alongside.
   loader: async ({ context }) => {
     await Promise.all([context.queryClient.ensureQueryData(projectsQuery), context.queryClient.prefetchQuery(homeChatQuery)]);
@@ -18,10 +23,15 @@ export const Route = createFileRoute("/_app/")({
 
 /**
  * The home page: the home coordinator's chat over all of the person's projects (which the app sidebar
- * lists). Someone without projects yet starts their first one here.
+ * lists). A thread picked in the ongoing list takes the chat's place, with its address in the URL so
+ * the browser's back returns to the chat. Someone without projects yet starts their first one here.
  */
 function HomePage() {
   const t = useT();
+  const { user } = Route.useRouteContext();
+  const search = Route.useSearch();
+  const navigate = Route.useNavigate();
+  const open = search.project && search.thread ? { projectId: search.project, threadId: search.thread } : null;
   // Polled so live work and waiting cards stay current; the sidebar shares the same query.
   const { data: projects } = useSuspenseQuery({ ...projectsQuery, refetchInterval: 15_000 });
   const header = (
@@ -35,7 +45,14 @@ function HomePage() {
     <main className="flex min-h-0 min-w-0 flex-1 flex-col">
       {/* The chat takes the header into its own column, so the ongoing panel beside it reaches the top bar. */}
       {projects.length > 0 ? (
-        <HomeCoordinator projects={projects} header={header} />
+        <HomeCoordinator
+          projects={projects}
+          header={header}
+          me={user.id}
+          open={open}
+          onOpen={(projectId, threadId) => void navigate({ search: { project: projectId, thread: threadId } })}
+          onClose={() => void navigate({ search: {} })}
+        />
       ) : (
         <>
           {header}
