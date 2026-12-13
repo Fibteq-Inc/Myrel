@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { type CliId, type CliLimits, type CliModel, type LineAgent, type RunnerCli, type TaskModel, unwrapShell } from "@myrel/protocol";
+import { type CliId, type CliLimits, type CliModel, type LineAgent, type LineCompaction, type RunnerCli, type TaskModel, unwrapShell } from "@myrel/protocol";
 import { type AcpConfigOption, type AcpMcpServer, type AcpSubagent, type AcpToolCall, type AcpTurn, type AcpTurnOptions, type AcpUsage, acpSessionOptions } from "./acp";
 import type { AppServerTurn, AppServerTurnOptions } from "./app-server";
 import { BRIDGE_VAR, type BridgeRun, ensureBridge } from "./bridge";
@@ -29,6 +29,8 @@ export type ParseState = {
   agents?: Map<string, SubAgent>;
   /** Subagents that started or ended since the last report. */
   agentNotes?: AgentNote[];
+  /** Times the CLI compacted its context since the last report, each a line of its own. */
+  compactions?: LineCompaction[];
   /** Session id to resume this conversation later, when the CLI supports it. */
   sessionId?: string;
   /** Final answer, once the CLI printed it. */
@@ -136,6 +138,13 @@ export type CliAdapter = {
   streamInput?: boolean;
   /** Whether `<bin> --version` printed this CLI's version, for a binary name another tool also uses. */
   isMine?(version: string): boolean;
+  /**
+   * The arguments of the CLI's own update command (`<bin> <update…>`), which updates it the way it was
+   * installed; run from Devices (cli-update.ts). Absent: it has none, so Myrel offers no update.
+   */
+  update?: string[];
+  /** Output of its update command that means it installed nothing and only said how to (it needs a terminal). */
+  updateRefused?: RegExp;
   /** The models the CLI lists, with the efforts each takes; undefined when it could not be asked. */
   models?(): Promise<CliModel[] | undefined>;
   /** The flags that run this model and effort, both already checked with safeModelArg. */
@@ -316,6 +325,8 @@ const SSH_KEY_READS = ["~/.ssh/**", "~/.myrel-runner/ssh/**"].flatMap((p) => [`R
 const claude: CliAdapter = {
   id: "claude",
   bin: "claude",
+  // Native installs update themselves; npm and other package-manager installs go through the package manager.
+  update: ["update"],
   args: ({ access, resume, extra = [], dirs = [], asks, stream }) => [
     "-p",
     "--output-format",
@@ -430,6 +441,8 @@ const claude: CliAdapter = {
     if (event.type === "assistant") state.turnOver = false;
     // A subagent's messages name the Agent tool use that started it.
     const parent = typeof event.parent_tool_use_id === "string" && event.parent_tool_use_id ? event.parent_tool_use_id : undefined;
+    // Claude Code summarized the session to make room (by itself, or on /compact); a subagent's context is its own.
+    if (event.type === "system" && event.subtype === "compact_boundary" && !parent) (state.compactions ??= []).push(claudeCompaction(event.compact_metadata));
     if (event.type === "assistant") {
       const message = (event.message ?? {}) as { id?: unknown; model?: unknown; usage?: unknown; content?: unknown[] };
       // A subagent may run on a smaller model; the turn's model is the agent's own.
@@ -499,6 +512,7 @@ const CODEX_SANDBOX = { read: "read-only", edit: "workspace-write", auto: "works
 const codex: CliAdapter = {
   id: "codex",
   bin: "codex",
+  update: ["update"],
   args: ({ access, resume, extra = [], dirs = [] }) => [
     "exec",
     "--json",
@@ -598,6 +612,7 @@ const AGY_LIMITED =
 const antigravity: CliAdapter = {
   id: "antigravity",
   bin: "agy",
+  update: ["update"],
   // -p takes the prompt as its value, so the prompt comes on stdin as stream-json instead (see input).
   args: ({ access, resume, extra = [], dirs = [] }) => [
     "--output-format",
@@ -693,6 +708,8 @@ const OPENCODE_CANCELLED = "Cancelled a request for input this run cannot answer
 const opencode: CliAdapter = {
   id: "opencode",
   bin: "opencode",
+  // Stays on the installed line: a 2.x install upgrades to the newest 2.x (Myrel pins 2.x).
+  update: ["upgrade"],
   // `opencode run` reads the prompt from stdin when it gets no message.
   args: ({ access, resume, extra = [] }) => [
     "run",
@@ -850,6 +867,7 @@ function acpServers({ url, token, connectors = [] }: AgentMcp): AcpMcpServer[] {
 const hermes: CliAdapter = {
   id: "hermes",
   bin: "hermes",
+  update: ["update"],
   // Its ACP server takes MCP servers per session; `hermes chat` runs in a shared gateway that only
   // knows the global config. The ACP server needs `hermes pm install --extra acp`.
   args: ({ extra = [] }) => ["acp", ...extra],
@@ -881,6 +899,7 @@ const cursor: CliAdapter = {
   id: "cursor",
   // The installer links both `agent` and `cursor-agent`; only the second is surely Cursor's.
   bin: "cursor-agent",
+  update: ["update"],
   // With no prompt argument, print mode reads the prompt from stdin.
   args: ({ access, resume, extra = [], dirs = [] }) => [
     "-p",
@@ -1152,6 +1171,7 @@ const KIMI_LIMITED: Record<Access, string | null> = {
 const kimi: CliAdapter = {
   id: "kimi",
   bin: "kimi",
+  update: ["upgrade", "--yes"],
   // `kimi -p` takes MCP servers only from the person's own config; its ACP server takes them per session.
   args: ({ extra = [] }) => ["acp", ...extra],
   acp: (access, model) => ({
@@ -1239,6 +1259,7 @@ export function qwenSubagent(call: AcpToolCall): AcpSubagent | undefined {
 const qwen: CliAdapter = {
   id: "qwen",
   bin: "qwen",
+  update: ["update"],
   // Its ACP server takes MCP servers per session and speaks the same in 0.x and 1.x, whose -p flags
   // differ. The other folders go in as flags too, for 0.x, whose session takes none.
   args: ({ extra = [], dirs = [] }) => ["--acp", ...dirs.flatMap((d) => ["--add-dir", quotePath(d)]), ...extra],
@@ -1309,6 +1330,9 @@ export function minimaxUsage(usage: Record<string, unknown>): AcpUsage {
 const minimax: CliAdapter = {
   id: "minimax",
   bin: "mcode",
+  // Without a terminal it asks nothing and installs nothing, printing the command to run instead.
+  update: ["update"],
+  updateRefused: /no interactive confirmation/i,
   // Its ACP server takes MCP servers per session; `mcode exec` reads them only from its own config.
   args: ({ extra = [] }) => ["acp", ...extra],
   acp: (access, model) => ({
@@ -1383,7 +1407,7 @@ export const ADAPTERS: Record<CliId, CliAdapter> = { claude, codex, antigravity,
 const VERSION_TIMEOUT = process.platform === "win32" ? 30_000 : 10_000;
 
 /** The first line `<bin> --version` prints, or null when it does not run. */
-function cliVersion(bin: string): Promise<string | null> {
+export function cliVersion(bin: string): Promise<string | null> {
   return new Promise((resolve) => {
     execFile(bin, ["--version"], { timeout: VERSION_TIMEOUT, shell: process.platform === "win32", env: childEnv() }, (err, stdout) => {
       resolve(err ? null : firstLine(stdout) || null);
@@ -1512,6 +1536,13 @@ function claudeModelMs(event: Record<string, unknown>, state: ParseState) {
   const carried = !before.fresh && output !== undefined && ms >= before.apiMs && output >= before.output + (state.claudeOutput ?? 0);
   if (!before.fresh && output === undefined) return;
   state.usage.modelMs = Math.round(carried ? ms - before.apiMs : ms);
+}
+
+/** Claude Code's compact_metadata: how it compacted (auto or manual) and the tokens before (pre_tokens). */
+export function claudeCompaction(metadata: unknown): LineCompaction {
+  const m = (metadata ?? {}) as { trigger?: unknown; pre_tokens?: unknown };
+  const tokens = count(m.pre_tokens);
+  return { ...((m.trigger === "auto" || m.trigger === "manual") && { trigger: m.trigger }), ...(tokens > 0 && { tokens }) };
 }
 
 /** The cached part of the input, when the CLI says what it was. */

@@ -5,6 +5,7 @@ import { join, sep } from "node:path";
 import type { CliId, CliLimits, RunnerToServer, ServerToRunner, TaskGithub } from "@myrel/protocol";
 import { type AcpMcpServer, AcpTurn } from "./acp";
 import { type AppServerAsk, type AppServerAskInput, AppServerTurn, type AppServerTurnOptions, approveAccess, askConnectorQuestion } from "./app-server";
+import { checkpointTurn } from "./checkpoints";
 import { ClaudeStreamTurn } from "./claude-stream";
 import { accountEnv, signInHint } from "./accounts";
 import { ADAPTERS, type ClaudeSessionTotals, type CliAdapter, hasAppServer, hasStreamInput, modelFlags, type ParseState, safeModel } from "./clis";
@@ -62,6 +63,8 @@ export type TaskRunnerOptions = {
 /** Runs tasks the server sends, one CLI process per task, in shared folders only. */
 export class TaskRunner {
   private readonly running = new Map<string, ChildProcess>();
+  /** The CLI each task runs (kept after it ends; only running tasks are looked up). */
+  private readonly clis = new Map<string, CliId>();
   /** Running tasks' turns that take new messages mid-turn and stop by interrupting (Codex's app server, Claude Code's streaming input). */
   private readonly turns = new Map<string, Pick<AppServerTurn, "steer" | "interrupt">>();
   /** The worktree each running task works in. */
@@ -83,6 +86,11 @@ export class TaskRunner {
 
   runningIds(): string[] {
     return [...this.running.keys()];
+  }
+
+  /** How many tasks run with this CLI right now. */
+  runningWith(cli: CliId): number {
+    return this.runningIds().filter((id) => this.clis.get(id) === cli).length;
   }
 
   /** Whether a task is running in this worktree right now. */
@@ -171,6 +179,12 @@ export class TaskRunner {
       ? `\n\n(myrel-runner: worked on branch ${isolated.worktree.branch} in ${isolated.cwd}, a git worktree of ${folder}.)`
       : "";
     if (isolated) this.worktrees.set(task.taskId, isolated.worktree.path);
+    // The worktree as it is before the agent's turn, so the person can put its files back later.
+    if (isolated && task.agent) {
+      const commit = await checkpointTurn(isolated.worktree.path, task.threadId, task.taskId);
+      if (commit) this.send({ type: "task.checkpoint", taskId: task.taskId, commit });
+      else log("  could not save a checkpoint of the worktree before this turn");
+    }
     // Where the CLI works without asking, so Myrel only asks about what is really outside.
     if (task.agent) this.send({ type: "task.folders", taskId: task.taskId, folders: [cwd, ...dirs] });
 
@@ -322,6 +336,7 @@ export class TaskRunner {
       child.once("error", removePrompt);
     }
     this.running.set(task.taskId, child);
+    this.clis.set(task.taskId, task.cli);
     this.opts.onChange?.(this.runningIds());
 
     // Stuck, not slow: only a CLI that writes nothing for this long is stopped; each output starts it again.
@@ -363,6 +378,8 @@ export class TaskRunner {
       for (const note of state.agentNotes?.splice(0) ?? []) {
         this.send({ type: "task.progress", taskId: task.taskId, text: note.text, agent: note.agent, ...(note.ms !== undefined && { ms: note.ms }) });
       }
+      // The CLI compacting its context: no text, so a server that does not know it skips the frame.
+      for (const compacted of state.compactions?.splice(0) ?? []) this.send({ type: "task.progress", taskId: task.taskId, text: "", compacted });
       const u = usage();
       const usageKey = u ? JSON.stringify(u) : "";
       const textChanged = !!state.progress && state.progress !== sentProgress;
@@ -413,7 +430,7 @@ export class TaskRunner {
       }
       // New usage goes at once, so a reply the agent sends right after can count it.
       const u = usage();
-      if (Date.now() - lastProgress >= PROGRESS_EVERY_MS || (u && JSON.stringify(u) !== sentUsage) || state.agentNotes?.length || state.lines?.length) flushProgress();
+      if (Date.now() - lastProgress >= PROGRESS_EVERY_MS || (u && JSON.stringify(u) !== sentUsage) || state.agentNotes?.length || state.lines?.length || state.compactions?.length) flushProgress();
     });
     child.stderr!.setEncoding("utf8");
     child.stderr!.on("data", (chunk: string) => {
@@ -452,6 +469,7 @@ export class TaskRunner {
         clearTimeout(lingering);
         void cleanup();
         this.running.delete(task.taskId);
+        this.clis.delete(task.taskId);
         this.turns.delete(task.taskId);
         this.worktrees.delete(task.taskId);
         this.opts.onChange?.(this.runningIds());
@@ -520,6 +538,7 @@ export class TaskRunner {
           done = true;
           clearTimeout(idle);
           this.running.delete(task.taskId);
+          this.clis.delete(task.taskId);
           this.turns.delete(task.taskId);
           // Stopping now: the new session would only be killed too.
           if (this.interrupted.has(task.taskId)) {

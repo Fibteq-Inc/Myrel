@@ -1629,7 +1629,9 @@ describe("coordinator and thread agent", () => {
       return g?.check?.passed ? g : null;
     }, "the first check");
 
-    // The same command, other words: still approved, and checked again.
+    // The same command, other words: still approved, and checked again. The check takes a moment here,
+    // so the wait below sees it running rather than racing a fake computer that answers at once.
+    setFakeGoalCheck({}, 400);
     ws.send(JSON.stringify({ type: "goal.criterion", criterion: { text: "The tests and the lint pass.", command: "pnpm test" } }));
     const same = await until(async () => {
       const g = await agent.getGoal();

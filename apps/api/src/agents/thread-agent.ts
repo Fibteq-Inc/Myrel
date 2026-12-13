@@ -29,6 +29,7 @@ import {
   type ProjectWorkspace,
   type RunnerFeature,
   type LineAgent,
+  type LineCompaction,
   type MarkMemoryInput,
   type Message,
   type MessageStats,
@@ -286,6 +287,12 @@ type TaskRow = {
   created_at: string;
   finished_at: string | null;
   reported: number;
+  /** The runner's checkpoint of the worktree before this turn (feature "checkpoints"), and the computer owner who may restore it. */
+  checkpoint: string | null;
+  checkpoint_owner: string | null;
+  /** When its owner last put the files back to `checkpoint`, and the checkpoint that undoes that. */
+  restored_at: string | null;
+  restore_undo: string | null;
 };
 
 /**
@@ -311,7 +318,7 @@ type PendingNews = {
   noteIds: number[];
 };
 /** shared: the CLI worked in the project's folder itself, which it held on its computer (RunnerAgent.claimFolder). */
-type StoredSpec = Omit<TaskSpec, "harness"> & { harness: string; runnerId?: string; computer?: string; agent?: boolean; promptSize?: PromptSize; shared?: boolean };
+type StoredSpec = Omit<TaskSpec, "harness"> & { harness: string; runnerId?: string; computer?: string; folder?: string; agent?: boolean; promptSize?: PromptSize; shared?: boolean };
 
 /** A finished run as a statistics row; whom it worked for and its cost are the caller's to add. */
 function turnRow(row: TaskRow, ids: { projectId: string; threadId: string }, progress: TaskProgress): TurnRow {
@@ -417,7 +424,7 @@ type PendingQuestion = {
  */
 type QuestionSet = { context?: string; questions: PendingQuestion[] };
 
-type LogRow = { stream: TerminalLine["stream"]; text: string; at: number | null; ms: number | null; tool: number | null; agent: string | null };
+type LogRow = { stream: TerminalLine["stream"]; text: string; at: number | null; ms: number | null; tool: number | null; agent: string | null; compacted: string | null };
 
 /** Terminal lines kept per task; older ones are dropped. */
 const MAX_LOG_LINES = 2000;
@@ -491,9 +498,17 @@ export class ThreadAgent extends Agent<Env> {
       at INTEGER,
       ms INTEGER,
       tool INTEGER,
-      agent TEXT
+      agent TEXT,
+      compacted TEXT
     )`;
     this.migrateLogTimes();
+    // Turn checkpoints came later; older threads gain the columns.
+    if (!this.sql<{ name: string }>`PRAGMA table_info(tasks)`.some((c) => c.name === "checkpoint")) {
+      this.sql`ALTER TABLE tasks ADD COLUMN checkpoint TEXT`;
+      this.sql`ALTER TABLE tasks ADD COLUMN checkpoint_owner TEXT`;
+      this.sql`ALTER TABLE tasks ADD COLUMN restored_at TEXT`;
+      this.sql`ALTER TABLE tasks ADD COLUMN restore_undo TEXT`;
+    }
     this.sql`CREATE TABLE IF NOT EXISTS github_events (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       body TEXT NOT NULL,
@@ -875,9 +890,11 @@ export class ThreadAgent extends Agent<Env> {
     // What a resumed CLI session got on its last turn: it holds those sections already.
     const seen = JSON.parse(this.getMeta("agent_prompt_seen") ?? "null") as { task: string; hashes: string[] } | null;
     const unchanged = unchangedSections(seen && seen.task === this.getMeta("agent_last_task") ? seen.hashes : []);
+    // Unless the CLI compacted that session since: its summary may have lost them (see taskEvents).
+    const compacted = this.getMeta("cli_compacted") === "1";
     await this.startAgentTurn({
       prompt: (budget, measure) => threadPrompt({ ...promptInput, ...note, budget, measure }),
-      followUp: { prompt: (budget) => threadPrompt({ ...promptInput, followUp: true, ...note, lasting: unchanged.lasting, budget }), unchanged },
+      followUp: { prompt: (budget) => threadPrompt({ ...promptInput, followUp: true, ...note, lasting: unchanged.lasting, budget }), unchanged, compacted },
       requester,
       place,
       timezone: ctx.defaultTimezone,
@@ -997,7 +1014,15 @@ export class ThreadAgent extends Agent<Env> {
      * The same, with only what is new since the last turn, for a CLI session that continues it:
      * sections it holds unchanged from then are left out (see unchangedSections). Called once.
      */
-    followUp: { prompt: (budget: number) => string; unchanged: ReturnType<typeof unchangedSections> };
+    followUp: {
+      prompt: (budget: number) => string;
+      unchanged: ReturnType<typeof unchangedSections>;
+      /**
+       * The CLI compacted the session since its last turn, so the session may no longer hold what
+       * only a full prompt carries (instructions, memory, brief, the thread so far): it gets the full one.
+       */
+      compacted?: boolean;
+    };
     place: Exclude<TaskPlace, { kind: "error" | "wait" }>;
     timezone: string;
     language: string;
@@ -1118,12 +1143,15 @@ export class ThreadAgent extends Agent<Env> {
               : { transport: "stdio", name: c.name, command: c.command!, args: c.args ?? [], env: await readSecrets(this.env, { id: c.id, secret: c.secret }) },
           ),
         );
-        const { unchanged } = input.followUp;
+        const { unchanged, compacted } = input.followUp;
         // Budgeted as if the instructions were sent again, which they are when they changed.
         const short = agentPrompt(agentPlace, input.followUp.prompt(budget(agentPlace) - UNCHANGED_NOTE.length - 2), infos, skills, unchanged.lasting);
         // A session that resumes holds this turn's sections from now on: fitting leaves out only messages and notes.
         this.setMeta("agent_prompt_seen", JSON.stringify({ task: taskId, hashes: unchanged.hashes }));
-        const resume = previousTask ? { after: previousTask, prompt: unchanged.left() ? `${UNCHANGED_NOTE}\n\n${short}` : short } : undefined;
+        // A session that compacted since gets the full prompt, as one that does not continue the last
+        // turn does: without `resume` the runner sends `prompt` (still resuming the CLI's session).
+        this.deleteMeta("cli_compacted");
+        const resume = previousTask && !compacted ? { after: previousTask, prompt: unchanged.left() ? `${UNCHANGED_NOTE}\n\n${short}` : short } : undefined;
         const agent = {
           mcpPath,
           token,
@@ -1147,7 +1175,7 @@ export class ThreadAgent extends Agent<Env> {
         // The person's own CLI does the work, so the run shows that CLI.
         const run = { ...spec, title: CLI_NAMES[workspace.cli] };
         await this.launch(
-          stored(run, { harness: workspace.cli, runnerId: workspace.runnerId, computer: workspace.runnerName, ...(input.shared && { shared: true }) }),
+          stored(run, { harness: workspace.cli, runnerId: workspace.runnerId, computer: workspace.runnerName, folder: workspace.path, ...(input.shared && { shared: true }) }),
           backend.id,
           () => backend.start(run, {}),
           language,
@@ -3529,10 +3557,16 @@ export class ThreadAgent extends Agent<Env> {
       else if (e.type === "tool") lines.push({ stream: "system", text: `→ ${e.title}`, at, tool: true, ...ms(e.ms), ...agent });
       else if (e.type === "phase" && e.state === "failed") lines.push({ stream: "stderr", text: e.detail ?? `${e.phase} failed`, at });
       else if (e.type === "pr") lines.push({ stream: "system", text: `Pull request: ${e.url}`, at });
+      else if (e.type === "compacted") {
+        const { type: _t, ...compacted } = e;
+        lines.push({ stream: "system", text: compactionText(compacted), at, compacted });
+        // Its summary may have dropped what only the session's first prompt held: the next turn sends it all again.
+        if (spec.agent) this.setMeta("cli_compacted", "1");
+      }
     }
     for (const l of lines) {
-      this.sql`INSERT INTO task_log (task_id, stream, text, at, ms, tool, agent)
-        VALUES (${taskId}, ${l.stream}, ${l.text}, ${l.at ?? null}, ${l.ms ?? null}, ${l.tool ? 1 : null}, ${l.agent ? JSON.stringify(l.agent) : null})`;
+      this.sql`INSERT INTO task_log (task_id, stream, text, at, ms, tool, agent, compacted)
+        VALUES (${taskId}, ${l.stream}, ${l.text}, ${l.at ?? null}, ${l.ms ?? null}, ${l.tool ? 1 : null}, ${l.agent ? JSON.stringify(l.agent) : null}, ${l.compacted ? JSON.stringify(l.compacted) : null})`;
     }
     if (lines.length) {
       this.sql`DELETE FROM task_log WHERE task_id = ${taskId} AND id <= (
@@ -3627,6 +3661,70 @@ export class ThreadAgent extends Agent<Env> {
       const task = this.toTask(row);
       return task.status === "running" || row.id === newest ? { ...task, log: this.taskLog(row.id, 500) } : task;
     });
+  }
+
+  /**
+   * The checkpoint the runner on `runnerId` saved of the thread's worktree before turn `taskId` started
+   * (runner feature "checkpoints"). Only that computer's owner may put the files back to it. Callable over RPC.
+   */
+  async taskCheckpoint(taskId: string, commit: string, runnerId: string): Promise<void> {
+    const [row] = this.sql<TaskRow>`SELECT * FROM tasks WHERE id = ${taskId}`;
+    if (!row) return;
+    const spec = JSON.parse(row.spec) as StoredSpec;
+    // Only the computer that runs the turn speaks for it.
+    if (spec.runnerId !== runnerId) return;
+    const [owner] = await createDb(this.env.DB).select({ userId: schema.runners.userId }).from(schema.runners).where(eq(schema.runners.id, runnerId));
+    if (!owner) return;
+    this.sql`UPDATE tasks SET checkpoint = ${commit}, checkpoint_owner = ${owner.userId} WHERE id = ${taskId}`;
+    await this.publishTask(taskId);
+  }
+
+  /**
+   * Puts the files of the thread's worktree on the person's computer back to how they were before
+   * turn `taskId`, or with `undo` back to how they were just before that turn's last restore. Only the
+   * computer's owner, never while a turn runs, and an undo only while no turn started since the
+   * restore (it would throw that turn's work away). The commits stay: what changed shows as
+   * uncommitted changes. One line in the thread tells people and, on its next turn, the agent.
+   * Callable over RPC.
+   */
+  async restoreTurn(
+    taskId: string,
+    person: { id: string; name: string },
+    undo = false,
+  ): Promise<{ ok: true; files: number } | { ok: false; error: string; code: "not_found" | "forbidden" | "conflict" }> {
+    const [row] = this.sql<TaskRow>`SELECT * FROM tasks WHERE id = ${taskId}`;
+    const spec = row ? (JSON.parse(row.spec) as StoredSpec) : null;
+    if (!row?.checkpoint || !spec?.runnerId || !spec.folder) return { ok: false, error: "This turn has no saved files to go back to.", code: "not_found" };
+    if (row.checkpoint_owner !== person.id || !(await ownsComputer(this.env, spec.runnerId, person.id))) {
+      return { ok: false, error: "Only the person whose computer this turn ran on can put its files back.", code: "forbidden" };
+    }
+    if (this.runningTask()) return { ok: false, error: "The thread is working right now. Stop it, or wait for its turn to end.", code: "conflict" };
+    if (undo) {
+      if (!row.restore_undo || !row.restored_at) return { ok: false, error: "There is no restore to undo.", code: "conflict" };
+      if (this.sql<{ id: string }>`SELECT id FROM tasks WHERE created_at > ${row.restored_at} LIMIT 1`.length) {
+        return { ok: false, error: "A turn ran since the restore, so undoing it would throw that turn's work away.", code: "conflict" };
+      }
+    }
+    const { projectId, threadId } = this.ids();
+    const runner = await getAgentByName(this.env.RUNNER_AGENT, spec.runnerId);
+    const done = await runner.restoreCheckpoint({ threadId, folder: spec.folder, commit: undo ? row.restore_undo! : row.checkpoint });
+    if (!done.ok) return { ok: false, error: done.reason, code: "conflict" };
+    // One restore at a time can be undone: the latest.
+    const touched = this.sql<{ id: string }>`SELECT id FROM tasks WHERE restore_undo IS NOT NULL OR id = ${taskId}`.map((r) => r.id);
+    this.sql`UPDATE tasks SET restored_at = NULL, restore_undo = NULL WHERE restore_undo IS NOT NULL`;
+    if (!undo) this.sql`UPDATE tasks SET restored_at = ${new Date().toISOString()}, restore_undo = ${done.undo} WHERE id = ${taskId}`;
+    for (const id of touched) await this.publishTask(id);
+    const tr = this.getMeta("language") === "tr";
+    const when = `${row.created_at.slice(0, 16).replace("T", " ")} UTC`;
+    const body = undo
+      ? tr
+        ? `${person.name}, dosyaları geri döndürmeyi geri aldı: worktree'deki dosyalar geri dönmeden hemen önceki halinde.`
+        : `${person.name} undid putting the files back: the worktree's files are as they were just before.`
+      : tr
+        ? `${person.name}, bu thread'in worktree'sindeki dosyaları ${when} tarihinde başlayan turdan önceki haline döndürdü (${done.files} dosya). Commit'ler duruyor; aradaki fark commit'lenmemiş değişiklik olarak görünüyor.`
+        : `${person.name} put the files of this thread's worktree back to how they were before the turn that started ${when} (${done.files} file(s)). The commits stay; the difference shows as uncommitted changes.`;
+    await (await getAgentByName(this.env.PROJECT_AGENT, projectId)).sendMessage({ threadId, authorKind: "system", authorId: SYSTEM_ID, body });
+    return { ok: true, files: done.files };
   }
 
   /** One task's recent terminal output, or null when the thread has no such task. Callable over RPC. */
@@ -4211,7 +4309,7 @@ export class ThreadAgent extends Agent<Env> {
   }
 
   private taskLog(taskId: string, limit = MAX_LOG_LINES): TerminalLine[] {
-    return this.sql<LogRow>`SELECT stream, text, at, ms, tool, agent FROM task_log WHERE task_id = ${taskId} ORDER BY id DESC LIMIT ${limit}`
+    return this.sql<LogRow>`SELECT stream, text, at, ms, tool, agent, compacted FROM task_log WHERE task_id = ${taskId} ORDER BY id DESC LIMIT ${limit}`
       .reverse()
       .map((r) => ({
         stream: r.stream,
@@ -4220,6 +4318,7 @@ export class ThreadAgent extends Agent<Env> {
         ...(r.ms !== null && { ms: r.ms }),
         ...(r.tool && { tool: true }),
         ...(r.agent && { agent: JSON.parse(r.agent) as LineAgent }),
+        ...(r.compacted && { compacted: JSON.parse(r.compacted) as LineCompaction }),
       }));
   }
 
@@ -4236,6 +4335,9 @@ export class ThreadAgent extends Agent<Env> {
       summary: row.summary,
       createdAt: row.created_at,
       finishedAt: row.finished_at,
+      ...(row.checkpoint && row.checkpoint_owner && {
+        checkpoint: { ownerId: row.checkpoint_owner, restoredAt: row.restored_at, undo: !!row.restore_undo },
+      }),
     };
   }
 
@@ -4243,13 +4345,14 @@ export class ThreadAgent extends Agent<Env> {
    * Threads that ran tasks on a person's computer before tasks were unified
    * kept them in an older `tasks` table. Moves them into the current one.
    */
-  /** Terminal lines got their time, duration, tool flag and subagent later; older threads gain the columns. */
+  /** Terminal lines got their time, duration, tool flag, subagent and compaction later; older threads gain the columns. */
   private migrateLogTimes() {
     const columns = new Set(this.sql<{ name: string }>`PRAGMA table_info(task_log)`.map((c) => c.name));
     if (!columns.has("at")) this.sql`ALTER TABLE task_log ADD COLUMN at INTEGER`;
     if (!columns.has("ms")) this.sql`ALTER TABLE task_log ADD COLUMN ms INTEGER`;
     if (!columns.has("tool")) this.sql`ALTER TABLE task_log ADD COLUMN tool INTEGER`;
     if (!columns.has("agent")) this.sql`ALTER TABLE task_log ADD COLUMN agent TEXT`;
+    if (!columns.has("compacted")) this.sql`ALTER TABLE task_log ADD COLUMN compacted TEXT`;
   }
 
   private migrateLocalTasks() {
@@ -4298,6 +4401,16 @@ export class ThreadAgent extends Agent<Env> {
     this.sql`INSERT INTO meta (key, value) VALUES (${key}, ${value})
       ON CONFLICT(key) DO UPDATE SET value = excluded.value`;
   }
+}
+
+/**
+ * A compaction line's text in English, for clients that do not know `compacted` and show the text
+ * (newer ones word it in the person's language).
+ */
+export function compactionText(c: LineCompaction): string {
+  if (!c.tokens) return "Context compacted";
+  const size = c.tokens >= 1000 ? `${Math.round(c.tokens / 1000)}k` : String(c.tokens);
+  return `Context compacted from ${size} tokens`;
 }
 
 /** A short result message for a task the agent did not report on itself, in the task's language. */

@@ -1,4 +1,5 @@
 import { createDb, schema } from "@myrel/db";
+import { type AgentStart, CLI_NAMES, CLOUD_RUNNER, CliId, CloudCli, type CloudNetwork, type ProjectWorkspace, type TaskGithub, type TaskModel, TaskTarget, type ThreadRunner } from "@myrel/protocol";
 import { type AgentStart, CLI_NAMES, CLOUD_RUNNER, CliId, CloudCli, type CloudNetwork, type PermissionRule, type ProjectWorkspace, type TaskGithub, type TaskModel, TaskTarget, type ThreadRunner } from "@myrel/protocol";
 import { claudeModel, type ModelConfig, type RunnerBackend, type TaskSpec } from "@myrel/runner-core";
 import { getAgentByName } from "agents";

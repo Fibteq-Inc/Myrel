@@ -135,6 +135,24 @@ describe("Codex app server turn", () => {
     expect(ended()).toBe(true);
   });
 
+  it("reports Codex compacting the session, with the context's size before, but not a subagent's", () => {
+    const { feed, open, state } = turn();
+    open();
+    const usage = (threadId: string, last: object) => feed({ method: "thread/tokenUsage/updated", params: { threadId, turnId: "turn-1", tokenUsage: { last, total: last } } });
+    const item = (method: string, threadId: string, id: string) => feed({ method, params: { threadId, turnId: "turn-1", item: { type: "contextCompaction", id } } });
+    usage("thr-1", { totalTokens: 231_500, inputTokens: 230_000, outputTokens: 1500 });
+    item("item/started", "thr-1", "c1");
+    // The summary's own call comes before the item ends; the size is the one it started from.
+    usage("thr-1", { totalTokens: 12_000, inputTokens: 10_000, outputTokens: 2000 });
+    expect(state.compactions).toBeUndefined();
+    item("item/completed", "thr-1", "c1");
+    expect(state.compactions).toEqual([{ trigger: "auto", tokens: 231_500 }]);
+    // A subagent's own thread compacting is not the agent's session.
+    item("item/started", "thr-sub", "c2");
+    item("item/completed", "thr-sub", "c2");
+    expect(state.compactions).toHaveLength(1);
+  });
+
   it("fails a failed turn with its error, but not one that recovered from an error", () => {
     const a = turn();
     a.open();

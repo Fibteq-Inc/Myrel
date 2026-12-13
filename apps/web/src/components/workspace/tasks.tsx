@@ -7,20 +7,24 @@ import {
   CircleCheck,
   CircleSlash,
   ExternalLink,
+  FoldVertical,
   GitPullRequest,
   LoaderCircle,
+  RotateCcw,
   Square,
   SquareTerminal,
 } from "lucide-react";
 import { cliMark, newestFirst, type SubagentSummary, taskHeadline, taskSubagents } from "@myrel/client";
 import { clockTime, dayLabel, localDay, type Translate } from "@myrel/i18n";
 import { useI18n, useT } from "@myrel/i18n/react";
+import { useRouteContext } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../lib/api";
 import { useFormat } from "../../lib/format";
 import { CliMark } from "../../lib/ui";
 import { duration, harnessName } from "../chat/message-stats";
 import { FilesTab } from "./files";
+import { useConfirm } from "../ui/confirm";
 import { EmptyTab, type WorkspaceTab } from "./workspace-panel";
 
 type TaskData = { projectId: string; threadId: string; tasks: Task[]; output: Record<string, TerminalLine[]> };
@@ -55,6 +59,7 @@ export function withTasks(tabs: WorkspaceTab[], data: TaskData, t: Translate): W
 function TerminalTab({ projectId, tasks, output }: TaskData) {
   const { t, locale } = useI18n();
   const sorted = newestFirst(tasks);
+  const busy = tasks.some((task) => task.status === "running");
   const days: { day: string; tasks: Task[] }[] = [];
   for (const task of sorted) {
     const day = localDay(task.createdAt);
@@ -67,7 +72,15 @@ function TerminalTab({ projectId, tasks, output }: TaskData) {
         <section key={day} className={`flex flex-col gap-3 ${i > 0 ? "mt-2" : ""}`}>
           <h3 className="text-xs font-medium text-subtle">{dayLabel(t, locale, dayTasks[0]!.createdAt)}</h3>
           {dayTasks.map((task) => (
-            <TaskRow key={task.id} projectId={projectId} task={task} lines={output[task.id]} latest={task.id === sorted[0]!.id} />
+            <TaskRow
+              key={task.id}
+              projectId={projectId}
+              task={task}
+              lines={output[task.id]}
+              latest={task.id === sorted[0]!.id}
+              busy={busy}
+              newer={newerThan(sorted, task.checkpoint?.restoredAt)}
+            />
           ))}
         </section>
       ))}
@@ -114,6 +127,62 @@ function ChangesTab({ tasks }: { tasks: Task[] }) {
 
 const NO_LINES: TerminalLine[] = [];
 
+/** Whether any task started after `at` (a restore, which a later turn makes final). */
+function newerThan(tasks: Task[], at: string | null | undefined): boolean {
+  return !!at && tasks.some((task) => task.createdAt > at);
+}
+
+/**
+ * For the person whose computer a turn ran on: puts the thread's worktree files back to how they were
+ * before it, and undoes that until the next turn starts. Hidden while a turn runs.
+ */
+function RestoreButton({ projectId, task, busy, newer }: { projectId: string; task: Task; busy: boolean; newer: boolean }) {
+  const t = useT();
+  const confirm = useConfirm();
+  const { user } = useRouteContext({ from: "/_app" });
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const checkpoint = task.checkpoint;
+  if (!checkpoint || checkpoint.ownerId !== user.id || busy) return null;
+  const undo = !!checkpoint.restoredAt && checkpoint.undo && !newer;
+  const go = async () => {
+    const asked = undo
+      ? { title: t("tasks.undoRestoreTitle"), body: t("tasks.undoRestoreBody"), action: t("tasks.undoRestore") }
+      : { title: t("tasks.restoreTitle"), body: t("tasks.restoreBody"), action: t("tasks.restoreAction") };
+    if (!(await confirm(asked))) return;
+    setWorking(true);
+    setError(null);
+    try {
+      await api.restoreTask(projectId, task.threadId, task.id, undo);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("tasks.restoreFailed"));
+    } finally {
+      setWorking(false);
+    }
+  };
+  return (
+    <span className="flex flex-none items-center gap-1.5">
+      {undo && <span className="text-xs text-muted">{t("tasks.restored")}</span>}
+      <button
+        type="button"
+        disabled={working}
+        onClick={go}
+        title={undo ? undefined : t("tasks.restore")}
+        aria-label={undo ? undefined : t("tasks.restore")}
+        className="flex flex-none items-center gap-1 rounded-md px-2 py-1 text-xs text-muted hover:bg-hover hover:text-fg disabled:opacity-50"
+      >
+        {working ? <LoaderCircle size={12} className="animate-spin" aria-hidden="true" /> : <RotateCcw size={12} aria-hidden="true" />}
+        {undo && t("tasks.undoRestore")}
+      </button>
+      {error && (
+        <span role="alert" className="max-w-56 truncate text-xs text-bad" title={error}>
+          {error}
+        </span>
+      )}
+    </span>
+  );
+}
+
 /**
  * A task's output fetched the first time it is opened: the task list brings only the open tasks'
  * output (the running ones and the newest), since a long thread's turns together run to tens of MB.
@@ -135,7 +204,23 @@ function useTaskLog(projectId: string, task: Task, wanted: boolean): TerminalLin
 }
 
 /** `lines`: the task's output held in the project's state; absent when it was not fetched yet. */
-function TaskRow({ projectId, task, lines: held, latest }: { projectId: string; task: Task; lines?: TerminalLine[]; latest: boolean }) {
+function TaskRow({
+  projectId,
+  task,
+  lines: held,
+  latest,
+  busy,
+  newer,
+}: {
+  projectId: string;
+  task: Task;
+  lines?: TerminalLine[];
+  latest: boolean;
+  /** A turn of the thread is running: its files cannot be put back now. */
+  busy: boolean;
+  /** A turn started after this one's files were put back, so that can no longer be undone. */
+  newer: boolean;
+}) {
   const { t, locale } = useI18n();
   const format = useFormat();
   const running = task.status === "running";
@@ -206,6 +291,7 @@ function TaskRow({ projectId, task, lines: held, latest }: { projectId: string; 
             <ExternalLink size={12} aria-hidden="true" />
           </a>
         )}
+        <RestoreButton projectId={projectId} task={task} busy={busy} newer={newer} />
         {running && (
           <button
             type="button"
@@ -399,6 +485,7 @@ function TerminalRow({ line, first, time }: { line: TerminalLine; first: boolean
   const t = useT();
   const [open, setOpen] = useState(false);
   if (line.agent?.state) return <AgentRow line={line} first={first} time={time} />;
+  if (line.compacted) return <CompactionRow line={line} first={first} />;
   const agent = line.agent;
   const step = line.tool ? line.text.replace(/^→ /, "") : null;
   const command = step?.startsWith("$ ") ? unwrapShell(step.slice(2)) : null;
@@ -430,6 +517,19 @@ function TerminalRow({ line, first, time }: { line: TerminalLine; first: boolean
       <span className="whitespace-nowrap pl-2 text-right tabular-nums text-subtle" title={time ? t("tasks.stepTime") : undefined}>
         {time ?? ""}
       </span>
+    </div>
+  );
+}
+
+/** The CLI compacted its context: one quiet line, with the size it started from when known. */
+function CompactionRow({ line, first }: { line: TerminalLine; first: boolean }) {
+  const t = useT();
+  const format = useFormat();
+  const tokens = line.compacted?.tokens;
+  return (
+    <div className={`grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2 text-subtle ${first ? "" : "mt-2"}`} title={t("tasks.compactedHint")}>
+      <FoldVertical size={12} aria-hidden="true" className="flex-none" />
+      <span className="font-sans text-[12px]">{tokens ? t("tasks.compactedFrom", { tokens: format.tokens(tokens) }) : t("tasks.compacted")}</span>
     </div>
   );
 }

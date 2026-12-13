@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { idPattern } from "./ids";
-import { LineAgent, ProjectId, TaskId, ThreadId, Timestamp } from "./models";
+import { LineAgent, LineCompaction, ProjectId, TaskId, ThreadId, Timestamp } from "./models";
 import { PermissionRules } from "./permissions";
 import { SshHostKey, SshHostName, SshKeyRef, SshLocalKey, SshResult, SshTarget } from "./ssh";
 
@@ -134,6 +134,23 @@ export function resolveAccount(
   return installed?.accounts?.some((a) => a.id === id) ? { account: id } : { missing: id };
 }
 
+/**
+ * Where a CLI's own update, asked for from Devices (feature "cli-update"), is. waiting: for the CLI's
+ * running tasks (`running`) to finish. updating: its own update command runs. updated / current: it
+ * ended, with a new version or already the newest. failed: why in `message`.
+ */
+export const CliUpdateState = z.object({
+  state: z.enum(["waiting", "updating", "updated", "current", "failed"]),
+  /** The version before the update, as `<bin> --version` printed it. */
+  from: z.string().max(200).nullable(),
+  /** The version after it (states "updated" and "current"). */
+  to: z.string().max(200).nullable().optional(),
+  running: z.number().int().nonnegative().optional(),
+  message: z.string().max(500).optional(),
+  at: Timestamp,
+});
+export type CliUpdateState = z.infer<typeof CliUpdateState>;
+
 /** A CLI the runner found installed on the computer. */
 export const RunnerCli = z.object({
   id: CliId,
@@ -152,6 +169,10 @@ export const RunnerCli = z.object({
   accounts: z.array(CliAccount).max(10).optional().catch(undefined),
   /** The name the person gave the CLI's own login when it has other accounts too, e.g. "Personal". */
   defaultAccount: z.string().min(1).max(80).optional().catch(undefined),
+  /** The CLI has an update command of its own the runner can run (feature "cli-update"). */
+  updatable: z.boolean().optional().catch(undefined),
+  /** Its update in progress, or how the last one ended a short while ago. */
+  update: CliUpdateState.optional().catch(undefined),
 });
 export type RunnerCli = z.infer<typeof RunnerCli>;
 
@@ -191,6 +212,10 @@ export type RunnerCli = z.infer<typeof RunnerCli>;
  * "mkdir": makes a new folder inside the one being browsed in the folder picker ("dir.create").
  * "claude-manage": adds a Claude Code login through its own browser sign-in and edits each login's
  * settings.json with its secret values kept on the computer ("claude.add", "claude.settings.read/write").
+ * "cli-update": updates a CLI with its own update command when asked ("cli.update"), after the CLI's
+ * running tasks finish (RunnerCli.updatable, RunnerCli.update).
+ * "checkpoints": saves the thread's worktree before each agent turn under a hidden git ref and reports it
+ * ("task.checkpoint"), and puts the worktree's files back to one when asked ("checkpoint.restore").
  * "permission-rules": applies task.start's `rules` (ProjectSettings.permissionRules) to the CLI's own
  * permission settings, and says in a "task.note" which of them the CLI cannot apply.
  */
@@ -219,6 +244,8 @@ export const RunnerFeature = z.enum([
   "mkdir",
   "claude-manage",
   "goal-check",
+  "cli-update",
+  "checkpoints",
   "permission-rules",
 ]);
 
@@ -274,6 +301,9 @@ export type RunnerSettingsInput = z.infer<typeof RunnerSettingsInput>;
  */
 export const RunnerUpdates = z.enum(["service", "app", "manual"]);
 export type RunnerUpdates = z.infer<typeof RunnerUpdates>;
+
+/** How long a CLI's update waits for that CLI's running tasks before it gives up. */
+export const CLI_UPDATE_WAIT_MS = 10 * 60 * 1000;
 
 /** Where an update the runner was asked for (or started itself) is. */
 export const RunnerUpdateState = z.object({
@@ -505,6 +535,9 @@ export const ClaudeSettingsInput = z.object({
 });
 export type ClaudeSettingsInput = z.infer<typeof ClaudeSettingsInput>;
 
+/** A git commit id (SHA-1 or SHA-256). */
+export const GitCommit = z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/);
+
 /** Frames the runner sends. */
 export const RunnerToServer = z.discriminatedUnion("type", [
   RunnerInfo.extend({
@@ -530,6 +563,11 @@ export const RunnerToServer = z.discriminatedUnion("type", [
     agent: LineAgent.optional(),
     /** How long the step took, when known (a subagent's run, on its ending line). */
     ms: z.number().nonnegative().optional(),
+    /**
+     * The CLI compacted its context (its text is empty, so older servers skip the frame). Older
+     * runners never send it.
+     */
+    compacted: LineCompaction.optional(),
   }),
   z.object({
     type: z.literal("task.done"),
@@ -543,6 +581,13 @@ export const RunnerToServer = z.discriminatedUnion("type", [
   }),
   /** Every 25 seconds; carries the computer's latest measurement (feature "stats"). */
   z.object({ type: z.literal("ping"), stats: RunnerStats.optional().catch(undefined) }),
+  /**
+   * The checkpoint of the thread's worktree saved before this turn started (feature "checkpoints"):
+   * its files as they were, which "checkpoint.restore" can put back.
+   */
+  z.object({ type: z.literal("task.checkpoint"), taskId: TaskId, commit: GitCommit }),
+  /** Answers "checkpoint.restore": how many files it wrote or removed, and the checkpoint that undoes it. */
+  z.object({ type: z.literal("checkpoint.restored"), requestId: RunnerRequestId, files: z.number().int().nonnegative(), undo: GitCommit }),
   /**
    * A line about the run for its thread's log, from Myrel rather than the CLI: the project's permission
    * rules the CLI cannot apply (feature "permission-rules").
@@ -569,6 +614,10 @@ export const RunnerToServer = z.discriminatedUnion("type", [
   z.object({ type: z.literal("update.accepted"), requestId: RunnerRequestId, update: RunnerUpdateState }),
   /** How an update goes on; null once there is nothing to show any more. */
   z.object({ type: z.literal("update.status"), update: RunnerUpdateState.nullable() }),
+  /** Answers "cli.update": the CLI's update has started (feature "cli-update"). */
+  z.object({ type: z.literal("cli.update.accepted"), requestId: RunnerRequestId, cli: CliId, update: CliUpdateState }),
+  /** How a CLI's update goes on; null once there is nothing to show any more. */
+  z.object({ type: z.literal("cli.update.status"), cli: CliId, update: CliUpdateState.nullable() }),
   /**
    * Answers "goal.check": how a standing goal's check command ended (feature "goal-check"). `ran` is
    * false when nothing could be run (no git repository, a branch that would not merge). Always sent,
@@ -742,6 +791,12 @@ export const ServerToRunner = z.discriminatedUnion("type", [
     command: z.string().min(1).max(500),
     timeoutSec: z.number().int().positive().max(900),
   }),
+  /**
+   * Put the files of the thread's worktree of `folder` back to one of its checkpoints (feature
+   * "checkpoints"), saving the current state first. Refused while a turn works there. Answered with
+   * "checkpoint.restored".
+   */
+  z.object({ type: z.literal("checkpoint.restore"), requestId: RunnerRequestId, threadId: ThreadId, folder: z.string().min(1).max(1024), commit: GitCommit }),
   /** Change some of the runner's settings (feature "settings"). Answered with "settings". */
   z.object({ type: z.literal("settings.set"), requestId: RunnerRequestId, settings: RunnerSettingsInput }),
   /** Add a Claude Code account with its own browser sign-in (feature "claude-manage"). */
@@ -764,6 +819,12 @@ export const ServerToRunner = z.discriminatedUnion("type", [
     version: z.string().regex(/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/).max(50),
     now: z.boolean().default(false),
   }),
+  /**
+   * Update this CLI with its own update command (feature "cli-update"), once its running tasks finish
+   * (at most CLI_UPDATE_WAIT_MS). The command is the runner's own; only the CLI's id comes from Myrel.
+   * Answered with "cli.update.accepted", then "cli.update.status" as it goes.
+   */
+  z.object({ type: z.literal("cli.update"), requestId: RunnerRequestId, cli: CliId }),
   /**
    * Make an ed25519 key for this project's server (feature "ssh"), or, with `existing`, use that key
    * file in the computer's ~/.ssh for it. Answered with "ssh.key".

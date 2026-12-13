@@ -65,6 +65,7 @@ import type {
   ClaudeSettingsFile,
   ClaudeSettingsInput,
   Runner,
+  CliId,
   RunnerDirListing,
   RunnerFolder,
   RunnerList,
@@ -851,6 +852,15 @@ export class ApiClient {
     return this.request<{ ok: true }>(path, { method: "POST", body: {} });
   }
 
+  /**
+   * Puts the files of the thread's worktree on the person's computer back to how they were before
+   * this turn (`undo`: undoes the last such restore). Only for the computer's owner.
+   */
+  restoreTask(projectId: string, threadId: string, taskId: string, undo = false) {
+    const path = `/api/projects/${encodeURIComponent(projectId)}/threads/${encodeURIComponent(threadId)}/tasks/${encodeURIComponent(taskId)}/restore`;
+    return this.request<{ ok: true; files: number }>(path, { method: "POST", body: { undo } });
+  }
+
   /** Stops the thread's running turn so the messages waiting for it go to its agent now. */
   interruptThread(projectId: string, threadId: string) {
     const path = `/api/projects/${encodeURIComponent(projectId)}/threads/${encodeURIComponent(threadId)}/interrupt`;
@@ -945,6 +955,12 @@ export class ApiClient {
   }
 
   /** Asks the computer to update myrel-runner: after its running tasks, or right away with `now`. */
+  /** Updates one of the computer's CLIs with that CLI's own update command, after its running tasks. */
+  async updateRunnerCli(id: string, cli: CliId) {
+    return (await this.request<{ runner: Runner }>(`/api/runners/${encodeURIComponent(id)}/clis/${encodeURIComponent(cli)}/update`, { method: "POST" }))
+      .runner;
+  }
+
   async updateRunnerVersion(id: string, now = false) {
     return (await this.request<{ runner: Runner }>(`/api/runners/${encodeURIComponent(id)}/update`, { method: "POST", body: { now } }))
       .runner;

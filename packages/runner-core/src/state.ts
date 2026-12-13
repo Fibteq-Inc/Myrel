@@ -62,6 +62,7 @@ export function reduceTask(p: TaskProgress, e: RunnerEvent): TaskProgress {
     case "done":
       return { ...p, finished: { ok: e.ok, exitCode: e.exitCode, error: e.error } };
     case "log":
+    case "compacted":
       return p;
   }
 }

@@ -2,9 +2,9 @@ import type { Translate } from "@myrel/i18n";
 import { useT } from "@myrel/i18n/react";
 import { CLI_NAMES, type CliLimits, type CliLimitWindow, cliLogins, isNewerRunner, type Runner, type RunnerCli, type RunnerPairingCode, type RunnerStats, VISUAL_CHECK_DEPS_COMMAND } from "@myrel/protocol";
 import { Check, Copy, Laptop, Monitor } from "lucide-react";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { useFormat } from "../lib/format";
-import { CliMark } from "../lib/ui";
+import { CliMark, cn } from "../lib/ui";
 
 /** Green when connected, grey when not. */
 export function OnlineDot({ online, className = "" }: { online: boolean; className?: string }) {
@@ -34,7 +34,11 @@ export function lastSeen(runner: Runner, t: Translate): string {
 }
 
 /** The CLIs the runner found, one row each with its logins and version; or why there are none. */
-export function CliList({ runner }: { runner: Runner }) {
+/**
+ * The computer's CLIs with their versions. `extra`: more of a CLI's row (its update button and how
+ * the update goes), laid out on the row's grid: a fourth column, and a second line under the name.
+ */
+export function CliList({ runner, extra }: { runner: Runner; extra?: (cli: RunnerCli) => ReactNode }) {
   const t = useT();
   if (runner.clis.length === 0) {
     return <p className="text-[13px] text-subtle">{runner.version ? t("runners.noCli") : t("runners.notConnectedYet")}</p>;
@@ -43,16 +47,22 @@ export function CliList({ runner }: { runner: Runner }) {
     <ul className="flex flex-col divide-y divide-line">
       {runner.clis.map((c) => {
         return (
-          <li key={c.id} className="flex items-center gap-3 py-2.5 first:pt-0 last:pb-0">
+          <li
+            key={c.id}
+            className={cn(
+              "grid items-center gap-x-3 gap-y-1 py-2.5 first:pt-0 last:pb-0",
+              // The update buttons' column keeps one width, so the versions line up.
+              extra ? "grid-cols-[auto_minmax(0,1fr)_auto_minmax(5.5rem,auto)]" : "grid-cols-[auto_minmax(0,1fr)_auto]",
+            )}
+          >
             <CliMark cli={c.id} size={26} tile />
-            <span className="min-w-0 flex-1">
+            <span className="min-w-0">
               <span className="block truncate text-[13px] font-medium">{CLI_NAMES[c.id]}</span>
             </span>
-            {cliVersion(c) && (
-              <span className="flex-none font-mono text-xs text-subtle" title={c.version ?? undefined}>
-                {cliVersion(c)}
-              </span>
-            )}
+            <span className="flex-none font-mono text-xs text-subtle" title={c.version ?? undefined}>
+              {cliVersion(c)}
+            </span>
+            {extra?.(c)}
           </li>
         );
       })}

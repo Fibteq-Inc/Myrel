@@ -1266,6 +1266,52 @@ describe("local workspace", () => {
     runnerSide.ws.close();
   });
 
+  it("shows the CLI compacting its context, and gives the next turn the full prompt once", { timeout: 30_000 }, async () => {
+    const user = await signUp();
+    const { runner, token } = await pair(user);
+    const runnerSide = await connectRunner(token, ["cancel", "agent"]);
+    await until(async () => (await listRunners(user))[0]?.folders.length, "hello");
+    const project = await createProject(user);
+    await api(`/api/projects/${project.id}/workspace`, {
+      method: "PUT",
+      token: user,
+      body: JSON.stringify({ runnerId: runner.id, path: "/Users/ismail/code/myrel", cli: "claude" }),
+    });
+    const { projectAgent, threadAgent, thread, author } = await startThread(project.id, user);
+    type Start = Extract<ServerToRunner, { type: "task.start" }>;
+    const starts = () => runnerSide.frames.filter((f): f is Start => f.type === "task.start");
+    /** A person's message, then the running turn ends: the next turn starts for the message. */
+    const nextTurn = async (taskId: string, body: string, n: number) => {
+      const message = await projectAgent.sendMessage({ threadId: thread.id, authorKind: "user", authorId: author, body });
+      await threadAgent.wake({ kind: "message", messageId: message.id });
+      runnerSide.send({ type: "task.done", taskId, ok: true, result: "Done." });
+      return until(() => starts()[n], `turn ${n + 1}`);
+    };
+
+    const first = await until(() => starts()[0], "task.start");
+    runnerSide.send({ type: "task.progress", taskId: first.taskId, text: "", compacted: { trigger: "auto", tokens: 167_342 } });
+    const line = await until(async () => (await threadAgent.getTasks())[0]?.log.find((l) => l.compacted), "compaction line");
+    // Clients word it themselves; older ones show the English text.
+    expect(line).toMatchObject({ stream: "system", text: "Context compacted from 167k tokens", compacted: { trigger: "auto", tokens: 167_342 } });
+
+    // The session's summary may have lost the instructions, memory and brief: the next turn sends everything.
+    const second = await nextTurn(first.taskId, "devam et", 1);
+    expect(second.agent?.resume).toBeUndefined();
+    expect(second.prompt).toContain("You are Myrel");
+    expect(second.prompt).toContain("## Brief from the coordinator");
+    expect(second.prompt).toContain("The message this thread started from");
+    expect(second.prompt).toContain("devam et");
+
+    // Once: the turn after it continues with only what changed again.
+    const third = await nextTurn(second.taskId, "şimdi testleri yaz", 2);
+    expect(third.agent?.resume?.after).toBe(second.taskId);
+    expect(third.agent!.resume!.prompt.startsWith(UNCHANGED_NOTE)).toBe(true);
+    expect(third.agent!.resume!.prompt).toContain("şimdi testleri yaz");
+    expect(third.agent!.resume!.prompt).not.toContain("## Brief from the coordinator");
+    runnerSide.send({ type: "task.done", taskId: third.taskId, ok: true, result: "Done." });
+    runnerSide.ws.close();
+  });
+
   it("continues a turn the runner's restart cut off, a bounded number of times", { timeout: 30_000 }, async () => {
     const user = await signUp();
     const { runner, token } = await pair(user);
@@ -1706,6 +1752,50 @@ describe("runner settings and updates", () => {
     const res = await api(`/api/runners/${runner.id}/update`, { method: "POST", token: user, body: "{}" });
     expect(res.status).toBe(200);
     expect(frames.some((f) => f.type === "runner.update")).toBe(false);
+  });
+});
+
+describe("CLI updates", () => {
+  it("asks the computer to update one of its CLIs and shows how it goes, for the owner only", async () => {
+    const user = await signUp();
+    const { runner, token } = await pair(user);
+    const clis = [{ id: "claude", version: "2.1.0 (Claude Code)", updatable: true }, { id: "muse", version: "Muse Code 1.4.28" }];
+    const { frames, send } = await connectRunner(token, ["folders", "cli-update"], { clis });
+    await until(async () => (await listRunners(user))[0]?.online, "online");
+
+    // Someone else's computer is not found; a CLI that is not installed, or has no update command, is refused.
+    const other = await signUp();
+    expect((await api(`/api/runners/${runner.id}/clis/claude/update`, { method: "POST", token: other })).status).toBe(404);
+    expect((await api(`/api/runners/${runner.id}/clis/codex/update`, { method: "POST", token: user })).status).toBe(404);
+    expect((await api(`/api/runners/${runner.id}/clis/nope/update`, { method: "POST", token: user })).status).toBe(400);
+    const muse = await api(`/api/runners/${runner.id}/clis/muse/update`, { method: "POST", token: user });
+    expect(muse.status).toBe(409);
+    expect(frames.some((f) => f.type === "cli.update")).toBe(false);
+
+    const req = api(`/api/runners/${runner.id}/clis/claude/update`, { method: "POST", token: user });
+    const asked = await until(() => frames.find((f) => f.type === "cli.update"), "cli.update");
+    if (asked.type !== "cli.update") throw new Error("unreachable");
+    expect(asked.cli).toBe("claude");
+    const at = new Date().toISOString();
+    send({ type: "cli.update.accepted", requestId: asked.requestId, cli: "claude", update: { state: "waiting", from: "2.1.0 (Claude Code)", running: 1, at } });
+    const res = await req;
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { runner: Runner }).runner.clis.find((c) => c.id === "claude")?.update).toMatchObject({ state: "waiting", running: 1 });
+
+    send({ type: "cli.update.status", cli: "claude", update: { state: "updated", from: "2.1.0 (Claude Code)", to: "2.2.0 (Claude Code)", at } });
+    await until(async () => (await listRunners(user))[0]?.clis.find((c) => c.id === "claude")?.update?.state === "updated", "updated");
+    send({ type: "cli.update.status", cli: "claude", update: null });
+    await until(async () => !(await listRunners(user))[0]?.clis.find((c) => c.id === "claude")?.update, "update cleared");
+  });
+
+  it("asks an older runner to update itself first", async () => {
+    const user = await signUp();
+    const { runner, token } = await pair(user);
+    await connectRunner(token, ["folders"]);
+    await until(async () => (await listRunners(user))[0]?.online, "online");
+    const res = await api(`/api/runners/${runner.id}/clis/claude/update`, { method: "POST", token: user });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { message: string }).message).toMatch(/npx myrel-runner@latest update/);
   });
 });
 

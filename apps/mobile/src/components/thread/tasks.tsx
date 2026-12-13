@@ -9,13 +9,15 @@ import {
   CircleCheck,
   CircleSlash,
   ExternalLink,
+  FoldVertical,
   GitCompareArrows,
   GitPullRequest,
+  RotateCcw,
   Square,
   SquareTerminal,
 } from "lucide-react-native";
 import { type ComponentRef, memo, useEffect, useMemo, useRef, useState } from "react";
-import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Alert, Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { formatDuration, formatTokens } from "../../lib/format";
 import { useSession } from "../../lib/session";
 import { makeStyles, mono, radius, useColors } from "../../theme";
@@ -43,6 +45,7 @@ export function TerminalTab({ projectId, tasks, output }: { projectId: string; t
     );
   }
   const sorted = newestFirst(tasks);
+  const busy = tasks.some((task) => task.status === "running");
   const days: { day: string; tasks: Task[] }[] = [];
   for (const task of sorted.slice(0, limit)) {
     const day = localDay(task.createdAt);
@@ -57,7 +60,15 @@ export function TerminalTab({ projectId, tasks, output }: { projectId: string; t
             {dayLabel(t, locale, dayTasks[0]!.createdAt)}
           </Text>
           {dayTasks.map((task) => (
-            <TaskRow key={task.id} projectId={projectId} task={task} lines={output[task.id]} latest={task.id === sorted[0]!.id} />
+            <TaskRow
+              key={task.id}
+              projectId={projectId}
+              task={task}
+              lines={output[task.id]}
+              latest={task.id === sorted[0]!.id}
+              busy={busy}
+              newer={newerThan(sorted, task.checkpoint?.restoredAt)}
+            />
           ))}
         </View>
       ))}
@@ -172,7 +183,71 @@ function useTaskLog(projectId: string, task: Task, wanted: boolean): TerminalLin
 }
 
 /** `lines`: the task's output held in the project's state; absent when it was not fetched yet. */
-const TaskRow = memo(function TaskRow({ projectId, task, lines: held, latest }: { projectId: string; task: Task; lines?: TerminalLine[]; latest: boolean }) {
+/** Whether any task started after `at` (a restore, which a later turn makes final). */
+function newerThan(tasks: Task[], at: string | null | undefined): boolean {
+  return !!at && tasks.some((task) => task.createdAt > at);
+}
+
+/**
+ * For the person whose computer a turn ran on: puts the thread's worktree files back to how they were
+ * before it, and undoes that until the next turn starts. Hidden while a turn runs.
+ */
+function RestoreButton({ projectId, task, busy, newer }: { projectId: string; task: Task; busy: boolean; newer: boolean }) {
+  const colors = useColors();
+  const styles = useStyles();
+  const t = useT();
+  const { api, user } = useSession();
+  const [working, setWorking] = useState(false);
+  const checkpoint = task.checkpoint;
+  if (!checkpoint || !user || checkpoint.ownerId !== user.id || busy) return null;
+  const undo = !!checkpoint.restoredAt && checkpoint.undo && !newer;
+  const go = () =>
+    Alert.alert(undo ? t("tasks.undoRestoreTitle") : t("tasks.restoreTitle"), undo ? t("tasks.undoRestoreBody") : t("tasks.restoreBody"), [
+      { text: t("mobile.cancel"), style: "cancel" },
+      {
+        text: undo ? t("tasks.undoRestore") : t("tasks.restoreAction"),
+        style: "destructive",
+        onPress: () => {
+          setWorking(true);
+          api
+            .restoreTask(projectId, task.threadId, task.id, undo)
+            .catch((err: unknown) => Alert.alert(t("tasks.restoreFailed"), errorMessage(err, t("common.error"))))
+            .finally(() => setWorking(false));
+        },
+      },
+    ]);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={undo ? t("tasks.undoRestore") : t("tasks.restore")}
+      disabled={working}
+      hitSlop={6}
+      onPress={go}
+      style={[styles.action, working && { opacity: 0.5 }]}
+    >
+      <RotateCcw size={11} color={colors.muted} />
+      {undo && <Text style={styles.stop}>{t("tasks.undoRestore")}</Text>}
+    </Pressable>
+  );
+}
+
+const TaskRow = memo(function TaskRow({
+  projectId,
+  task,
+  lines: held,
+  latest,
+  busy,
+  newer,
+}: {
+  projectId: string;
+  task: Task;
+  lines?: TerminalLine[];
+  latest: boolean;
+  /** A turn of the thread is running: its files cannot be put back now. */
+  busy: boolean;
+  /** A turn started after this one's files were put back, so that can no longer be undone. */
+  newer: boolean;
+}) {
   const colors = useColors();
   const styles = useStyles();
   const { t, locale } = useI18n();
@@ -224,6 +299,7 @@ const TaskRow = memo(function TaskRow({ projectId, task, lines: held, latest }: 
           {clock} · {dur(Math.max(0, total))}
         </Text>
         {task.prUrl && <PullRequestLink url={task.prUrl} />}
+        <RestoreButton projectId={projectId} task={task} busy={busy} newer={newer} />
         {running && (
           <Pressable
             accessibilityRole="button"
@@ -434,6 +510,7 @@ const TerminalRow = memo(function TerminalRow({ line, first, time }: { line: Ter
   const t = useT();
   const [open, setOpen] = useState(false);
   if (line.agent?.state) return <AgentRow line={line} first={first} time={time} />;
+  if (line.compacted) return <CompactionRow line={line} first={first} />;
   const agent = line.agent;
   const step = line.tool ? line.text.replace(/^→ /, "") : null;
   const command = step?.startsWith("$ ") ? unwrapShell(step.slice(2)) : null;
@@ -466,6 +543,24 @@ const TerminalRow = memo(function TerminalRow({ line, first, time }: { line: Ter
     </View>
   );
 });
+
+/** The CLI compacted its context: one quiet line, with the size it started from when known. */
+function CompactionRow({ line, first }: { line: TerminalLine; first: boolean }) {
+  const colors = useColors();
+  const styles = useStyles();
+  const t = useT();
+  const { locale } = useI18n();
+  const tokens = line.compacted?.tokens;
+  const text = tokens ? t("tasks.compactedFrom", { tokens: formatTokens(tokens, locale) }) : t("tasks.compacted");
+  return (
+    <View style={[styles.line, { alignItems: "center" }, first ? null : { marginTop: 8 }]} accessibilityLabel={`${text}. ${t("tasks.compactedHint")}`}>
+      <View style={styles.compactIcon}>
+        <FoldVertical size={12} color={colors.subtle} />
+      </View>
+      <Text style={styles.compacted}>{text}</Text>
+    </View>
+  );
+}
 
 /** A subagent starting (with what it is for) or ending (with its answer, folded when long). */
 function AgentRow({ line, first, time }: { line: TerminalLine; first: boolean; time?: string }) {
@@ -571,6 +666,8 @@ const useStyles = makeStyles((colors) =>
     sub: { marginLeft: 6, paddingLeft: 10, borderLeftWidth: 1, borderLeftColor: colors.line },
     agentLabel: { color: colors.accent, fontSize: 11, lineHeight: 15 },
     agentIcon: { width: 13, paddingTop: 3 },
+    compactIcon: { width: 13 },
+    compacted: { flex: 1, minWidth: 0, color: colors.subtle, fontSize: 12, lineHeight: 17 },
     out: { fontFamily: mono, fontSize: 11.5, lineHeight: 18, color: colors.muted },
     prose: { fontSize: 13, lineHeight: 19 },
     more: { color: colors.accent, fontSize: 12, marginTop: 2 },
