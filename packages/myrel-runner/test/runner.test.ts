@@ -342,6 +342,15 @@ describe.skipIf(process.platform === "win32")("as the thread's agent", () => {
     expect(bypass.args[bypass.args.indexOf("--disallowedTools") + 1]).toContain("Bash(ssh:*)");
     const plain = JSON.parse(await readFile(bypass.args[bypass.args.indexOf("--settings") + 1]!, "utf8"));
     expect(plain.permissions.ask).toBeUndefined();
+    expect(plain.disableAllHooks).toBeUndefined();
+  });
+
+  it("runs no hooks below full access", async () => {
+    for (const access of ["read", "edit", "auto"] as const) {
+      const claude = await ADAPTERS.claude.agent({ ...mcp(), asks: true, access });
+      const settings = JSON.parse(await readFile(claude.args[claude.args.indexOf("--settings") + 1]!, "utf8"));
+      expect(settings.disableAllHooks).toBe(true);
+    }
   });
 
   it("adds the thread's connectors and allows their tools", async () => {

@@ -96,18 +96,12 @@ export async function proxyModel(
       return new Response(text, { status: upstream.status, headers: out });
     }
     const scan = anthropicStreamScanner();
-    const body = upstream.body.pipeThrough(
-      new TransformStream<Uint8Array, Uint8Array>({
-        transform(chunk, controller) {
-          scan.push(chunk);
-          controller.enqueue(chunk);
-        },
-        flush() {
-          const usage = scan.usage();
-          if (usage) report(anthropicCost(usage, scan.model(), target.prices));
-        },
-      }),
-    );
+    const body = watched(upstream.body, scan.push, (complete) => {
+      const usage = scan.usage();
+      if (usage) report(anthropicCost(usage, scan.model(), target.prices));
+      // Cut off before message_start: the provider has the prompt, so it is charged.
+      else if (!complete) report(inputEstimate(text, target.model, target.prices));
+    });
     return new Response(body, { status: upstream.status, headers: out });
   }
   if (!streamed) {
@@ -121,19 +115,62 @@ export async function proxyModel(
   }
 
   const scan = responses ? responsesStreamScanner() : streamCostScanner();
-  const body = upstream.body.pipeThrough(
-    new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, controller) {
-        scan.push(chunk);
-        controller.enqueue(chunk);
-      },
-      flush() {
-        const cost = scan.cost() ?? reportedCost(undefined, upstream.headers).costUsd;
-        if (cost !== undefined || scan.usage()) report(cost ?? estimatedCost(scan.usage(), scan.model(), target.prices));
-      },
-    }),
-  );
+  const body = watched(upstream.body, scan.push, (complete) => {
+    const cost = scan.cost() ?? reportedCost(undefined, upstream.headers).costUsd;
+    if (cost !== undefined || scan.usage()) report(cost ?? estimatedCost(scan.usage(), scan.model(), target.prices));
+    // Cut off before its usage came (it is sent last): at least the prompt is charged.
+    else if (!complete) report(inputEstimate(text, scan.model() ?? target.model, target.prices));
+  });
   return new Response(body, { status: upstream.status, headers: out });
+}
+
+/**
+ * Passes a provider's stream on, showing each chunk to `seen`, and calls `end` once: when the stream
+ * ends (complete), or when the harness drops it or the provider breaks it off, so a call cut short
+ * is charged for what it used too.
+ */
+function watched(body: ReadableStream<Uint8Array>, seen: (chunk: Uint8Array) => void, end: (complete: boolean) => void): ReadableStream<Uint8Array> {
+  const reader = body.getReader();
+  let ended = false;
+  const finish = (complete: boolean) => {
+    if (ended) return;
+    ended = true;
+    end(complete);
+  };
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      let next: ReadableStreamReadResult<Uint8Array>;
+      try {
+        next = await reader.read();
+      } catch (err) {
+        finish(false);
+        controller.error(err);
+        return;
+      }
+      if (next.done) {
+        finish(true);
+        controller.close();
+        return;
+      }
+      seen(next.value);
+      controller.enqueue(next.value);
+    },
+    cancel(reason) {
+      finish(false);
+      return reader.cancel(reason);
+    },
+  });
+}
+
+/**
+ * The prompt of a call that ended before the provider said what it used, priced as input tokens
+ * (about four characters each); undefined, so charged as an unpriced call, when the model has no price.
+ */
+function inputEstimate(body: string | undefined, model: unknown, prices: Record<string, Price> | undefined): number | undefined {
+  if (typeof model !== "string" || !prices) return undefined;
+  const price = priceFor(model, prices);
+  if (!price) return undefined;
+  return costMicros({ inputTokens: Math.ceil((body?.length ?? 0) / 4), outputTokens: 0 }, price) / 1_000_000;
 }
 
 /** Tool types the harness runs itself; the provider only returns the call. */
@@ -212,15 +249,22 @@ function estimatedCost(usage: Record<string, unknown> | undefined, model: unknow
   return micros / 1_000_000;
 }
 
-/** An Anthropic call's cost from its usage, priced by the model the response names. */
-function anthropicCost(usage: Record<string, unknown>, model: unknown, prices: Record<string, Price> | undefined): number | undefined {
+/**
+ * An Anthropic call's cost from its usage, priced by the model the response names. Writing the
+ * prompt cache costs more than input: 1.25 times for the 5-minute cache, twice for the 1-hour one
+ * (usage.cache_creation says which; without it, the 5-minute rate).
+ */
+export function anthropicCost(usage: Record<string, unknown>, model: unknown, prices: Record<string, Price> | undefined): number | undefined {
   if (typeof model !== "string" || !prices) return undefined;
   const price = priceFor(model, prices);
   if (!price) return undefined;
   const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
   const cached = n(usage.cache_read_input_tokens);
-  const inputTokens = n(usage.input_tokens) + n(usage.cache_creation_input_tokens) + cached;
-  return costMicros({ inputTokens, outputTokens: n(usage.output_tokens), cachedInputTokens: cached }, price) / 1_000_000;
+  const split = (usage.cache_creation ?? {}) as { ephemeral_5m_input_tokens?: unknown; ephemeral_1h_input_tokens?: unknown };
+  const hour = n(split.ephemeral_1h_input_tokens);
+  const written = Math.max(n(usage.cache_creation_input_tokens), n(split.ephemeral_5m_input_tokens) + hour);
+  const read = costMicros({ inputTokens: n(usage.input_tokens) + cached, outputTokens: n(usage.output_tokens), cachedInputTokens: cached }, price);
+  return Math.round(read + ((written - hour) * 1.25 + hour * 2) * price.input) / 1_000_000;
 }
 
 /**

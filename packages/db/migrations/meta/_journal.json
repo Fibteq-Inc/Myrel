@@ -425,8 +425,15 @@
     {
       "idx": 60,
       "version": "6",
-      "when": 1797188246697,
-      "tag": "0060_organizations",
+      "when": 1797188787347,
+      "tag": "0060_github_rights_and_turn_spend",
+      "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "6",
+      "when": 1797189256651,
+      "tag": "0061_organizations",
       "breakpoints": true
     }
   ]

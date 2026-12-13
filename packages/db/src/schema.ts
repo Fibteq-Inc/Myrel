@@ -424,8 +424,9 @@ export const turnStats = sqliteTable(
 
 /**
  * One row per agent turn running in a cloud sandbox right now, removed when it ends (it then has a
- * sandbox_runs row). The hosted plans limit how many run at once with it. A row whose turn was lost
- * without ending is ignored once older than the longest a turn may run.
+ * sandbox_runs row). Written before the sandbox starts, so it holds the turn's place while it does.
+ * The hosted plans limit how many run at once with it, and count what the running turns spent so
+ * far. A row whose turn was lost without ending is ignored once older than the longest a turn may run.
  */
 export const sandboxActive = sqliteTable(
   "sandbox_active",
@@ -436,6 +437,10 @@ export const sandboxActive = sqliteTable(
     startedAt: integer("started_at", { mode: "timestamp_ms" }).notNull(),
     /** Whose plan the run counts against (see sandboxRuns.billedTo). */
     billedTo: text("billed_to"),
+    /** What the turn's model calls cost so far (millionths of a dollar), not yet in usage_events. */
+    modelMicros: integer("model_micros").notNull().default(0),
+    /** The turn's model calls so far that could not be priced. */
+    unpricedCalls: integer("unpriced_calls").notNull().default(0),
   },
   (t) => [index("sandbox_active_billed_idx").on(t.billedTo, t.startedAt)],
 );
@@ -515,6 +520,18 @@ export const githubUserRepos = sqliteTable(
   },
   (t) => [primaryKey({ columns: [t.userId, t.installationId, t.repoId] })],
 );
+
+/**
+ * When githubUserRepos was last written for a person from what GitHub reported. Tells a person whose
+ * push rights were never recorded (connections from before Myrel kept them) apart from one GitHub
+ * last reported with no repositories at all, who must not be trusted with write tokens (see repoWritable).
+ */
+export const githubUserRepoChecks = sqliteTable("github_user_repo_checks", {
+  userId: text("user_id")
+    .primaryKey()
+    .references(() => user.id, { onDelete: "cascade" }),
+  checkedAt: integer("checked_at", { mode: "timestamp_ms" }).notNull(),
+});
 
 /** The GitHub account a Myrel user signed in with when connecting GitHub, so pull requests can credit and assign them. */
 export const githubAccounts = sqliteTable("github_accounts", {
@@ -906,7 +923,11 @@ export const connectors = sqliteTable(
     enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
     status: text("status", { enum: ["unknown", "ok", "error", "needs_auth"] }).notNull().default("unknown"),
     lastError: text("last_error"),
-    tools: text("tools", { mode: "json" }).$type<{ name: string; description?: string }[]>().notNull().default([]),
+    /**
+     * The tools its last check listed. readOnly: the fingerprint of the version whose annotations
+     * said it changes nothing; the gateway trusts that only while it is the approved one (toolPins).
+     */
+    tools: text("tools", { mode: "json" }).$type<{ name: string; description?: string; readOnly?: string }[]>().notNull().default([]),
     /**
      * A remote connector's approved tools: name → sha-256 fingerprint of its name, description,
      * input schema and annotations (apps/api/src/connectors/tool-scan.ts). Null until its first

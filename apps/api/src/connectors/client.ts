@@ -15,12 +15,15 @@ const LEGACY_VERSION = "2025-06-18";
 const TIMEOUT_MS = 15_000;
 const CLIENT_INFO = { name: "myrel", version: "1" };
 
+/** A listed tool as the connector's row keeps it; readOnly: the fingerprint of a version annotated read-only. */
+export type ListedTool = ConnectorTool & { readOnly?: string };
+
 /**
  * scanned: every listed tool's fingerprint and signals (tool-scan.ts); complete: false when the
  * listing had more pages than the probe reads, so the tools it did not see are not forgotten.
  */
 export type ProbeResult =
-  | { ok: true; tools: ConnectorTool[]; scanned: ScannedTool[]; complete: boolean; version: string }
+  | { ok: true; tools: ListedTool[]; scanned: ScannedTool[]; complete: boolean; version: string }
   | { ok: false; error: string };
 
 /** A JSON-RPC error a server answered, with the HTTP status it came with. */
@@ -85,7 +88,9 @@ export async function probeConnector(url: string, headers: Record<string, string
       cursor = result?.nextCursor;
       if (!cursor) break;
     }
-    const tools = scanned.slice(0, 200).map((t): ConnectorTool => ({ name: t.name, ...(t.description !== undefined && { description: t.description }) }));
+    const tools = scanned
+      .slice(0, 200)
+      .map((t): ListedTool => ({ name: t.name, ...(t.description !== undefined && { description: t.description }), ...(t.readOnly && { readOnly: t.fingerprint }) }));
     return { ok: true, tools, scanned, complete: !cursor, version };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -141,13 +146,16 @@ export async function readAnswer(res: Response, id: unknown): Promise<RpcAnswer>
     for (;;) {
       const { value, done } = await reader.read();
       if (done) break;
+      // Lines end in CRLF, LF or CR; a CR at the end may be the first half of a CRLF still on its way.
       buffer += value;
+      const cr = buffer.endsWith("\r") ? "\r" : "";
+      buffer = buffer.slice(0, buffer.length - cr.length).replace(/\r\n?/g, "\n") + cr;
       let end: number;
-      while ((end = buffer.search(/\r?\n\r?\n/)) >= 0) {
+      while ((end = buffer.indexOf("\n\n")) >= 0) {
         const event = buffer.slice(0, end);
-        buffer = buffer.slice(end).replace(/^\r?\n\r?\n/, "");
+        buffer = buffer.slice(end + 2);
         const data = event
-          .split(/\r?\n/)
+          .split("\n")
           .filter((l) => l.startsWith("data:"))
           .map((l) => l.slice(5).trimStart())
           .join("\n");
