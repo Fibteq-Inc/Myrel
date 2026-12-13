@@ -2,11 +2,11 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { mkdir, mkdtemp, realpath, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { saveConfig } from "../src/config";
+import { type RunnerConfig, saveConfig } from "../src/config";
 import { createDir, listDirs, shareableFolder } from "../src/folders";
-import { checkPairing, type RunnerStatus, startRunner } from "../src/runner";
+import { checkPairing, type RunnerStatus, shareFromMyrel, startRunner } from "../src/runner";
 import { launchdPlist, startupScript, systemdUnit, upgradeSystemdUnit } from "../src/service";
 
 describe("listDirs", () => {
@@ -66,6 +66,60 @@ describe("shareableFolder", () => {
     await expect(shareableFolder(join(root, "nope"))).rejects.toThrow("does not exist");
     await expect(shareableFolder(homedir())).rejects.toThrow("project folder");
     await expect(shareableFolder("/")).rejects.toThrow("project folder");
+  });
+
+  it("refuses the folders above the home folder", async () => {
+    const home = await realpath(homedir());
+    await expect(shareableFolder(dirname(home))).rejects.toThrow("project folder");
+  });
+
+  it("refuses folders holding keys or sign-ins, what is inside them and what contains them", async () => {
+    const home = await realpath(homedir());
+    for (const dir of [".ssh", ".aws", join(".config", "gcloud"), ".claude", ".codex", join("Library", "Keychains")]) {
+      await mkdir(join(home, dir, "inner"), { recursive: true });
+      await expect(shareableFolder(join(home, dir))).rejects.toThrow("keys or sign-ins");
+      await expect(shareableFolder(join(home, dir, "inner"))).rejects.toThrow("keys or sign-ins");
+    }
+    await expect(shareableFolder(join(home, ".config"))).rejects.toThrow(`contains ${join(home, ".config", "gcloud")}`);
+    // Through a link, too: the real path is what counts.
+    const root = await realpath(await mkdtemp(join(tmpdir(), "myrel-share-")));
+    await symlink(join(home, ".ssh"), join(root, "keys"));
+    await expect(shareableFolder(join(root, "keys"))).rejects.toThrow("keys or sign-ins");
+    // A project folder in the home folder is fine.
+    await mkdir(join(home, "code", "app"), { recursive: true });
+    expect(await shareableFolder(join(home, "code", "app"))).toBe(join(home, "code", "app"));
+  });
+
+  it("refuses the runner's own folder, wherever it is, and the extra folders it is given", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "myrel-share-")));
+    await mkdir(join(root, "runner", "claude"), { recursive: true });
+    await mkdir(join(root, "login"));
+    process.env.MYREL_RUNNER_HOME = join(root, "runner");
+    try {
+      await expect(shareableFolder(join(root, "runner", "claude"))).rejects.toThrow("keys or sign-ins");
+      await expect(shareableFolder(root)).rejects.toThrow("keys or sign-ins");
+      expect(await shareableFolder(join(root, "login"))).toBe(join(root, "login"));
+      await expect(shareableFolder(join(root, "login"), [join(root, "login")])).rejects.toThrow("keys or sign-ins");
+    } finally {
+      delete process.env.MYREL_RUNNER_HOME;
+    }
+  });
+});
+
+describe("shareFromMyrel", () => {
+  it("shares a folder unless changes from Myrel are turned off on the computer", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "myrel-share-")));
+    await mkdir(join(root, "app"));
+    await mkdir(join(root, "login"));
+    const config: RunnerConfig = { folders: [], access: "edit", claudeAccounts: [{ id: "work", name: "Work", dir: join(root, "login") }] };
+    expect(await shareFromMyrel(config, join(root, "app"))).toBe(join(root, "app"));
+    expect(await shareFromMyrel(config, join(root, "app"))).toBeUndefined();
+    await expect(shareFromMyrel(config, join(root, "login"))).rejects.toThrow("keys or sign-ins");
+
+    config.remoteSettings = false;
+    config.folders = [];
+    await expect(shareFromMyrel(config, join(root, "app"))).rejects.toThrow("turned off on this computer");
+    expect(config.folders).toEqual([]);
   });
 });
 

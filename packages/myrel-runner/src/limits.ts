@@ -83,7 +83,7 @@ export function codexLimits(rateLimits: unknown, at: string): CliLimits | undefi
 }
 
 /** $CODEX_HOME, or ~/.codex. */
-function codexHome(): string {
+export function codexHome(): string {
   return process.env.CODEX_HOME || join(homedir(), ".codex");
 }
 

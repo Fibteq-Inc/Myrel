@@ -10,6 +10,31 @@ const DRAFT_TTL_MS = 30 * 60 * 1000;
 const MAX_DRAFTS = 20;
 const PLACEHOLDER_PREFIX = "__MYREL_HIDDEN_";
 
+/**
+ * Top-level settings that make Claude Code run commands or code on this computer (hooks, credential
+ * helpers, the status line, plugins and project MCP servers) or decide which commands it may run
+ * without asking (permissions, the sandbox). Devices cannot add, change or remove them: a change from
+ * Myrel would run on every Claude Code run here, so the person edits them on the computer.
+ */
+const LOCAL_ONLY_KEYS = [
+  "hooks",
+  "disableAllHooks",
+  "apiKeyHelper",
+  "awsAuthRefresh",
+  "awsCredentialExport",
+  "gcpAuthRefresh",
+  "otelHeadersHelper",
+  "statusLine",
+  "fileSuggestion",
+  "permissions",
+  "sandbox",
+  "enableAllProjectMcpServers",
+  "enabledMcpjsonServers",
+  "disabledMcpjsonServers",
+  "enabledPlugins",
+  "extraKnownMarketplaces",
+];
+
 /** Keys whose values are credentials, and strings that visibly carry one even inside a command. */
 const SECRET_KEY =
   /api[-_]?key|token(?!s(?:$|[-_]))|secret|pass(?:word|phrase)?|pwd|authorization|(?:^|[-_])auth(?:[-_]|$)|jwt|credential|private[-_]?key|access[-_]?key|session[-_]?key|cookie|headers?|dsn|webhook|(?:^|[-_])pat$|(?:^|[-_])key$/i;
@@ -102,9 +127,11 @@ export class ClaudeSettings {
     assertSecretsHidden(restored, new Set(draft.values.values()));
     const serialized = `${JSON.stringify(restored, null, 2)}\n`;
     if (serialized.length > MAX_CLAUDE_SETTINGS_CHARS) throw new Error("The edited settings.json is too large to save here.");
-    if (this.revision(await readRaw(dir)) !== draft.revision) {
+    const current = await readRaw(dir);
+    if (this.revision(current) !== draft.revision) {
       throw new Error("settings.json changed on the computer after you opened it. Read it again before saving.");
     }
+    assertLocalOnlyUnchanged(parseSettings(current, false), restored as Record<string, unknown>);
     // Prepare the redacted answer before committing, so a successful write cannot be reported as a
     // failure because its formatted or redacted response turned out too large.
     const next = this.present(input.account, dir, serialized);
@@ -157,6 +184,25 @@ async function readRaw(dir: string): Promise<string> {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return "";
     throw err;
   }
+}
+
+/** Refuses a save that adds, changes or removes any of LOCAL_ONLY_KEYS (compared with secrets restored). */
+function assertLocalOnlyUnchanged(before: Record<string, unknown>, after: Record<string, unknown>): void {
+  const changed = LOCAL_ONLY_KEYS.filter((key) => canonical(before[key]) !== canonical(after[key]));
+  if (changed.length) {
+    throw new Error(
+      `These settings run commands on this computer or decide which ones Claude Code may run, so they can only be changed on the computer: ${changed.join(", ")}. Undo those changes here to save the rest.`,
+    );
+  }
+}
+
+/** A value as JSON with object keys sorted, so reordering keys does not count as a change. */
+function canonical(value: unknown): string | undefined {
+  return JSON.stringify(value, (_key, item: unknown) =>
+    item && typeof item === "object" && !Array.isArray(item)
+      ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      : item,
+  );
 }
 
 /** Empty or absent settings start as an empty object. Parse errors never quote the file's contents. */

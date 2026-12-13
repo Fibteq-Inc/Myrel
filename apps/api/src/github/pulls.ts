@@ -82,6 +82,11 @@ export function toPullRequest(row: Row): PullRequest {
   };
 }
 
+/** Whether a pull request's branch is in another repository than `fullName` (a fork, or one GitHub no longer shows). */
+export function headInFork(pull: Pick<ApiPull, "head">, fullName: string): boolean {
+  return pull.head.repo?.full_name.toLowerCase() !== fullName.toLowerCase();
+}
+
 /** owner/name and number from a pull request's web address. */
 export function parsePullUrl(url: string): { fullName: string; number: number } | null {
   const m = url.match(/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)\/?$/);
@@ -146,6 +151,7 @@ export async function trackPullRequest(
     draft: pull.draft ?? false,
     headSha: pull.head.sha,
     headRef: pull.head.ref,
+    headFork: headInFork(pull, repo.fullName),
     checks: checks.state,
     conflict: pull.mergeable === false,
     ...pullSize(pull),
@@ -530,7 +536,7 @@ export async function closePullRequest(env: PullsEnv, projectId: string, threadI
  */
 async function branchBlocked(token: string, repo: { fullName: string; defaultBranch: string }, pull: ApiPull): Promise<BranchBlock | null> {
   const ref = pull.head.ref;
-  if (pull.head.repo?.full_name.toLowerCase() !== repo.fullName.toLowerCase()) return { kind: "fork" };
+  if (headInFork(pull, repo.fullName)) return { kind: "fork" };
   if (ref === repo.defaultBranch) return { kind: "default" };
   const path = ref.split("/").map(encodeURIComponent).join("/");
   let protectedBranch: boolean;
@@ -802,6 +808,7 @@ export async function handlePullEvent(env: PullsEnv, event: string, payload: Pul
       draft: pull.draft ?? false,
       headSha: pull.head.sha,
       headRef: pull.head.ref,
+      headFork: headInFork(pull, row.fullName),
       ...pullSize(pull),
       // New commits start a new CI run; an earlier review may no longer apply either.
       ...(moved ? { checks: row.checks === null ? null : ("pending" as const) } : {}),

@@ -1003,7 +1003,7 @@ const cursor: CliAdapter = {
 };
 
 /** Where Cursor CLI keeps its config (cli-config.json) and chats. */
-function cursorConfigDir(): string {
+export function cursorConfigDir(): string {
   return process.env.CURSOR_CONFIG_DIR?.trim() || (process.env.XDG_CONFIG_HOME?.trim() ? join(process.env.XDG_CONFIG_HOME, "cursor") : join(homedir(), ".cursor"));
 }
 

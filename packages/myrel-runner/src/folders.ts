@@ -1,7 +1,11 @@
 import { mkdir, readdir, realpath, stat } from "node:fs/promises";
 import { homedir, platform } from "node:os";
-import { dirname, isAbsolute, join, parse } from "node:path";
+import { dirname, isAbsolute, join, parse, relative, resolve } from "node:path";
 import type { RunnerDirListing } from "@myrel/protocol";
+import { claudeOwnDir } from "./accounts";
+import { cursorConfigDir } from "./clis";
+import { runnerHome } from "./config";
+import { codexHome } from "./limits";
 
 const MAX_DIRS = 1000;
 
@@ -53,17 +57,73 @@ export async function createDir(parent: string, name: string): Promise<RunnerDir
 }
 
 /**
- * Checks a folder the web app asked to share and returns its real path. The
- * filesystem root and the home folder itself are refused: a project should
- * get one project's folder, not the whole disk.
+ * Folders under the home folder that hold keys, passwords or sign-ins: SSH and GPG keys, cloud and
+ * cluster credentials, and the agent CLIs' own logins and settings.
  */
-export async function shareableFolder(path: string): Promise<string> {
+const SENSITIVE_HOME_DIRS = [
+  ".ssh",
+  ".gnupg",
+  ".aws",
+  ".azure",
+  join(".config", "gcloud"),
+  join(".config", "gh"),
+  ".kube",
+  ".docker",
+  ".password-store",
+  ".claude",
+  ".codex",
+  ".gemini",
+  ".cursor",
+  join(".config", "opencode"),
+  join(".local", "share", "opencode"),
+  join("Library", "Keychains"),
+];
+
+/**
+ * The folders a project may never get, as real paths where they exist: the ones above, the runner's
+ * own folder (its device token), the CLIs' config folders wherever they were moved to, and `extra`
+ * (e.g. other Claude Code logins' folders).
+ */
+async function sensitiveFolders(home: string, extra: string[]): Promise<string[]> {
+  const paths = [
+    ...SENSITIVE_HOME_DIRS.map((dir) => join(home, dir)),
+    runnerHome(),
+    claudeOwnDir(),
+    codexHome(),
+    cursorConfigDir(),
+    ...extra,
+  ];
+  return Promise.all(paths.map(async (path) => realpath(path).catch(() => resolve(path))));
+}
+
+/** Whether `path` is `folder` or inside it. */
+function within(path: string, folder: string): boolean {
+  const rel = relative(folder, path);
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+/**
+ * Checks a folder the web app asked to share and returns its real path. Refused: the filesystem root,
+ * the home folder and the folders above it (a project should get one project's folder, not the whole
+ * disk), and folders holding keys or sign-ins, anything inside them or any folder containing one.
+ * `extra` adds more folders of that kind.
+ */
+export async function shareableFolder(path: string, extra: string[] = []): Promise<string> {
   const real = await realpath(checkAbsolute(path)).catch(() => {
     throw new Error(`${path} does not exist on this computer.`);
   });
   if (!(await stat(real)).isDirectory()) throw new Error(`${path} is not a folder.`);
-  if (real === parse(real).root || real === (await realpath(homedir()))) {
+  const home = await realpath(homedir());
+  if (real === parse(real).root || within(home, real)) {
     throw new Error("Pick a project folder, not your whole home folder or disk.");
+  }
+  for (const folder of await sensitiveFolders(home, extra)) {
+    if (within(real, folder)) {
+      throw new Error(`${real} holds keys or sign-ins (${folder}), so Myrel does not share it. Pick a project folder.`);
+    }
+    if (within(folder, real)) {
+      throw new Error(`${real} contains ${folder}, which holds keys or sign-ins, so Myrel does not share it. Pick a project folder.`);
+    }
   }
   return real;
 }

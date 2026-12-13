@@ -782,7 +782,8 @@ export const ServerToRunner = z.discriminatedUnion("type", [
   /**
    * Run a standing goal's check command (feature "goal-check"): in a throwaway worktree of the
    * repository's default branch with `branches` merged in (each at the commit its pull request is
-   * at), inside the project's folder `folder`. Answered with "goal.check".
+   * at; pull requests from forks are left out), inside the project's folder `folder`. Answered with
+   * "goal.check".
    */
   z.object({
     type: z.literal("goal.check"),
@@ -796,7 +797,7 @@ export const ServerToRunner = z.discriminatedUnion("type", [
           // A git branch name: never one that git could read as an option.
           name: z.string().min(1).max(200).regex(/^[^-\s][^\s]*$/),
           sha: z.string().max(64),
-          /** Its pull request's number, to fetch it from refs/pull/<n>/head when it lives on a fork. */
+          /** Its pull request's number. Pull requests from forks are left out, and runners never fetch refs/pull/<n>/head. */
           pull: z.number().int().positive().optional(),
         }),
       )

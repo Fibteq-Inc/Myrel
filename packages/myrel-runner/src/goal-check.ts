@@ -18,7 +18,10 @@ export type GoalCheckInput = {
   checkId: string;
   /** The project's shared folder, already checked against this computer's shared folders. */
   folder: string;
-  /** The goal's pull request branches, each at the commit its pull request is at ("" when unknown), with its number. */
+  /**
+   * The goal's pull request branches, each at the commit its pull request is at ("" when unknown), with
+   * its number. Only branches of the repository itself are fetched, never a fork's pull request head.
+   */
   branches: { name: string; sha: string; pull?: number }[];
   command: string;
   timeoutSec: number;
@@ -104,18 +107,16 @@ export async function runGoalCheck(input: GoalCheckInput): Promise<GoalCheckOutc
     let sha = b.sha && (await commitOf(root, b.sha));
     if (!sha && left() <= 0) return usedUp(base);
     if (!sha) {
+      // Only from the repository's own branches: a pull request's head from a fork (refs/pull/<n>/head)
+      // is never fetched, since the command would run its code on this computer. Myrel leaves those out.
       await fetchBranch(root, b.name, fetchMs()).catch(() => {});
-      // A pull request from a fork: its branch is not on origin, but GitHub keeps its head there.
-      if (b.pull && b.sha && left() > 0 && !(await commitOf(root, b.sha))) {
-        await git(root, ["fetch", "--no-tags", "--quiet", "origin", `refs/pull/${b.pull}/head`], fetchMs()).catch(() => {});
-      }
       sha = b.sha
         ? await commitOf(root, b.sha)
         : ((await commitOf(root, `refs/remotes/origin/${b.name}`)) ?? (await commitOf(root, `refs/heads/${b.name}`)));
     }
     if (!sha) {
       return notRun(
-        `The branch ${b.name}${b.sha ? ` at ${b.sha.slice(0, 7)}` : ""} is not on this computer and could not be fetched from origin.`,
+        `The branch ${b.name}${b.sha ? ` at ${b.sha.slice(0, 7)}` : ""} is not on this computer and could not be fetched from origin.${b.pull ? " Pull requests from forks are not merged into goal checks." : ""}`,
         base,
       );
     }
