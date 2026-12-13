@@ -48,7 +48,26 @@ env:
   EAS_CLI: eas-cli@25.3.0
 
 jobs:
+  # Stops tags on commits that aren't on main.
+  from-main:
+    if: startsWith(inputs.tag, 'mobile-v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+      - name: Check the tag is on main
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          git merge-base --is-ancestor "refs/tags/$TAG" origin/main || {
+            echo "::error::$TAG is not a tag on main."
+            exit 1
+          }
+
   build:
+    needs: from-main
     if: startsWith(inputs.tag, 'mobile-v')
     strategy:
       fail-fast: false
