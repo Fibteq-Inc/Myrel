@@ -166,7 +166,6 @@ export const projectRoutes = new Hono<AppEnv>()
 
     const db = createDb(c.env.DB);
     const current = await readSettings(c.env, id);
-    const { name, icon, color, model, taskTarget, cloudCli, cloudNetwork, cliModels, visualCheck, codeReview, checkModels, worktrees, folderQueue, coordinator, upkeep, threadBudget, goalBudget } =
     const { name, icon, color, model, taskTarget, cloudCli, cloudNetwork, permissionRules, cliModels, visualCheck, codeReview, checkModels, worktrees, folderQueue, coordinator, upkeep, threadBudget, goalBudget } =
       input.data;
     // The coordinator works with a CLI only on a computer of the person turning it on, one with this
