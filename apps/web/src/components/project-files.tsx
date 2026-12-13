@@ -258,7 +258,7 @@ export function ProjectFiles({ projectId, file, onOpen }: { projectId: string; f
       : undefined,
     rename: () => setDialog({ mode: "rename", path, isFolder }),
     move: () => setDialog({ mode: "move", path, isFolder }),
-    remove: () => void remove(path, isFolder),
+    remove: () => remove(path, isFolder),
   });
 
   // "/" goes to the search, as in the rest of the app's lists.
@@ -429,7 +429,7 @@ type RowActions = {
   upload?: () => void;
   rename: () => void;
   move: () => void;
-  remove: () => void;
+  remove: () => Promise<void>;
 };
 
 /** The ⋯ menu of a row or of the preview's header. */
@@ -470,7 +470,7 @@ function RowMenu({ label, actions, className = "" }: { label: string; actions: R
               {t("files.move")}
             </MenuItem>
             <MenuSeparator />
-            <MenuItem icon={<Trash2 size={15} />} onSelect={run(actions.remove)} className="text-bad hover:text-bad">
+            <MenuItem icon={<Trash2 size={15} />} onSelect={run(() => void actions.remove())} className="text-bad hover:text-bad">
               {t("knowledge.delete")}
             </MenuItem>
           </>
@@ -588,7 +588,18 @@ function FileTree({
         else onFile(row.node.path);
         break;
       case "Delete":
-        if (row) actions(row.node.path, row.node.kind === "folder").remove();
+        if (!row) return;
+        // Focus stays in the tree: on the row if it is kept, else on the one that took its place.
+        void actions(row.node.path, row.node.kind === "folder")
+          .remove()
+          .then(() =>
+            requestAnimationFrame(() => {
+              const items = list.current?.querySelectorAll<HTMLElement>("[role=treeitem]");
+              if (!items?.length) return;
+              const kept = [...items].find((el) => el.dataset.path === row.node.path);
+              (kept ?? items[Math.min(i, items.length - 1)])?.focus();
+            }),
+          );
         break;
       default:
         return;
@@ -679,7 +690,7 @@ function FileTree({
             }}
             title={node.path}
             className={cn(
-              "group relative flex h-7 cursor-pointer select-none items-center gap-1.5 rounded-md pr-1 outline-none focus-visible:ring-1 focus-visible:ring-accent",
+              "group relative flex h-7 cursor-pointer select-none [@media(hover:none)]:h-10 items-center gap-1.5 rounded-md pr-1 outline-none focus-visible:ring-1 focus-visible:ring-accent",
               isSelected ? "bg-selected text-fg" : "text-body hover:bg-hover",
               dropTarget === node.path && isFolder && "bg-accent-soft ring-1 ring-accent",
             )}
@@ -763,12 +774,15 @@ function ThumbHint({ projectId, file }: { projectId: string; file: ProjectFile }
       clearTimeout(timer);
       setShown(false);
     };
+    // A press (opening the row's menu, say) hides it, so it never sits under the menu.
     row.addEventListener("pointerenter", enter);
     row.addEventListener("pointerleave", leave);
+    row.addEventListener("pointerdown", leave);
     return () => {
       clearTimeout(timer);
       row.removeEventListener("pointerenter", enter);
       row.removeEventListener("pointerleave", leave);
+      row.removeEventListener("pointerdown", leave);
     };
   }, [file.size]);
   return (
