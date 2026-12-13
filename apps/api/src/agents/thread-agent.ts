@@ -46,6 +46,7 @@ import {
   type InputField,
   type InputValue,
   parseConnectorInput,
+  normalizeFilePath,
 } from "@myrel/protocol";
 import {
   emptyProgress,
@@ -780,6 +781,7 @@ export class ThreadAgent extends Agent<Env> {
     const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
     const ctx = await project.getThreadContext(threadId);
     if (!ctx) return;
+    await this.tellMarked().catch((err) => console.warn("marking the thread for the project failed", err));
 
     // The person the thread works for: their own connectors are on for it, and only their own computer.
     // A routine's run works for the routine's author instead, unless someone wrote since the last turn.
@@ -1544,16 +1546,15 @@ export class ThreadAgent extends Agent<Env> {
     const { projectId } = this.ids();
     if (place.kind === "local" && !(await runnerHasFeature(this.env, place.workspace.runnerId, "skills"))) return [];
     const builtins: BuiltinSkillName[] = (await visualCheckOn(this.env, projectId).catch(() => false)) ? ["visual-check"] : [];
-    const skills = await turnSkills(this.env, { projectId, userId: requester, builtins }).catch((err) => {
+    // On a computer a skill its owner may not have written comes tamed (see turnSkills, tameSkillMd).
+    const runnerId = place.kind === "local" ? place.workspace.runnerId : undefined;
+    const skills = await turnSkills(this.env, { projectId, userId: requester, builtins, place: place.kind, runnerId }).catch((err) => {
       console.error("skills", err);
       return [];
     });
-    // On someone's computer a project skill comes tamed (see tameSkillMd): its author may not be them.
-    // Myrel's own built-in skills are not anyone's.
-    const tame = place.kind === "local";
     this.setMeta(
       "agent_skills",
-      JSON.stringify(skills.map((s) => ({ id: s.id, name: s.name, tame: tame && s.project && !s.id.startsWith(BUILTIN_ID_PREFIX) }))),
+      JSON.stringify(skills.map((s) => ({ id: s.id, name: s.name, tame: s.tame && !s.id.startsWith(BUILTIN_ID_PREFIX) }))),
     );
     return skills;
   }
@@ -2985,8 +2986,21 @@ export class ThreadAgent extends Agent<Env> {
     if (seen.length || !this.getMeta("thread_id")) return;
     const { projectId, threadId } = this.ids();
     const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+    await this.tellMarked();
     const m = await project.sendMessage({ threadId, authorKind: "system", authorId: SYSTEM_ID, body: markedMessage(source, this.language()) });
     if (m.seq === Number(this.getMeta("last_seen_seq") ?? 0) + 1) this.setMeta("last_seen_seq", String(m.seq));
+  }
+
+  /**
+   * Tells the project once that this thread is marked (ProjectAgent.markThread), so what it passes on
+   * to the coordinator shows as outside text. Also for threads marked before the project kept track.
+   */
+  private async tellMarked(): Promise<void> {
+    const [first] = this.externalSources();
+    if (!first || this.getMeta("marked_told") === "1" || !this.getMeta("thread_id")) return;
+    const { projectId, threadId } = this.ids();
+    await (await getAgentByName(this.env.PROJECT_AGENT, projectId)).markThread(threadId, first);
+    this.setMeta("marked_told", "1");
   }
 
   /** The issues this thread opened, by repository and title (see openRepoIssues). */
@@ -3324,11 +3338,13 @@ export class ThreadAgent extends Agent<Env> {
         memoryNames: async () => (await project.listMemory()).map((m) => m.name),
         listFiles: (prefix?: string) => project.listFiles(prefix),
         readText: (path: string) => project.readFileText(path),
-        writeText: (path: string, content: string) => project.writeFileText(path, content, BY),
+        // What a marked thread writes is marked too, so other agents read it as outside text (read_file below).
+        writeText: (path: string, content: string) => project.writeFileText(path, content, BY, this.externalSources().length ? threadId : null),
         // The harness has a shell: binary files move with curl over a signed link.
         fileLink: async (path: string, mode: "get" | "put") => {
           const origin = await project.publicOrigin();
-          return origin ? signFileLink(this.env, origin, { projectId, path, mode, by: THREAD_AGENT_ID }) : null;
+          const marked = mode === "put" && this.externalSources().length ? { marked: threadId } : {};
+          return origin ? signFileLink(this.env, origin, { projectId, path, mode, by: THREAD_AGENT_ID, ...marked }) : null;
         },
       }),
       ...routineTools({
@@ -3399,8 +3415,16 @@ export class ThreadAgent extends Agent<Env> {
           ...t,
           run: async (input) => {
             const out = await t.run(input);
-            const path = String((input as { path?: unknown }).path ?? "").replace(/^\/+/, "");
-            if (typeof out !== "string" || !path.startsWith("uploads/") || out.includes(" is a binary file (")) return out;
+            const path = normalizeFilePath(String((input as { path?: unknown }).path ?? ""));
+            if (typeof out !== "string" || out.includes(" is a binary file (")) return out;
+            // A file a marked thread wrote may carry what that thread read: outside text, and it marks this one.
+            const marked = await project.fileMarked(path);
+            if (marked) {
+              const wrapped = wrapExternal({ source: "marked-thread-file", ref: path, trust: "untrusted" }, out);
+              await this.markExternal(`marked-thread-file:${path}`);
+              return wrapped.text;
+            }
+            if (!path.startsWith("uploads/")) return out;
             const wrapped = wrapExternal({ source: "project-upload", ref: path, trust: "member" }, out);
             if (wrapped.taints) await this.markExternal(`project-upload:${path}`);
             return wrapped.text;

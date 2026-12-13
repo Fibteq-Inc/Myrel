@@ -1,6 +1,7 @@
 import { formatSkillMd, parseSkillMd, type Skill, type SkillDetail, type SkillRisks } from "@myrel/protocol";
 import { env as testEnv } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
+import { createDb, schema } from "@myrel/db";
 import { describe, expect, it } from "vitest";
 import { importFromGithub, parseGithubSource, readTar } from "../src/skills/github";
 import { checkSkillFiles, tameSkillMd, turnSkills } from "../src/skills/store";
@@ -403,6 +404,28 @@ describe("skills API", () => {
     ]);
     // A thread that works for someone else does not get this person's own skills.
     expect((await turnSkills(env, { projectId: project.id, userId: null })).map((s) => s.name)).toEqual(["shared"]);
+    // On a computer the project's skills come tamed; the person's own only on someone else's computer.
+    const db = createDb(env.DB);
+    const someone = await signUp();
+    const [adaMac, myMac] = [`runner_${crypto.randomUUID()}`, `runner_${crypto.randomUUID()}`];
+    await db.insert(schema.runners).values([
+      { id: adaMac, userId: someone.id, name: "Ada's Mac", tokenHash: crypto.randomUUID(), info: null },
+      { id: myMac, userId: me.id, name: "My Mac", tokenHash: crypto.randomUUID(), info: null },
+    ]);
+    const tamed = async (where: { place?: "cloud" | "local"; runnerId?: string }) =>
+      (await turnSkills(env, { projectId: project.id, userId: me.id, ...where })).map((s) => [s.name, s.tame]);
+    expect(await tamed({ place: "cloud" })).toEqual([
+      ["shared", false],
+      ["mine", false],
+    ]);
+    expect(await tamed({ place: "local", runnerId: myMac })).toEqual([
+      ["shared", true],
+      ["mine", false],
+    ]);
+    expect(await tamed({ place: "local", runnerId: adaMac })).toEqual([
+      ["shared", true],
+      ["mine", true],
+    ]);
     await json(api(`${personal}/skills/${(mine as { skill: Skill }).skill.id}`, { method: "PUT", token: me.token, body: { on: false } }));
     expect((await turnSkills(env, { projectId: project.id, userId: me.id })).map((s) => s.name)).toEqual(["shared"]);
   });

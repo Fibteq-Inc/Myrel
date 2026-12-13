@@ -110,13 +110,16 @@ import {
   offeredFor,
   COORDINATOR_SYSTEM,
   type FinishedThread,
+  fromMarkedThread,
   type InboxItem,
+  MARKED_TURN_REFUSAL,
   onlyObserving,
   promptSections,
   type Relay,
   type ThreadCandidate,
   type TurnNow,
 } from "./coordinator";
+import { GUARDED_TOOLS } from "./external";
 import { overlap, ThreadIndex } from "./thread-search";
 import { type Author, type KnowledgeHost, type KnowledgeSnapshot, KnowledgeStore } from "./knowledge";
 import { fillTurnHistory, markTurnHistory, TURN_HISTORY_BATCH } from "../projects/turn-history";
@@ -611,6 +614,8 @@ export class ProjectAgent extends Agent<Env> {
       note TEXT NOT NULL,
       created_at TEXT NOT NULL
     )`;
+    // Threads that read text from outside the project (see external.ts), with the first place they read it.
+    this.sql`CREATE TABLE IF NOT EXISTS marked_threads (thread_id TEXT PRIMARY KEY, source TEXT NOT NULL)`;
     this.knowledge = new KnowledgeStore(
       (strings, ...values) => this.sql(strings, ...values),
       env.FILES,
@@ -1935,6 +1940,20 @@ export class ProjectAgent extends Agent<Env> {
     }
   }
 
+  /**
+   * A thread read text from outside the project (ThreadAgent.markExternal): what it passes on to the
+   * coordinator shows as such, and the coordinator's turns with it change no memory or routines.
+   * Callable over RPC.
+   */
+  markThread(threadId: string, source: string): void {
+    this.sql`INSERT OR IGNORE INTO marked_threads (thread_id, source) VALUES (${threadId}, ${source})`;
+  }
+
+  /** The marked threads, with where each first read outside text. */
+  private markedThreads(): Map<string, string> {
+    return new Map(this.sql<{ thread_id: string; source: string }>`SELECT thread_id, source FROM marked_threads`.map((r) => [r.thread_id, r.source]));
+  }
+
   /** A thread agent asks the coordinator for permission or direction. Callable over RPC. */
   async requestCoordinator(threadId: string, kind: CoordinatorRequestKind, reason: string, actor: string | null = null): Promise<void> {
     await this.notifyCoordinator({ kind: "request", threadId, request: kind, reason, actor });
@@ -2305,13 +2324,16 @@ export class ProjectAgent extends Agent<Env> {
     return this.env.DEFAULT_TIMEZONE || "UTC";
   }
 
-  /** The coordinator's routine tools. Routines agents create are credited to "agent". */
-  private routineHost(threadId: string | null): RoutineHost {
+  /**
+   * The coordinator's routine tools. Routines agents create are credited to "agent"; those of a
+   * coordinator turn run by a person's CLI to that person (`by`), since they decided what it says.
+   */
+  private routineHost(threadId: string | null, by = "agent"): RoutineHost {
     return {
       listRoutines: () => this.listRoutines(),
-      createRoutine: (input) => this.createRoutine(input, "agent"),
-      // A prompt or target the coordinator rewrites is the agent's from then on, not a member's.
-      updateRoutine: (id, patch) => this.updateRoutine(id, patch, "agent"),
+      createRoutine: (input) => this.createRoutine(input, by),
+      // A prompt or target the coordinator rewrites is its author's from then on, not a member's.
+      updateRoutine: (id, patch) => this.updateRoutine(id, patch, by),
       setPaused: (id, paused) => this.updateRoutine(id, { paused }),
       deleteRoutine: (id) => this.deleteRoutine(id),
       defaultTimezone: this.defaultTimezone(),
@@ -3148,6 +3170,9 @@ export class ProjectAgent extends Agent<Env> {
       const turnGoal = openGoal ? { createdAt: openGoal.createdAt, createdBy: openGoal.createdBy, clis: goalClis, auto: onlyGoal && askClis === goalClis } : null;
       const threads = this.listThreads();
       const since = listedSince(new Date());
+      // Words from a thread that read outside text show as such, and the turn changes no memory or routines.
+      const marked = this.markedThreads();
+      const fromMarked = fromMarkedThread(inbox, marked);
       const promptInput: Parameters<typeof coordinatorPrompt>[0] = {
         projectName,
         names,
@@ -3169,19 +3194,23 @@ export class ProjectAgent extends Agent<Env> {
         goalComputerClis,
         listedSince: since,
         candidates: this.threadCandidates(inbox, threads, since),
+        marked,
       };
       const prompt = coordinatorPrompt(promptInput);
       // Which part of the prompt grows, turn by turn; the cached share of each call is in usage_events.
       console.log("coordinator prompt", JSON.stringify({ project: this.name, total: prompt.length, sections: promptSections(prompt) }));
       // The same tools either way; each way of working counts its own usage for the messages it posts.
-      const tools = (meter: StatsMeter) => [
-        ...coordinatorTools(this.coordinatorHost(meter, this.followUpFor(inbox), questions, reacted, this.startedFor(inbox), askClis, this.homeAsks(inbox), turnGoal), this.knowledgeHost({ kind: "agent", id: COORDINATOR_ID }), {
-          onlyThreadUpdates,
-          stalled,
-        }),
-        ...(onlyThreadUpdates ? [] : routineTools(this.routineHost(null))),
-        ...(onlyThreadUpdates ? [] : goalTools(this.goalHost((body) => this.coordinatorPost(body, meter), finishable))),
-      ];
+      // `operator`: the person whose computer runs the turn's CLI (see coordinatorHost).
+      const tools = (meter: StatsMeter, operator: string | null = null) =>
+        [
+          ...coordinatorTools(
+            this.coordinatorHost(meter, this.followUpFor(inbox), questions, reacted, this.startedFor(inbox), askClis, this.homeAsks(inbox), turnGoal, operator),
+            this.knowledgeHost({ kind: "agent", id: COORDINATOR_ID }),
+            { onlyThreadUpdates, stalled },
+          ),
+          ...(onlyThreadUpdates ? [] : routineTools(this.routineHost(null, operator ?? "agent"))),
+          ...(onlyThreadUpdates ? [] : goalTools(this.goalHost((body) => this.coordinatorPost(body, meter), finishable))),
+        ].map((t): Tool => (fromMarked && GUARDED_TOOLS.has(t.name) ? { ...t, run: async () => MARKED_TURN_REFUSAL } : t));
       // Something to answer, which a turn that called no tool at all has surely missed (its CLI never reached Myrel).
       const expectsTools = !onlyThreadUpdates;
       // The project set its CLI and the server's model answers after all: its messages say why.
@@ -3239,7 +3268,7 @@ export class ProjectAgent extends Agent<Env> {
   private async cliCoordinatorTurn(
     target: CoordinatorTarget,
     prompt: string,
-    tools: (meter: StatsMeter) => Tool[],
+    tools: (meter: StatsMeter, operator: string | null) => Tool[],
     expectsTools: boolean,
     requester: string | null,
   ): Promise<true | CoordinatorFallback> {
@@ -3256,7 +3285,8 @@ export class ProjectAgent extends Agent<Env> {
     const taskId = createId("task");
     let calls = 0;
     let acted = false;
-    const wrapped = tools(meter).map(
+    // Whoever runs the CLI decides what its tools do, so what they start or send works for that person.
+    const wrapped = tools(meter, target.by).map(
       (t): Tool => ({
         ...t,
         run: async (input) => {
@@ -3511,7 +3541,15 @@ export class ProjectAgent extends Agent<Env> {
      * the goal woke it). A thread for it starts only while that same goal is still the open one.
      */
     turnGoal: { createdAt: string; createdBy: string; clis: string[]; auto: boolean } | null = null,
+    /**
+     * The person whose computer runs this turn's CLI (ProjectSettings.coordinator), null with the
+     * server's model. They control what its tools say, so every thread it starts works for them and
+     * every note it sends a thread goes as their ask (forwarded, see ThreadWake): a thread working for
+     * someone else holds it for a turn of its own, which then works for this person.
+     */
+    operator: string | null = null,
   ): CoordinatorHost {
+    const byOperator = operator ? ({ forwardedFor: operator } as const) : {};
     // Built on the first search of the turn: most turns never search.
     let search: ReturnType<ProjectAgent["threadSearch"]> | null = null;
     const threadSearch = () => (search ??= this.threadSearch());
@@ -3572,7 +3610,7 @@ export class ProjectAgent extends Agent<Env> {
         relayInThread(relay, ack || relayLine("brief", brief));
         const agent = await getAgentByName(this.env.THREAD_AGENT, thread.id);
         // A thread carrying the goal on works for the person who set it, whoever else asked this turn.
-        await agent.start({ projectId: this.name, threadId: thread.id, brief, actor: forGoal && turnGoal ? turnGoal.createdBy : startedFor });
+        await agent.start({ projectId: this.name, threadId: thread.id, brief, actor: operator ?? (forGoal && turnGoal ? turnGoal.createdBy : startedFor) });
         return thread;
       },
       findDuplicate: (messageId) => this.findDuplicateThread(messageId),
@@ -3596,7 +3634,13 @@ export class ProjectAgent extends Agent<Env> {
         relayInThread({ kind, threadId, note }, relayLine(kind, note));
         if (kind === "follow_up") this.linkHomeAsks(homeAsks, threadId);
         // A forwarded ask works for whoever asked it; an answer to the thread's own request changes nothing.
-        const wake = { kind: "coordinator", note, reopened, ...(kind === "follow_up" && forwardedFor !== undefined && { forwardedFor }) } as const;
+        const wake = {
+          kind: "coordinator",
+          note,
+          reopened,
+          ...(kind === "follow_up" && forwardedFor !== undefined && { forwardedFor }),
+          ...byOperator,
+        } as const;
         if (interrupt) return (await getAgentByName(this.env.THREAD_AGENT, threadId)).coordinatorInterrupt(wake);
         await this.wakeThread(threadId, wake);
       },
@@ -3610,6 +3654,7 @@ export class ProjectAgent extends Agent<Env> {
           kind: "coordinator",
           note: `The coordinator answered your question "${taken.question}" from what the project already settles: ${answer} (source: ${source}). Carry on with it; people see the answer in the thread and can still change it there.`,
           answered: questionId,
+          ...byOperator,
         });
       },
       askPerson: async (questionId, note) => {
@@ -3645,7 +3690,7 @@ export class ProjectAgent extends Agent<Env> {
         // Waking a thread that waited on a note moves a standing goal along as much as starting one.
         this.coordinatorWork++;
         relayInThread({ kind: "relay", threadId: to.id, fromThreadId: from.id, note }, relayLine("relay", note, from.title));
-        const wake = { kind: "coordinator", note: `From the "${from.title}" thread: ${note}` } as const;
+        const wake = { kind: "coordinator", note: `From the "${from.title}" thread: ${note}`, ...byOperator } as const;
         if (interrupt) return (await getAgentByName(this.env.THREAD_AGENT, to.id)).coordinatorInterrupt(wake);
         await this.wakeThread(to.id, wake);
       },
@@ -3691,8 +3736,13 @@ export class ProjectAgent extends Agent<Env> {
     return this.knowledge.getFile(path);
   }
 
-  recordFile(file: { path: string; size: number; contentType: string }, by: Author) {
-    return this.knowledge.recordFile(file, by);
+  recordFile(file: { path: string; size: number; contentType: string }, by: Author, marked: string | null = null) {
+    return this.knowledge.recordFile(file, by, marked);
+  }
+
+  /** The marked thread that last wrote this file, if one did. Callable over RPC. */
+  fileMarked(path: string): string | null {
+    return this.knowledge.fileMarked(path);
   }
 
   /** Bytes the project's files take, leaving out `except`. Callable over RPC. */
@@ -3723,8 +3773,8 @@ export class ProjectAgent extends Agent<Env> {
     return { found: true, text: await this.knowledge.readText(path), size: file.size };
   }
 
-  writeFileText(path: string, content: string, by: Author) {
-    return this.knowledge.writeText(path, content, by);
+  writeFileText(path: string, content: string, by: Author, marked: string | null = null) {
+    return this.knowledge.writeText(path, content, by, marked);
   }
 
   // ---- Memory upkeep -----------------------------------------------------
@@ -4082,7 +4132,8 @@ export type ThreadWake =
     }
   /**
    * forwardedFor: set when the note forwards a person's ask from the project chat: who asked (see
-   * ProjectAgent.forwardedFor), or null when that is not one known person.
+   * ProjectAgent.forwardedFor), or null when that is not one known person. A coordinator turn run by
+   * a person's CLI sets it to that person on every note it sends (see coordinatorHost's operator).
    */
   /** answered: the note answers the agent's question with this id (answer_question). */
   | { kind: "coordinator"; note: string; reopened?: boolean; forwardedFor?: string | null; answered?: string }

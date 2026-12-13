@@ -1,6 +1,6 @@
 import type { Message, ProjectSettings } from "@myrel/protocol";
 import { getAgentByName } from "agents";
-import { env } from "cloudflare:test";
+import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
 import { agentProject, api, mcp, type Play, signUp, type Turn, until } from "./fake-agent";
 import { type FakeRequest, resetFakeModel, setFakeModel } from "./fake-llm";
@@ -14,6 +14,8 @@ const CLAUDE = { id: "claude", version: "2.1.0", models: [{ id: "opus", name: "O
 const CLAUDE_WORK = { ...CLAUDE, defaultAccount: "Personal", accounts: [{ id: "work", name: "Work" }] };
 
 afterEach(resetFakeModel);
+
+const newMessageId = (prompt: string) => /\[(cmsg_[0-9A-Z]{26})\][^\n]*· NEW/.exec(prompt)?.[1];
 
 async function json<T>(res: Response | Promise<Response>, status = 200): Promise<T> {
   const r = await res;
@@ -218,6 +220,40 @@ describe("coordinator on a member's CLI", () => {
     expect(stopped.body).toContain("Claude AI usage limit reached");
     expect((await chat()).filter((m) => m.authorId === "coordinator").map((m) => m.body)).toEqual(["Bakıyorum."]);
     expect(modelCalls).toBe(0);
+    ws.close();
+  });
+
+  it("credits what its CLI starts, sends and schedules to the computer's owner, not to whoever asked", async () => {
+    setFakeModel(() => ({ text: "", toolCalls: [] }));
+    const play: Play = async (turn) => {
+      if (!turn.start.coordinator) return;
+      const id = newMessageId(turn.prompt);
+      if (!id) return "Nothing new.";
+      const started = await turn.call("start_thread", { message_id: id, title: "Report", instructions: "Write the report.", project_ack: "On it." });
+      const threadId = /Started thread (thr_[0-9A-Z]{26})/.exec(started.text)![1]!;
+      await turn.call("message_thread", { thread_id: threadId, note: "Use the new template." });
+      await turn.call("create_routine", { name: "Weekly report", prompt: "Write the weekly report.", cron: "0 9 * * 1" });
+      return "Done.";
+    };
+    const { project, token, ws, agent } = await cliProject(play);
+    const owner = await idOf(token);
+    // Another member asks in the project chat; the owner's computer runs the coordinator.
+    const member = await signUp("Ayşe");
+    const memberId = await idOf(member);
+    await env.DB.prepare("INSERT INTO project_members (project_id, user_id, role, created_at) VALUES (?, ?, 'member', ?)").bind(project.id, memberId, Date.now()).run();
+    const theirs = (await api(`/api/projects/${project.id}/ws?token=${encodeURIComponent(member)}`, { headers: { upgrade: "websocket" } })).webSocket!;
+    theirs.accept();
+    theirs.send(JSON.stringify({ type: "message.send", body: "Write the report" }));
+
+    const routine = await until(async () => (await agent.listRoutines()).find((r: { name: string }) => r.name === "Weekly report"), "the routine");
+    expect(routine.createdBy).toBe(owner);
+    const thread = (await agent.listThreads()).find((t: { title: string }) => t.title === "Report")!;
+    const threadAgent = await getAgentByName(env.THREAD_AGENT, thread.id);
+    const sql = <T,>(query: string) => runInDurableObject(threadAgent as unknown as DurableObjectStub, (_, state) => state.storage.sql.exec<T & Record<string, SqlStorageValue>>(query).toArray());
+    // The thread and the note work for the owner whose CLI wrote them, not for the member who asked.
+    expect((await sql<{ value: string }>("SELECT value FROM meta WHERE key = 'start_actor'"))[0]?.value).toBe(owner);
+    expect(await sql<{ forwarded: number; actor: string | null }>("SELECT forwarded, actor FROM notes")).toEqual([{ forwarded: 1, actor: owner }]);
+    theirs.close();
     ws.close();
   });
 });
