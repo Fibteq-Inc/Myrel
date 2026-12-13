@@ -172,6 +172,7 @@ export class TaskRunner {
         ...(task.reviewModel && { reviewModel: task.reviewModel }),
         ...(task.rules && { rules: task.rules }),
         ...(skills && { skills: { plugin: skills.plugin, dir: skills.skills } }),
+        cwd,
       });
     }
     const cleanup = () => (agentDir ? rm(agentDir, { recursive: true, force: true }).catch(() => {}) : Promise.resolve());
@@ -192,6 +193,9 @@ export class TaskRunner {
     // The project's permission rules this CLI cannot apply, said once in the turn's log.
     const ruled = task.rules?.length && task.agent ? rulesNote(task.cli, CLI_NAMES[task.cli], task.rules) : null;
     if (ruled) this.send({ type: "task.note", taskId: task.taskId, text: ruled });
+    // What this access level cannot hold the CLI to, said once too.
+    const limited = task.agent ? adapter.accessNote?.(config.access, cwd) : undefined;
+    if (limited) this.send({ type: "task.note", taskId: task.taskId, text: limited });
 
     // A session that cannot be resumed (deleted, or from another CLI version) fails before any
     // output: the turn then starts a new session with the whole thread.

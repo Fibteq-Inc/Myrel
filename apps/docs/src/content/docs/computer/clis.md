@@ -75,6 +75,15 @@ With runner 0.47.0 or newer, **Devices › CLIs** also has **Add account**. It s
 
 Each account's **settings.json** button opens an editor there too. Secret values show as random placeholders: keep one to preserve its value, replace it to set a new value, or remove it. In `env`, every variable is hidden this way except model names, base URLs, timeouts, token limits and `ENABLE_`/`DISABLE_`/`CLAUDE_CODE_` switches. Hooks, `permissions` and `apiKeyHelper` in this file run commands on the computer, so editing it from Myrel is as powerful as the **full** access level. The runner restores the original values while saving and refuses to overwrite a file that changed after you opened it. Myrel's server does not store the settings file. Turning off remote changes with `myrel-runner settings remote off` also turns off these controls. Below the **full** access level, Claude Code turns run no hooks, whether they come from this file, the project's `.claude/settings.json` or a plugin.
 
+## What a folder's own settings can do
+
+A repository can carry settings for the CLIs that work in it. Below the **full** access level Myrel keeps them from going beyond the access you set, where the CLI lets it:
+
+- **Claude Code** loads only your own settings, not the folder's `.claude/settings.json` or `settings.local.json`. Its `CLAUDE.md` files, with the files they import from inside the folder, still reach Claude Code: Myrel passes them itself. Skills, agents and commands under the folder's `.claude` load only at **full**.
+- **Cursor CLI** trusts the folder for you only at **full**. Below it, Cursor works only in folders you trusted in Cursor yourself: run `cursor-agent` there once and trust it.
+- **OpenCode** has no switch for this: it loads the folder's `opencode.json` and `.opencode` plugins at every level, and the turn's terminal says so when a folder has them.
+- **Hermes Agent** and **MiniMax Code** may run commands they judge safe even at **read**; their turns say so.
+
 ## GLM with OpenCode
 
 [Z.ai's GLM Coding Plan](https://docs.z.ai/devpack/overview) works with OpenCode, so your threads can run on GLM models with your own plan. On the computer:
