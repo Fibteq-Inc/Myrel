@@ -17,10 +17,10 @@ function api(path: string, init: RequestInit & { token?: string } = {}) {
   return exports.default.fetch(new Request(`${BASE}${path}`, { ...init, headers }));
 }
 
-async function signUp() {
+async function signUp(name = "İsmail") {
   const res = await api("/api/auth/sign-up/email", {
     method: "POST",
-    body: JSON.stringify({ email: `u${crypto.randomUUID()}@example.com`, password: "correct-horse-battery", name: "İsmail" }),
+    body: JSON.stringify({ email: `u${crypto.randomUUID()}@example.com`, password: "correct-horse-battery", name }),
   });
   return res.headers.get("set-auth-token")!;
 }
