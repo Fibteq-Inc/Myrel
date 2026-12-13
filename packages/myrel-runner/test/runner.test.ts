@@ -359,7 +359,8 @@ describe.skipIf(process.platform === "win32")("as the thread's agent", () => {
       { transport: "stdio" as const, name: "db", command: "npx", args: ["-y", "pg-mcp"], env: { DATABASE_URL: "postgres://x" } },
     ];
     const claude = await ADAPTERS.claude.agent({ ...mcp(), connectors });
-    expect(claude.args.slice(-6, -2)).toEqual([
+    const at = claude.args.indexOf("--allowedTools");
+    expect(claude.args.slice(at, at + 4)).toEqual([
       "--allowedTools",
       "mcp__myrel,mcp__linear,mcp__db",
       "--disallowedTools",

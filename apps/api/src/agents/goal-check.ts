@@ -15,12 +15,38 @@ type Lang = "en" | "tr";
 
 const lang = (language: string): Lang => (language.startsWith("tr") ? "tr" : "en");
 
-/** What a check ran on, in the reader's language: e.g. "main@1a2b3c4 + 2 dal" / "main@1a2b3c4 + 2 branches". */
-export function checkedText(check: Pick<GoalCheck, "base" | "branches">, language: string): string {
+/**
+ * What a check ran on, in the reader's language: e.g. "main@1a2b3c4 + 2 dal" / "main@1a2b3c4 + 2 branches",
+ * and how many pull requests from forks it left out.
+ */
+export function checkedText(check: Pick<GoalCheck, "base" | "branches" | "forks">, language: string): string {
   const l = lang(language);
   const base = check.base || (l === "tr" ? "varsayılan dal" : "the default branch");
-  if (!check.branches) return base;
-  return l === "tr" ? `${base} + ${check.branches} dal` : `${base} + ${check.branches} branch${check.branches === 1 ? "" : "es"}`;
+  const merged = !check.branches ? base : l === "tr" ? `${base} + ${check.branches} dal` : `${base} + ${check.branches} branch${check.branches === 1 ? "" : "es"}`;
+  if (!check.forks) return merged;
+  return l === "tr"
+    ? `${merged}; fork'tan gelen ${check.forks} PR dışarıda bırakıldı`
+    : `${merged}; ${check.forks} pull request${check.forks === 1 ? "" : "s"} from a fork left out`;
+}
+
+/** One of the project's open pull requests, as a goal check sees it. `fork` is null when Myrel does not know yet. */
+export type GoalPull = { threadId: string; branch: string; sha: string | null; number: number; fork: boolean | null };
+
+/**
+ * What a check of a goal merges: the branches of its threads' open pull requests, each at its head
+ * commit (`heads`, sorted, tell whether a result still holds). A pull request whose branch is in a
+ * fork is left out and only counted: the check runs on the computer of the person who set the goal,
+ * and a fork's code is not the agents' to run there. A name git could read as an option is never sent
+ * (git refuses such branch names anyway).
+ */
+export function goalBranches(
+  pulls: GoalPull[],
+  threadIds: Set<string>,
+): { branches: { name: string; sha: string; pull: number }[]; heads: string[]; forks: number } {
+  const goals = pulls.filter((p) => threadIds.has(p.threadId) && p.branch && !p.branch.startsWith("-") && !/\s/.test(p.branch));
+  const open = goals.filter((p) => p.fork !== true);
+  const branches = new Map(open.map((p) => [p.branch, { name: p.branch, sha: p.sha ?? "", pull: p.number }]));
+  return { branches: [...branches.values()], heads: [...new Set(open.map((p) => p.sha ?? ""))].sort(), forks: goals.length - open.length };
 }
 
 const NOT_RUN: Record<Lang, Record<GoalCheckReason, string>> = {
@@ -107,8 +133,8 @@ export function criterionCardMessage(criterion: GoalCriterion, language: string)
   const intro = l === "tr" ? 'Bu hedefin "bitti" komutu senin bilgisayarında çalışır:' : 'This goal\'s "done" command runs on your computer:';
   const note =
     l === "tr"
-      ? `Yalnızca sen onaylarsan çalışır: varsayılan dalın geçici bir kopyasında (hedefin PR dalları birleştirilmiş olarak), en fazla ${GOAL_CHECK_TIMEOUT_SEC / 60} dakika. Başka hiçbir üye onaylayamaz. Kopya temizdir, bağımlılıklar kurulu değildir: gerekiyorsa kurulumu komuta ekle (ör. \`pnpm install && pnpm test\`).\n\nOnaylarsan bu komut, hedef sürdükçe her kontrolde yeniden sormadan çalışır. Bilgisayarının erişim düzeyi "Tam yetki" olmasa da korumasız (CLI'ların sandbox'ı dışında) çalışır ve PR dallarındaki kodu da (testler, kurulum betikleri) çalıştırır. Yalnızca "Sadece okusun" düzeyinde hiç çalışmaz.`
-      : `It runs only if you approve it: in a throwaway copy of the default branch (with the goal's pull request branches merged in), for at most ${GOAL_CHECK_TIMEOUT_SEC / 60} minutes. No other member can approve it. The copy is clean, with no dependencies installed: if it needs them, put the install in the command (e.g. \`pnpm install && pnpm test\`).\n\nOnce approved, it runs at every check while the goal lasts, without asking again. It runs unprotected (outside the CLIs' sandbox) even when your computer's access level is not "Full access", and it runs the code on the pull request branches too (tests, install scripts). Only under "Only read" does it never run.`;
+      ? `Yalnızca sen onaylarsan çalışır: varsayılan dalın geçici bir kopyasında (hedefin PR dalları birleştirilmiş olarak), en fazla ${GOAL_CHECK_TIMEOUT_SEC / 60} dakika. Başka hiçbir üye onaylayamaz. Kopya temizdir, bağımlılıklar kurulu değildir: gerekiyorsa kurulumu komuta ekle (ör. \`pnpm install && pnpm test\`).\n\nOnaylarsan bu komut, hedef sürdükçe her kontrolde yeniden sormadan çalışır. Bilgisayarının erişim düzeyi "Tam yetki" olmasa da korumasız (CLI'ların sandbox'ı dışında) çalışır ve PR dallarındaki kodu da (testler, kurulum betikleri) çalıştırır. Ajanların bu dallara koyduğu her kod onunla birlikte senin bilgisayarında çalışır; fork'lardan gelen PR'lar dışarıda bırakılır. Yalnızca "Sadece okusun" düzeyinde hiç çalışmaz.`
+      : `It runs only if you approve it: in a throwaway copy of the default branch (with the goal's pull request branches merged in), for at most ${GOAL_CHECK_TIMEOUT_SEC / 60} minutes. No other member can approve it. The copy is clean, with no dependencies installed: if it needs them, put the install in the command (e.g. \`pnpm install && pnpm test\`).\n\nOnce approved, it runs at every check while the goal lasts, without asking again. It runs unprotected (outside the CLIs' sandbox) even when your computer's access level is not "Full access", and it runs the code on the pull request branches too (tests, install scripts). Whatever code the agents put on those branches runs on your computer with it; pull requests from forks are left out. Only under "Only read" does it never run.`;
   const decision: DecisionInput = {
     question: l === "tr" ? "Kontrol komutu çalıştırılsın mı?" : "Run the check command?",
     options: [CRITERION_LABELS[l].approve, CRITERION_LABELS[l].decline],

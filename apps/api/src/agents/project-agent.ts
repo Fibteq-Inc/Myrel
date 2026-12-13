@@ -160,12 +160,14 @@ import {
   GOAL_CHECK_TIMEOUT_SEC,
   GOAL_EXTRA_WAKES,
   GOAL_MAX_FAILS,
+  goalBranches,
   goalCardForbiddenLine,
   goalEndedCardLine,
   goalCheckable,
   goalCheckBrief,
   goalOutcomeLine,
   type GoalOutcome,
+  type GoalPull,
   type GoalVerdict,
   reachedRefused,
   unverifiedRefused,
@@ -275,8 +277,11 @@ type GoalRow = {
 /** The card a goal is waiting on: which message, and what it asks. */
 type GoalCard = { id: string; kind: "criterion" | "fails" };
 
-/** What a check proves: which run it is, the criterion it ran for, the head commits it merged, and when it started. */
-type GoalCheckKey = { id: string; criterion: string; heads: string[]; startedAt: string };
+/**
+ * What a check proves: which run it is, the criterion it ran for, the head commits it merged, and when
+ * it started; `forks`, how many of the goal's pull requests from forks it left out (goalBranches).
+ */
+type GoalCheckKey = { id: string; criterion: string; heads: string[]; startedAt: string; forks?: number };
 
 type RoutineRow = {
   id: string;
@@ -2689,13 +2694,14 @@ export class ProjectAgent extends Agent<Env> {
   }
 
   /** The goal's open pull requests: the branch and the head commit each one is at. */
-  private async goalPulls(): Promise<{ threadId: string; branch: string; sha: string; number: number }[]> {
+  private async goalPulls(): Promise<GoalPull[]> {
     const rows = await createDb(this.env.DB)
       .select({
         threadId: schema.pullRequests.threadId,
         branch: schema.pullRequests.headRef,
         sha: schema.pullRequests.headSha,
         number: schema.pullRequests.number,
+        fork: schema.pullRequests.headFork,
         state: schema.pullRequests.state,
       })
       .from(schema.pullRequests)
@@ -2704,14 +2710,10 @@ export class ProjectAgent extends Agent<Env> {
     return rows.filter((r) => r.state === "open");
   }
 
-  /** What a check of this goal merges: the branches of its threads' open pull requests, each at its head commit. */
-  private async goalHeads(goal: Goal): Promise<{ branches: { name: string; sha: string; pull: number }[]; heads: string[] }> {
+  /** What a check of this goal merges (goalBranches): its threads' open pull requests, those from forks left out. */
+  private async goalHeads(goal: Goal): Promise<{ branches: { name: string; sha: string; pull: number }[]; heads: string[]; forks: number }> {
     const [row] = this.sql<Pick<GoalRow, "thread_ids">>`SELECT thread_ids FROM coordinator_goal WHERE id = 1`;
-    const threadIds = new Set(JSON.parse(row?.thread_ids ?? "[]") as string[]);
-    // A name git could read as an option is never sent (git refuses such branch names anyway).
-    const open = (await this.goalPulls()).filter((p) => threadIds.has(p.threadId) && p.branch && !p.branch.startsWith("-") && !/\s/.test(p.branch));
-    const branches = new Map(open.map((p) => [p.branch, { name: p.branch, sha: p.sha ?? "", pull: p.number }]));
-    return { branches: [...branches.values()], heads: [...new Set(open.map((p) => p.sha))].sort() };
+    return goalBranches(await this.goalPulls(), new Set(JSON.parse(row?.thread_ids ?? "[]") as string[]));
   }
 
   /**
@@ -2736,8 +2738,8 @@ export class ProjectAgent extends Agent<Env> {
     const claimed: GoalCheckKey = { id: crypto.randomUUID(), criterion: JSON.stringify(goal.criterion), heads: [], startedAt: new Date().toISOString() };
     this.sql`UPDATE coordinator_goal SET checking = 1, check_key = ${JSON.stringify(claimed)}, check_wake = ${wake}, check_wanted = 0 WHERE id = 1`;
     this.goalChanged();
-    const { branches, heads } = await this.goalHeads(goal);
-    const key: GoalCheckKey = { ...claimed, heads };
+    const { branches, heads, forks } = await this.goalHeads(goal);
+    const key: GoalCheckKey = { ...claimed, heads, forks };
     this.sql`UPDATE coordinator_goal SET check_key = ${JSON.stringify(key)} WHERE id = 1`;
     const fail = (output: string, reason: GoalCheckReason | null = null) =>
       this.goalCheckDone({ checkId: claimed.id, ran: false, passed: false, code: null, output, base: "", branches: branches.length, reason });
@@ -2793,6 +2795,7 @@ export class ProjectAgent extends Agent<Env> {
       output: clipCheckOutput(answer.output),
       base: answer.base,
       branches: answer.branches,
+      ...(key.forks ? { forks: key.forks } : {}),
       reason: answer.reason ?? null,
     };
     if (mine) {

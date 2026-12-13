@@ -1,13 +1,14 @@
 import { execFile } from "node:child_process";
-import { constants } from "node:fs";
+import { constants, existsSync } from "node:fs";
 import { access as fileAccess, mkdir, readdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { delimiter, isAbsolute, join } from "node:path";
+import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { type CliId, type CliLimits, type CliModel, type LineAgent, type LineCompaction, type PermissionRule, type RunnerCli, type TaskModel, unwrapShell } from "@myrel/protocol";
 import { type AcpConfigOption, type AcpMcpServer, type AcpSubagent, type AcpToolCall, type AcpTurn, type AcpTurnOptions, type AcpUsage, acpSessionOptions } from "./acp";
 import type { AppServerTurn, AppServerTurnOptions } from "./app-server";
 import { BRIDGE_VAR, type BridgeRun, ensureBridge } from "./bridge";
 import type { ClaudeStreamTurn } from "./claude-stream";
+import { projectInstructions } from "./claude-md";
 import { type Access, childEnv } from "./config";
 import { claudeLimits, readCodexLimits } from "./limits";
 import { reviewPlugin } from "./opencode-review";
@@ -107,6 +108,11 @@ export type CliAdapter = {
   promptFile?: boolean;
   /** Environment variables the CLI gets for this access in every run, over the person's own (DeepSeek Harness's sandbox mode). */
   env?(access: Access): Record<string, string>;
+  /**
+   * What the turn's log says about this access for this CLI, once at the start: what the access level
+   * cannot hold it to (settings of the folder it still loads, commands it runs at read access).
+   */
+  accessNote?(access: Access, cwd: string): string | undefined;
   /** What goes on stdin for this prompt, when the CLI does not take it as plain text. */
   input?(prompt: string, access: Access): string;
   /** Feeds one line of stdout; updates `state` in place. */
@@ -286,6 +292,8 @@ export type AgentMcp = {
   reviewModel?: string;
   /** The project's permission rules, in order (see permissions.ts); Myrel's own denies stay in front of them. */
   rules?: PermissionRule[];
+  /** The folder the CLI works in, for instructions Myrel reads from it itself (Claude Code below full access). */
+  cwd?: string;
 };
 
 /** Claude Code's permission prompt tool on Myrel's MCP server. */
@@ -349,7 +357,7 @@ const claude: CliAdapter = {
     ...(resume ? ["--resume", resume] : []),
     ...extra,
   ],
-  async agent({ url, token, dir, connectors = [], skills, asks, access, rules = [] }) {
+  async agent({ url, token, dir, connectors = [], skills, asks, access, rules = [], cwd }) {
     const headers = { Authorization: `Bearer ${token}` };
     // alwaysLoad: Myrel's own tools go in the first model call. Otherwise Claude Code hides them behind
     // ToolSearch, and every turn spends a whole model call finding reply and update_plan first.
@@ -376,6 +384,19 @@ const claude: CliAdapter = {
       },
       ...(access !== "full" && { disableAllHooks: true }),
     });
+    // Below full access only the person's own settings load: the folder's .claude/settings.json and
+    // settings.local.json could allow commands, set variables or start programs without a question. Its
+    // instructions (CLAUDE.md and the files it imports) come in Myrel's own file instead.
+    const ownSettings: string[] = [];
+    if (access !== "full") {
+      ownSettings.push("--setting-sources", "user");
+      const instructions = cwd ? await projectInstructions(cwd) : "";
+      if (instructions) {
+        const file = join(dir, "instructions.md");
+        await writeFile(file, instructions, { mode: 0o600 });
+        ownSettings.push("--append-system-prompt-file", process.platform === "win32" ? `"${file}"` : file);
+      }
+    }
     // The skills come as a plugin (myrel:<name>); their folder may be read without asking.
     const skillArgs = skills ? ["--plugin-dir", quotePath(skills.plugin), "--add-dir", quotePath(skills.dir)] : [];
     return {
@@ -392,6 +413,7 @@ const claude: CliAdapter = {
         ["Bash(gh pr create:*)", ...GH_ISSUE_WRITES, ...(asks ? [] : SSH_COMMANDS)].join(","),
         "--settings",
         settings,
+        ...ownSettings,
         ...skillArgs,
       ],
       env: {
@@ -720,9 +742,22 @@ const OPENCODE_ACCESS: Record<Access, Record<string, string>> = {
  */
 const OPENCODE_CANCELLED = "Cancelled a request for input this run cannot answer";
 
+/** Whether a folder or one above it, up to its repository's root, has OpenCode settings of its own. */
+export function hasOpencodeSettings(cwd: string): boolean {
+  for (let dir = cwd; ; dir = dirname(dir)) {
+    if (["opencode.json", "opencode.jsonc", ".opencode"].some((name) => existsSync(join(dir, name)))) return true;
+    if (existsSync(join(dir, ".git")) || dirname(dir) === dir) return false;
+  }
+}
+
 const opencode: CliAdapter = {
   id: "opencode",
   bin: "opencode",
+  // Below full access it still loads the folder's own opencode.json and .opencode plugins: no switch turns them off.
+  accessNote: (access, cwd) =>
+    access === "full" || !hasOpencodeSettings(cwd)
+      ? undefined
+      : "OpenCode also loads this folder's own opencode.json and .opencode plugins, which can run code beyond this access level. Myrel cannot turn them off: use it only in folders whose OpenCode settings you trust.",
   // Stays on the installed line: a 2.x install upgrades to the newest 2.x (Myrel pins 2.x).
   update: ["upgrade"],
   // `opencode run` reads the prompt from stdin when it gets no message.
@@ -885,6 +920,8 @@ function acpServers({ url, token, connectors = [] }: AgentMcp): AcpMcpServer[] {
 const hermes: CliAdapter = {
   id: "hermes",
   bin: "hermes",
+  accessNote: (access) =>
+    access === "read" ? "At read access Hermes Agent may still run commands it judges safe; only its instructions keep it from changing anything." : undefined,
   update: ["update"],
   // Its ACP server takes MCP servers per session; `hermes chat` runs in a shared gateway that only
   // knows the global config. The ACP server needs `hermes pm install --extra acp`.
@@ -923,13 +960,18 @@ const cursor: CliAdapter = {
     "-p",
     "--output-format",
     "stream-json",
-    // Headless, an untrusted folder ends the run instead of asking.
-    "--trust",
+    // Headless, an untrusted folder ends the run instead of asking. Below full access the folder must be
+    // one the person trusted in Cursor themselves: trusting it here would load its own Cursor settings.
+    ...(access === "full" ? ["--trust"] : []),
     ...CURSOR_ACCESS[access],
     ...dirs.flatMap((d) => ["--add-dir", quotePath(d)]),
     ...(resume ? ["--resume", resume] : []),
     ...extra,
   ],
+  accessNote: (access, cwd) =>
+    access === "full"
+      ? undefined
+      : `Below full access, Cursor CLI works only in a folder you have trusted in Cursor yourself. If this turn stops because the folder is not trusted, run cursor-agent once in ${cwd} and trust it there.`,
   // Its MCP servers come from mcp.json files only; a plugin folder of the run brings its own, so
   // nothing goes into the person's ~/.cursor. The folder (and its token) is deleted after the run.
   async agent({ url, token, dir, connectors = [], skills }) {
@@ -1003,7 +1045,7 @@ const cursor: CliAdapter = {
 };
 
 /** Where Cursor CLI keeps its config (cli-config.json) and chats. */
-function cursorConfigDir(): string {
+export function cursorConfigDir(): string {
   return process.env.CURSOR_CONFIG_DIR?.trim() || (process.env.XDG_CONFIG_HOME?.trim() ? join(process.env.XDG_CONFIG_HOME, "cursor") : join(homedir(), ".cursor"));
 }
 
@@ -1348,6 +1390,8 @@ export function minimaxUsage(usage: Record<string, unknown>): AcpUsage {
 const minimax: CliAdapter = {
   id: "minimax",
   bin: "mcode",
+  accessNote: (access) =>
+    access === "read" ? "At read access MiniMax Code may still run commands it judges safe; only its instructions keep it from changing anything." : undefined,
   // Without a terminal it asks nothing and installs nothing, printing the command to run instead.
   update: ["update"],
   updateRefused: /no interactive confirmation/i,

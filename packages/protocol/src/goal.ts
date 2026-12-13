@@ -54,6 +54,8 @@ export const GoalCheck = z.object({
   base: z.string().default(""),
   /** How many of the goal's branches were merged onto it. */
   branches: z.number().int().nonnegative().default(0),
+  /** How many of the goal's pull requests were left out because their branch is in a fork; absent in older results. */
+  forks: z.number().int().nonnegative().optional(),
   /** Why it could not run, when Myrel knows; null otherwise. */
   reason: GoalCheckReason.nullable().default(null),
 });
