@@ -51,6 +51,7 @@ import { coordinatorSettings, type StoredCoordinator } from "../coordinator-cli"
 import { type StoredUpkeep, upkeepSettings } from "../upkeep-settings";
 import { getWorkspace, listWorkspaces, notifyProject, parseFolders, parseInfo, projectWorktrees, setWorkspaceFolder, workspaceClis } from "../runners";
 import { ownsComputer } from "../sandbox/backend";
+import { parseCloudNetwork, storeCloudNetwork } from "../sandbox/egress";
 import { parseCliModels } from "../task-model";
 import { parseCheckModels } from "../checks/visual";
 
@@ -164,7 +165,7 @@ export const projectRoutes = new Hono<AppEnv>()
 
     const db = createDb(c.env.DB);
     const current = await readSettings(c.env, id);
-    const { name, icon, color, model, taskTarget, cloudCli, cliModels, visualCheck, codeReview, checkModels, worktrees, folderQueue, coordinator, upkeep, threadBudget, goalBudget } =
+    const { name, icon, color, model, taskTarget, cloudCli, cloudNetwork, cliModels, visualCheck, codeReview, checkModels, worktrees, folderQueue, coordinator, upkeep, threadBudget, goalBudget } =
       input.data;
     // The coordinator works with a CLI only on a computer of the person turning it on, one with this
     // project's folder and that CLI: their own subscription, and every member's message starts it there.
@@ -231,6 +232,7 @@ export const projectRoutes = new Hono<AppEnv>()
         ...(model !== undefined && { llmModel: model || null }),
         ...(taskTarget !== undefined && { taskTarget }),
         ...(cloudCli !== undefined && { cloudCli: cloudCli === "opencode" ? null : cloudCli }),
+        ...(cloudNetwork !== undefined && { cloudNetwork: storeCloudNetwork(cloudNetwork) }),
         ...(cliModels !== undefined && { cliModels: mergeCliModels(current.cliModels, cliModels) }),
         ...(visualCheck !== undefined && { visualCheck }),
         ...(codeReview !== undefined && { codeReview }),
@@ -967,6 +969,7 @@ async function readSettings(env: Env, projectId: string): Promise<ProjectSetting
       keyId: projects.llmKeyId,
       taskTarget: projects.taskTarget,
       cloudCli: projects.cloudCli,
+      cloudNetwork: projects.cloudNetwork,
       cliModels: projects.cliModels,
       visualCheck: projects.visualCheck,
       codeReview: projects.codeReview,
@@ -989,6 +992,7 @@ async function readSettings(env: Env, projectId: string): Promise<ProjectSetting
     color: ProjectColor.nullable().catch(null).parse(row!.color),
     taskTarget: TaskTarget.catch("auto").parse(row!.taskTarget),
     cloudCli: CloudCli.catch("opencode").parse(row!.cloudCli ?? "opencode"),
+    cloudNetwork: parseCloudNetwork(row!.cloudNetwork),
     cliModels: parseCliModels(row!.cliModels),
     checkModels: parseCheckModels(row!.checkModels),
     threadBudget: parseBudget(row!.threadBudget),

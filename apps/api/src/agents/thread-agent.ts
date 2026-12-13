@@ -156,6 +156,7 @@ import { type ResearchState, researchTools } from "../research/research";
 import { answerResearch, pollResearch, type ResearchHost, readResearch, requestResearch, stopResearch } from "../research/thread";
 import { handleMcp, type ModelCallReport, type Tool, tool } from "../llm";
 import { getWorkspace, projectFolderMode, runnerBrowser, runnerHasFeature, setWorkspaceFolder, workspaceClis } from "../runners";
+import { projectCloudNetwork } from "../sandbox/egress";
 import { cloudHarness, localBackend, localCanceller, localGithubToken, ownsComputer, projectCloudCli, projectGithubSecrets, sandboxBackend, type TaskPlace, taskGithubTokens, taskPlace } from "../sandbox/backend";
 import { readWorkspace, threadWorkspace, type WorkspaceView } from "../sandbox/workspace";
 import { markSandboxActive, recordSandboxRun, recordTaskUsage, recordTurn, taskCostMicros, taskRuntime, turnFigures, type TurnRow } from "../usage";
@@ -788,7 +789,8 @@ export class ThreadAgent extends Agent<Env> {
     if (place.kind === "wait") return this.waitForComputer(place.runnerName);
     // The container takes the longest to be ready, so it starts while the turn is put together.
     if (place.kind === "cloud" && this.env.SANDBOX && (await canUseSandbox(this.env, projectId)).ok) {
-      this.ctx.waitUntil(this.env.SANDBOX.getByName(threadId).warm().catch((err) => console.warn("sandbox warm-up failed", err)));
+      const sandbox = this.env.SANDBOX.getByName(threadId);
+      this.ctx.waitUntil(projectCloudNetwork(this.env, projectId).then((network) => sandbox.warm(threadId, network)).catch((err) => console.warn("sandbox warm-up failed", err)));
     }
     // Runners before 0.5.0 can host only Claude Code as the agent.
     const needs = place.kind === "local" && place.workspace.cli !== "claude" ? "agent-clis" : "agent";
@@ -1196,7 +1198,7 @@ export class ThreadAgent extends Agent<Env> {
         ]);
         Object.assign(secrets, github);
         if (files.length) secrets.MYREL_FILES = JSON.stringify(files);
-        const backend = sandboxBackend(this.env, threadId, input.requester ?? "");
+        const backend = sandboxBackend(this.env, threadId, input.requester ?? "", await projectCloudNetwork(this.env, projectId));
         const unavailable = backend.unavailable(spec);
         if (unavailable) throw new Error(unavailable);
         if (workspace) {

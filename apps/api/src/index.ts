@@ -48,6 +48,7 @@ export { ProjectAgent } from "./agents/project-agent";
 export { RunnerAgent } from "./agents/runner-agent";
 export { ThreadAgent } from "./agents/thread-agent";
 export { Sandbox } from "./sandbox/sandbox";
+export { SandboxEgress } from "./sandbox/egress";
 
 const app = new Hono<AppEnv>()
   .basePath("/api")
