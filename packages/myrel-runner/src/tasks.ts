@@ -63,6 +63,8 @@ export type TaskRunnerOptions = {
 /** Runs tasks the server sends, one CLI process per task, in shared folders only. */
 export class TaskRunner {
   private readonly running = new Map<string, ChildProcess>();
+  /** The CLI each task runs (kept after it ends; only running tasks are looked up). */
+  private readonly clis = new Map<string, CliId>();
   /** Running tasks' turns that take new messages mid-turn and stop by interrupting (Codex's app server, Claude Code's streaming input). */
   private readonly turns = new Map<string, Pick<AppServerTurn, "steer" | "interrupt">>();
   /** The worktree each running task works in. */
@@ -84,6 +86,11 @@ export class TaskRunner {
 
   runningIds(): string[] {
     return [...this.running.keys()];
+  }
+
+  /** How many tasks run with this CLI right now. */
+  runningWith(cli: CliId): number {
+    return this.runningIds().filter((id) => this.clis.get(id) === cli).length;
   }
 
   /** Whether a task is running in this worktree right now. */
@@ -329,6 +336,7 @@ export class TaskRunner {
       child.once("error", removePrompt);
     }
     this.running.set(task.taskId, child);
+    this.clis.set(task.taskId, task.cli);
     this.opts.onChange?.(this.runningIds());
 
     // Stuck, not slow: only a CLI that writes nothing for this long is stopped; each output starts it again.
@@ -370,6 +378,8 @@ export class TaskRunner {
       for (const note of state.agentNotes?.splice(0) ?? []) {
         this.send({ type: "task.progress", taskId: task.taskId, text: note.text, agent: note.agent, ...(note.ms !== undefined && { ms: note.ms }) });
       }
+      // The CLI compacting its context: no text, so a server that does not know it skips the frame.
+      for (const compacted of state.compactions?.splice(0) ?? []) this.send({ type: "task.progress", taskId: task.taskId, text: "", compacted });
       const u = usage();
       const usageKey = u ? JSON.stringify(u) : "";
       const textChanged = !!state.progress && state.progress !== sentProgress;
@@ -420,7 +430,7 @@ export class TaskRunner {
       }
       // New usage goes at once, so a reply the agent sends right after can count it.
       const u = usage();
-      if (Date.now() - lastProgress >= PROGRESS_EVERY_MS || (u && JSON.stringify(u) !== sentUsage) || state.agentNotes?.length || state.lines?.length) flushProgress();
+      if (Date.now() - lastProgress >= PROGRESS_EVERY_MS || (u && JSON.stringify(u) !== sentUsage) || state.agentNotes?.length || state.lines?.length || state.compactions?.length) flushProgress();
     });
     child.stderr!.setEncoding("utf8");
     child.stderr!.on("data", (chunk: string) => {
@@ -459,6 +469,7 @@ export class TaskRunner {
         clearTimeout(lingering);
         void cleanup();
         this.running.delete(task.taskId);
+        this.clis.delete(task.taskId);
         this.turns.delete(task.taskId);
         this.worktrees.delete(task.taskId);
         this.opts.onChange?.(this.runningIds());
@@ -527,6 +538,7 @@ export class TaskRunner {
           done = true;
           clearTimeout(idle);
           this.running.delete(task.taskId);
+          this.clis.delete(task.taskId);
           this.turns.delete(task.taskId);
           // Stopping now: the new session would only be killed too.
           if (this.interrupted.has(task.taskId)) {

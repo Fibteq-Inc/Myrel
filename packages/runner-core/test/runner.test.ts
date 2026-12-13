@@ -177,6 +177,15 @@ describe("claude code", () => {
       { type: "tool", name: "Bash", title: "ls" },
     ]);
   });
+
+  it("reports compaction with its trigger and the tokens before", () => {
+    // As Claude Code's stream-json prints it (SDKCompactBoundaryMessage).
+    const boundary = { type: "system", subtype: "compact_boundary", session_id: "s-1", uuid: "u-1", compact_metadata: { trigger: "auto", pre_tokens: 167_342 } };
+    expect(claudeCode.parse(JSON.stringify(boundary))).toEqual([{ type: "compacted", trigger: "auto", tokens: 167_342 }]);
+    const manual = { ...boundary, compact_metadata: { trigger: "manual" } };
+    expect(claudeCode.parse(JSON.stringify(manual))).toEqual([{ type: "compacted", trigger: "manual" }]);
+    expect(claudeCode.parse(JSON.stringify({ type: "system", subtype: "compact_boundary" }))).toEqual([{ type: "compacted" }]);
+  });
 });
 
 describe("claude code in the sandbox", () => {

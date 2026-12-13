@@ -12,7 +12,8 @@ import {
 import { helloAccounts, limitsKey } from "./accounts";
 import { cancelClaudeLogin, completeClaudeLogin, type PendingClaudeLogin, startClaudeLogin } from "./claude-login";
 import { ClaudeSettings } from "./claude-settings";
-import { ADAPTERS, detectClis } from "./clis";
+import { CliUpdater } from "./cli-update";
+import { ADAPTERS, cliVersion, detectClis } from "./clis";
 import { detectBrowser } from "./browser";
 import { sandboxProblem, sandboxState } from "./sandbox";
 import { configPath, loadConfig, type RunnerConfig, saveConfig, SessionStore, shareFolder, unshareFolder } from "./config";
@@ -168,6 +169,21 @@ export async function startRunner(opts: StartOptions = {}): Promise<RunnerHandle
         });
     },
   });
+  // A CLI updated with its own command when its owner asks in Devices; its new tasks wait meanwhile.
+  const cliUpdater = new CliUpdater({
+    command: (cli) => {
+      const adapter = ADAPTERS[cli];
+      if (!adapter.update || !clis.some((c) => c.id === cli)) return undefined;
+      return { bin: adapter.bin, args: adapter.update, ...(adapter.updateRefused && { refused: adapter.updateRefused }) };
+    },
+    version: (cli) => cliVersion(ADAPTERS[cli].bin),
+    running: (cli) => tasks.runningWith(cli),
+    report: (cli, update) => send({ type: "cli.update.status", cli, update }),
+    done: () => redetect(),
+    log,
+  });
+  /** Tasks that wait for their CLI's update before they start: hello lists them as running, so the server keeps them. */
+  const held = new Set<string>();
   // A new version that has not connected yet goes back to the previous one if it never does.
   let confirmTimer: ReturnType<typeof setTimeout> | undefined;
   if (await updater.init()) {
@@ -209,7 +225,13 @@ export async function startRunner(opts: StartOptions = {}): Promise<RunnerHandle
       hostname: hostname(),
       platform: platform(),
       folders: config.folders,
-      clis: clis.map((c) => ({ ...c, ...(limits[c.id] && { limits: limits[c.id] }), ...helloAccounts(config, c.id, limits) })),
+      clis: clis.map((c) => ({
+        ...c,
+        ...(limits[c.id] && { limits: limits[c.id] }),
+        ...helloAccounts(config, c.id, limits),
+        ...(cliUpdater.updatable(c.id) && { updatable: true }),
+        ...(cliUpdater.state(c.id) && { update: cliUpdater.state(c.id) }),
+      })),
       features: [
         "folders",
         "cancel",
@@ -232,6 +254,7 @@ export async function startRunner(opts: StartOptions = {}): Promise<RunnerHandle
         "mkdir",
         "claude-manage",
         "goal-check",
+        "cli-update",
         "checkpoints",
         ...(updates === "service" ? (["update"] as const) : []),
         ...(statsOn() ? (["stats"] as const) : []),
@@ -240,7 +263,7 @@ export async function startRunner(opts: StartOptions = {}): Promise<RunnerHandle
       updates,
       ...(updater.state() && { update: updater.state() }),
       ...(browser && { browser }),
-      running: tasks.runningIds(),
+      running: [...tasks.runningIds(), ...held],
       interrupted,
       ...(statsOn() && sampler.latest && { stats: sampler.latest }),
     });
@@ -275,7 +298,7 @@ export async function startRunner(opts: StartOptions = {}): Promise<RunnerHandle
   readCodex();
   // A CLI installed (or put on PATH) while the runner runs shows up without a restart.
   const redetect = () =>
-    void detectClis().then((next) => {
+    detectClis().then((next) => {
       if (sameClis(clis, next)) return;
       const before = new Map(clis.map((c) => [c.id, c]));
       clis.splice(0, clis.length, ...next.map((c) => (before.get(c.id)?.version === c.version ? before.get(c.id)! : c)));
@@ -315,6 +338,7 @@ export async function startRunner(opts: StartOptions = {}): Promise<RunnerHandle
     clearInterval(modelLists);
     clearInterval(cliLooks);
     clearInterval(autoUpdating);
+    cliUpdater.stop();
     clearTimeout(firstCheck);
     clearTimeout(confirmTimer);
     claudeLoginAbort.abort();
@@ -415,6 +439,12 @@ export async function startRunner(opts: StartOptions = {}): Promise<RunnerHandle
         : await claudeSettings.write(config, frame);
       return send({ type: "claude.settings", requestId, ...file });
     }
+    if (frame.type === "cli.update") {
+      assertRemote(await loadConfig());
+      const cli = clis.find((c) => c.id === frame.cli);
+      if (!cli) throw new Error(`${ADAPTERS[frame.cli].bin} is not installed on this computer.`);
+      return send({ type: "cli.update.accepted", requestId, cli: frame.cli, update: cliUpdater.request(frame.cli, cli.version) });
+    }
     // A standing goal's check command, approved by this computer's owner on a card in Myrel. It may run
     // for minutes, so its answer comes as its own frame; every way out answers, so Myrel never waits on it.
     // Only read access refuses it: under edit and auto the approval card is the asking (İsmail, 2026-12-07),
@@ -503,7 +533,15 @@ export async function startRunner(opts: StartOptions = {}): Promise<RunnerHandle
       }
       if (frame.type === "task.start") {
         status({ state: "task", taskId: frame.taskId, event: "started" });
-        void tasks.start(frame);
+        const task = frame;
+        held.add(task.taskId);
+        void cliUpdater
+          .ready(task.cli)
+          .then(() => {
+            held.delete(task.taskId);
+            return tasks.start(task);
+          })
+          .catch(() => held.delete(task.taskId));
       }
       if (frame.type === "task.cancel") tasks.cancel(frame.taskId);
       if (frame.type === "task.github") tasks.renewGithub(frame.taskId, frame.github);

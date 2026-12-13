@@ -9,13 +9,16 @@ import {
   taskEnv,
   taskScript,
 } from "@myrel/runner-core";
+import type { CloudNetwork } from "@myrel/protocol";
 import { getAgentByName } from "agents";
 import { DurableObject } from "cloudflare:workers";
+import { allowedHosts, EGRESS_ENTRYPOINT, EGRESS_ENV, EGRESS_WAIT } from "./egress";
 import { FOLLOW_SCRIPT, KILL_SCRIPT, MIN_SCRUBBED, PROBE_SCRIPT, SCRUB_JS, START_SCRIPT } from "./run-scripts";
 import { SANDBOX_HOME, SANDBOX_USER } from "./setup";
 
 /** principal: the person the task works for ("" for nobody in particular), see `execute`. */
-export type SandboxRun = { threadId: string; spec: TaskSpec; secrets: Record<string, string>; principal?: string };
+/** network: what the sandbox may reach on the Internet (ProjectSettings.cloudNetwork); absent: everything. */
+export type SandboxRun = { threadId: string; spec: TaskSpec; secrets: Record<string, string>; principal?: string; network?: CloudNetwork };
 
 /** The image every thread's container starts from (`containers[].images.base` in wrangler.jsonc). */
 const IMAGE = "base";
@@ -28,6 +31,10 @@ const FLUSH_MS = 750;
 const MAX_BATCH = 200;
 /** Storage key: who the running container's last task worked for. */
 const PRINCIPAL_KEY = "principal";
+/** Storage key: the network mode the running container started with ("open" or "limited"; see startFrom). */
+const NETWORK_KEY = "network";
+/** At most this many refused hosts are named in a turn's terminal. */
+const MAX_BLOCKED_SHOWN = 20;
 
 /**
  * A task running in the container, kept in storage so the sandbox finds it again after a restart.
@@ -62,6 +69,8 @@ export class Sandbox extends DurableObject<Env> {
   private starting: Promise<void> | null = null;
   /** How the last start went: until the container took its first command, and how many tries that took. */
   private lastStart: { ms: number; tries: number } | null = null;
+  /** The running task's refused hosts so far, and where to tell its thread (limited network only). */
+  private refused: { out: Outbox; hosts: Set<string> } | null = null;
 
   /** Starts a task and returns once it is running. Its events go to the thread. */
   async run(input: SandboxRun): Promise<void> {
@@ -75,15 +84,31 @@ export class Sandbox extends DurableObject<Env> {
     const spec = TaskSpec.parse(input.spec);
     const abort = new AbortController();
     this.current = { taskId: spec.taskId, abort };
-    this.ctx.waitUntil(this.execute(input.threadId, spec, input.secrets, abort.signal, input.principal ?? ""));
+    this.ctx.waitUntil(this.execute(input.threadId, spec, input.secrets, abort.signal, input.principal ?? "", input.network ?? { mode: "open" }));
+  }
+
+  /**
+   * A request of the running task that a limited network refused (see SandboxEgress): one line in its
+   * terminal per host, so people see what to allow.
+   */
+  async egressBlocked(host: string): Promise<void> {
+    const refused = this.refused;
+    if (!refused || refused.hosts.has(host) || refused.hosts.size >= MAX_BLOCKED_SHOWN) return;
+    refused.hosts.add(host);
+    refused.out.push({
+      type: "log",
+      stream: "system",
+      text: `Network: refused a request to ${host}, which this project's cloud sandbox may not reach (Settings › Models › Cloud sandbox internet).`,
+    });
   }
 
   /** Starts the container ahead of a task, while the thread still prepares the turn, so the task finds it running. */
-  async warm(): Promise<void> {
+  async warm(threadId = "", network: CloudNetwork = { mode: "open" }): Promise<void> {
     const container = this.ctx.container;
     if (!container || container.running || this.starting || this.current) return;
     const started = Date.now();
-    await this.startOnce(container)
+    // The task's own hosts (this server) are added when it starts; the intercept is replaced then.
+    await this.startOnce(container, network.mode === "limited" ? { threadId, hosts: [] } : null)
       .then(() => console.log(`sandbox: warmed in ${clock(Date.now() - started)}`))
       .catch((err) => console.warn("sandbox: warming up failed", err));
   }
@@ -170,9 +195,11 @@ export class Sandbox extends DurableObject<Env> {
     await this.ctx.storage.deleteAll();
   }
 
-  private async execute(threadId: string, spec: TaskSpec, secrets: Record<string, string>, signal: AbortSignal, principal: string) {
+  private async execute(threadId: string, spec: TaskSpec, secrets: Record<string, string>, signal: AbortSignal, principal: string, network: CloudNetwork) {
     const harness = HARNESSES[spec.harness];
     const out = await this.outbox(threadId, spec.taskId);
+    const limited = network.mode === "limited" ? { threadId, hosts: allowedHosts(network, spec) } : null;
+    this.refused = limited ? { out, hosts: new Set() } : null;
     let done: RunnerEvent;
     try {
       const opening = Date.now();
@@ -191,18 +218,34 @@ export class Sandbox extends DurableObject<Env> {
         await this.ctx.container.destroy();
         out.push({ type: "log", stream: "system", text: "Starting a fresh sandbox: this turn works for someone else than the last one." });
       }
+      // Internet access is fixed when a container starts: one started for the other mode starts again.
+      if (this.ctx.container?.running && !this.starting && ((await this.ctx.storage.get<string>(NETWORK_KEY)) ?? "open") !== (limited ? "limited" : "open")) {
+        await this.ctx.container.destroy();
+        out.push({ type: "log", stream: "system", text: "Starting a fresh sandbox: the project's cloud sandbox internet setting changed." });
+      }
       const state = this.starting ? "warming up" : this.ctx.container?.running ? "already running" : "new";
-      const container = await this.container(signal);
+      let container = await this.container(signal, limited);
+      if (((await this.ctx.storage.get<string>(NETWORK_KEY)) ?? "open") !== (limited ? "limited" : "open")) {
+        // A warm-up started it for the other mode.
+        await container.destroy();
+        container = await this.container(signal, limited);
+      }
+      if (limited) {
+        // This task's own hosts too; registering the intercept again replaces it in the running container.
+        await this.intercept(container, limited);
+        out.push({ type: "log", stream: "system", text: `Limited internet: only ${limited.hosts.length} allowed hosts can be reached.` });
+      }
       await this.ctx.storage.put(PRINCIPAL_KEY, principal);
       const start = state !== "already running" && this.lastStart ? `, first command after ${clock(this.lastStart.ms)} and ${this.lastStart.tries} tries` : "";
       out.push({ type: "log", stream: "system", text: `Sandbox ready (${state}${start})`, ms: Date.now() - opening });
       const run: StoredRun = { taskId: spec.taskId, threadId, harness: spec.harness, timeoutSec: spec.timeoutSec, deadline: Date.now() + spec.timeoutSec * 1000, lines: 0 };
-      const started = await execWhenReady(container, ["bash", "-c", START_SCRIPT], {
+      const started = await execWhenReady(container, ["bash", "-c", limited ? EGRESS_WAIT + START_SCRIPT : START_SCRIPT], {
         env: {
           HOME: SANDBOX_HOME,
           CI: "1",
           GIT_TERMINAL_PROMPT: "0",
           ...taskEnv(spec, harness),
+          ...(limited && EGRESS_ENV),
           ...secrets,
           MYREL_TASK_SCRIPT: taskScript(),
           MYREL_SCRUB_JS: SCRUB_JS,
@@ -220,6 +263,7 @@ export class Sandbox extends DurableObject<Env> {
       const message = signal.aborted ? "Cancelled." : err instanceof Error ? err.message : String(err);
       done = { type: "done", ok: false, error: message.slice(0, 4000) };
     }
+    this.refused = null;
     await this.settle(spec.taskId, out, done);
   }
 
@@ -384,36 +428,47 @@ export class Sandbox extends DurableObject<Env> {
   }
 
   /** The running container, started from the image on first use. */
-  private async container(signal: AbortSignal): Promise<Container> {
+  private async container(signal: AbortSignal, limited: Limited | null = null): Promise<Container> {
     const container = this.ctx.container;
     if (!container) throw new Error("The sandbox container is not configured on this server.");
     // A warm-up already starting it: wait for that rather than starting it again.
     if (this.starting) await abortable(this.starting.catch(() => {}), signal);
     if (container.running) return container;
-    await abortable(this.startOnce(container), signal);
+    await abortable(this.startOnce(container, limited), signal);
     return container;
   }
 
-  private startOnce(container: Container): Promise<void> {
-    const start = this.startFrom(container).finally(() => {
+  /** Sends every HTTP and HTTPS request of the container through SandboxEgress, which allows `limited.hosts` only. */
+  private async intercept(container: Container, limited: Limited) {
+    const handler = this.ctx.exports.SandboxEgress({ props: limited });
+    await container.interceptAllOutboundHttp(handler);
+    await container.interceptOutboundHttps("*", handler);
+  }
+
+  private startOnce(container: Container, limited: Limited | null = null): Promise<void> {
+    const start = this.startFrom(container, limited).finally(() => {
       if (this.starting === start) this.starting = null;
     });
     this.starting = start;
     return start;
   }
 
-  private async startFrom(container: Container) {
+  private async startFrom(container: Container, limited: Limited | null) {
     if (container.running) await container.destroy();
     // A new container has run nobody's task yet.
     await this.ctx.storage.delete(PRINCIPAL_KEY);
+    // Limited: no Internet but what the intercept lets through. It is registered before start, so the
+    // CA the HTTPS intercept signs with is there when the entrypoint adds it to the trust store.
+    if (limited) await this.intercept(container, limited);
+    await this.ctx.storage.put(NETWORK_KEY, limited ? "limited" : "open");
     const image = container.images[IMAGE];
     if (!image) throw new Error("This server's sandbox image is missing. Its admin needs to deploy with `wrangler deploy` (see containers in wrangler.jsonc).");
     const started = Date.now();
     container.start({
       image,
-      entrypoint: ENTRYPOINT,
-      // Coding agents need the package registries, git hosts and the model API.
-      enableInternet: true,
+      entrypoint: limited ? EGRESS_ENTRYPOINT : ENTRYPOINT,
+      // Coding agents need the package registries, git hosts and the model API: open, or through the intercept.
+      enableInternet: !limited,
       instance: (this.env.SANDBOX_INSTANCE_TYPE || "standard-1") as ContainerStartupOptions["instance"],
     });
     await container.setInactivityTimeout(IDLE_MS);
@@ -424,6 +479,9 @@ export class Sandbox extends DurableObject<Env> {
     console.log(`sandbox: started in ${clock(this.lastStart.ms)} after ${this.lastStart.tries} tries`);
   }
 }
+
+/** A limited network: the thread, and every host its sandbox may reach (see SandboxEgress). */
+type Limited = { threadId: string; hosts: string[] };
 
 /** A task's events on their way to the thread (see `Sandbox.outbox`). */
 type Outbox = {

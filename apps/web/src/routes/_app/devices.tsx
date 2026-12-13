@@ -6,6 +6,7 @@ import { createFileRoute, useBlocker } from "@tanstack/react-router";
 import { ChevronLeft, Folder, FolderPlus, MonitorSmartphone, Plus, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ClaudeAccounts } from "../../components/claude-accounts";
+import { CliUpdate, cliUpdating } from "../../components/cli-update";
 import { FolderPicker, folderPickerBlocker } from "../../components/folder-picker";
 import { NavToggle } from "../../components/shell/shell";
 import { RunnerSettingsPanel, RunnerUpdate, updating } from "../../components/runner-settings";
@@ -59,7 +60,7 @@ function DevicesPage() {
   // While the pairing steps are open, watch for the new computer to appear; during an update, for how it goes.
   const { data, isPending } = useQuery({
     ...runnerListQuery,
-    refetchInterval: (query) => (pairing || query.state.data?.runners.some(updating) ? 3000 : 15_000),
+    refetchInterval: (query) => (pairing || query.state.data?.runners.some((r) => updating(r) || r.clis.some((c) => cliUpdating(c.update))) ? 3000 : 15_000),
   });
   const runners = data?.runners ?? [];
   const latest = data?.latestVersion ?? null;
@@ -312,7 +313,7 @@ function RunnerDetail({
         {tab === "overview" && <Overview runner={runner} />}
         {tab === "clis" && (
           <>
-            <CliList runner={runner} />
+            <CliList runner={runner} extra={(cli) => <CliUpdate runner={runner} cli={cli} />} />
             <ClaudeAccounts runner={runner} onSettingsDirty={onSettingsDirty} />
           </>
         )}
