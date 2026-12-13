@@ -72,7 +72,8 @@ function NewOrg() {
         return await api.createOrg({ name, slug });
       } catch (err) {
         // Someone has the address already: a short suffix makes it the new one's own.
-        if (!(err instanceof ApiError) || err.status !== 400 || !/slug/i.test(err.message)) throw err;
+        const code = err instanceof ApiError ? (err.body as { code?: unknown } | null)?.code : null;
+        if (code !== "ORGANIZATION_ALREADY_EXISTS" && code !== "ORGANIZATION_SLUG_ALREADY_TAKEN") throw err;
         return api.createOrg({ name, slug: `${slug}-${crypto.randomUUID().slice(0, 4)}` });
       }
     },

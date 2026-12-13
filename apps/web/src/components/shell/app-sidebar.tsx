@@ -118,9 +118,10 @@ function SidebarTop({ pathname }: { pathname: string }) {
   useEffect(() => {
     // Only when the open project changes, so picking another scope while one is open is not undone.
     const project = current ? projects.find((p) => p.id === current) : undefined;
-    if (!project || followed.current === current) return;
+    // Waits for the organizations too: without them there is no scope to switch.
+    if (!project || orgs.length === 0 || followed.current === current) return;
     followed.current = current;
-    if (orgs.length > 0 && scopeOf(project) !== scope) setScope(scopeOf(project));
+    if (scopeOf(project) !== scope) setScope(scopeOf(project));
   }, [current, projects, orgs.length, scope, setScope]);
 
   if (orgs.length === 0) {
