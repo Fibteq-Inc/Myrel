@@ -319,28 +319,48 @@ export type ApprovalMessage = { id: string; threadId: string | null; authorKind:
  * Whether `m` lets a research start without its card, on its author's own key: a person's message,
  * in this thread or the project chat it came from, by the person the thread works for (so never
  * another member's words, nor the agent's own), from the last day, not used for a research before.
- * A budget above the default must be one the message names. Returns the approver, or why not.
+ * It must be their latest word: their newest message in the thread, or the project chat message
+ * that started it while they have written nothing in the thread yet. A thread that read text from
+ * outside the project always asks on the card. A budget above the default must be one the message
+ * names in dollars. Returns the approver, or why not.
  */
 export function approvedStart(
   m: ApprovalMessage | null,
-  ctx: { threadId: string; requester: string | null; used: string[]; budgetCents: number; now?: number },
+  ctx: {
+    threadId: string;
+    requester: string | null;
+    used: string[];
+    budgetCents: number;
+    now?: number;
+    /** The thread has read text from outside the project (see markExternal). */
+    external?: boolean;
+    /** The id of the requester's newest message in the thread, null when they wrote none there. */
+    latest?: string | null;
+  },
 ): { approver: string } | { refused: string } {
+  if (ctx.external) return { refused: "this thread has read text from outside the project, so a person starts it on the card" };
   if (!m) return { refused: "no message with that id" };
   if (m.authorKind !== "user") return { refused: "it is not a person's message" };
   if (m.threadId !== null && m.threadId !== ctx.threadId) return { refused: "it is in another thread" };
   if (!ctx.requester || m.authorId !== ctx.requester) return { refused: "only the person this thread works for can start a research without its card" };
   if ((ctx.now ?? Date.now()) - Date.parse(m.createdAt) > RESEARCH_APPROVAL_MAX_AGE_SEC * 1000) return { refused: "the message is more than a day old" };
   if (ctx.used.includes(m.id)) return { refused: "that message already started a research" };
+  if (ctx.latest !== undefined && (m.threadId === null ? ctx.latest !== null : ctx.latest !== m.id)) {
+    return { refused: "it is not the person's latest message here" };
+  }
   if (ctx.budgetCents > RESEARCH_DEFAULT_BUDGET_USD * 100 && !namesAmount(m.body, ctx.budgetCents)) {
     return { refused: `a budget above ${RESEARCH_DEFAULT_BUDGET_USD} USD needs the person to name it` };
   }
   return { approver: m.authorId };
 }
 
-/** Whether a message names this dollar amount ("20", "20 USD", "$20", "20,50"). */
+/** Whether a message names this dollar amount as one ("20 USD", "$20", "20,50 dolar"); a bare number is not one. */
 export function namesAmount(body: string, cents: number): boolean {
-  for (const match of body.matchAll(/\d+(?:[.,]\d{1,2})?/g)) {
-    if (Math.round(Number(match[0].replace(",", ".")) * 100) === cents) return true;
+  const amount = String.raw`(\d+(?:[.,]\d{1,2})?)`;
+  const dollars = new RegExp(String.raw`\$\s?${amount}|${amount}\s?(?:\$|usd\b|dolar|dollars?\b)`, "gi");
+  for (const match of body.matchAll(dollars)) {
+    const value = match[1] ?? match[2]!;
+    if (Math.round(Number(value.replace(",", ".")) * 100) === cents) return true;
   }
   return false;
 }
