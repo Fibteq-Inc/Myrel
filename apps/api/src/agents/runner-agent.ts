@@ -832,7 +832,7 @@ export class RunnerAgent extends Agent<Env> {
 
   /**
    * Where a coordinator turn reports: the project it works for, or the person's home coordinator
-   * (project id homeUsageId(userId), which no project has).
+   * (project id homeUsageId(name of the home coordinator), which no project has).
    */
   private async project(task: TaskRow): Promise<{
     coordinatorCliUsage(taskId: string, usage: CliUsage): void | Promise<void>;

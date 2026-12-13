@@ -1,6 +1,8 @@
 import { HomeAgentInput, type HomeCard, HomeCardPick, HomeForwardSend, HomePost, HomeSummarySettings, type HomeThreadPeek, HomeThreadPost, MessageId, SEARCH_MAX, SEARCH_MIN } from "@myrel/protocol";
 import { getAgentByName } from "agents";
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
+import { homeAgentName } from "../home/scope";
+import { orgRole } from "../orgs/access";
 import { homeSettings, saveHomeAgent, saveHomeSummary } from "../home/settings";
 import { type AppEnv, requireUser } from "../middleware";
 import { blockedIds } from "../moderation";
@@ -16,17 +18,30 @@ function knownZone(timeZone: string): boolean {
   }
 }
 
+/**
+ * The home coordinator of the scope the apps' org switcher picked (home/scope.ts): `?org=<id>` for an
+ * organization the person is in, else their own projects'. Null for an organization they are not in.
+ */
+async function homeOf(c: Context<AppEnv>) {
+  const userId = c.get("user").id;
+  const org = c.req.query("org");
+  if (!org || org === "personal") return getAgentByName(c.env.HOME_AGENT, userId);
+  if (!(await orgRole(c.env, org, userId))) return null;
+  return getAgentByName(c.env.HOME_AGENT, homeAgentName(userId, org));
+}
+
 /** Projects whose open cards the home page asks for at once; each wakes that project's object. */
 const CARD_PROJECTS = 20;
 
 /**
  * Mounted at /api/home: the signed-in person's home coordinator (its chat, forward cards and settings)
- * and the cards waiting for them across their projects.
+ * and the cards waiting for them across their projects. The chat routes take `?org=` (homeOf).
  */
 export const homeRoutes = new Hono<AppEnv>()
   .use(requireUser)
   .get("/", async (c) => {
-    const home = await getAgentByName(c.env.HOME_AGENT, c.get("user").id);
+    const home = await homeOf(c);
+    if (!home) return c.json({ error: "not_found" }, 404);
     const before = Number(c.req.query("before"));
     // `since`: down to that message, for a jump to one not loaded yet (the strip, search).
     const since = Number(c.req.query("since"));
@@ -38,37 +53,43 @@ export const homeRoutes = new Hono<AppEnv>()
   })
   // The strip beside the home chat: the person's messages, loaded or not.
   .get("/outline", async (c) => {
-    const home = await getAgentByName(c.env.HOME_AGENT, c.get("user").id);
+    const home = await homeOf(c);
+    if (!home) return c.json({ error: "not_found" }, 404);
     return c.json(await home.outline());
   })
   // Search inside the home chat, loaded or not.
   .get("/search", async (c) => {
     const q = (c.req.query("q") ?? "").trim();
     if (q.length < SEARCH_MIN || q.length > SEARCH_MAX) return c.json({ error: "invalid_input" }, 400);
-    const home = await getAgentByName(c.env.HOME_AGENT, c.get("user").id);
+    const home = await homeOf(c);
+    if (!home) return c.json({ error: "not_found" }, 404);
     return c.json(await home.search(q));
   })
   .post("/messages", async (c) => {
     const input = HomePost.safeParse(await c.req.json().catch(() => null));
     if (!input.success) return c.json({ error: "invalid_input", issues: input.error.issues }, 400);
-    const home = await getAgentByName(c.env.HOME_AGENT, c.get("user").id);
+    const home = await homeOf(c);
+    if (!home) return c.json({ error: "not_found" }, 404);
     const posted = await home.post(input.data);
     if (!posted.ok) return c.json({ error: "cannot_send", message: posted.error }, 409);
     return c.json(posted.chat);
   })
   .post("/retry", async (c) => {
-    const home = await getAgentByName(c.env.HOME_AGENT, c.get("user").id);
+    const home = await homeOf(c);
+    if (!home) return c.json({ error: "not_found" }, 404);
     return c.json(await home.retryTurn());
   })
   .post("/ask-server", async (c) => {
-    const home = await getAgentByName(c.env.HOME_AGENT, c.get("user").id);
+    const home = await homeOf(c);
+    if (!home) return c.json({ error: "not_found" }, 404);
     return c.json(await home.askServer());
   })
   .post("/forwards/:messageId/send", async (c) => {
     const id = MessageId.safeParse(c.req.param("messageId"));
     const input = HomeForwardSend.safeParse(await c.req.json().catch(() => ({})));
     if (!id.success || !input.success) return c.json({ error: "invalid_input" }, 400);
-    const home = await getAgentByName(c.env.HOME_AGENT, c.get("user").id);
+    const home = await homeOf(c);
+    if (!home) return c.json({ error: "not_found" }, 404);
     const sent = await home.sendForward(id.data, input.data);
     if (!sent.ok) return c.json({ error: "cannot_send", message: sent.error }, 409);
     return c.json(sent.chat);
@@ -76,11 +97,13 @@ export const homeRoutes = new Hono<AppEnv>()
   .post("/forwards/:messageId/dismiss", async (c) => {
     const id = MessageId.safeParse(c.req.param("messageId"));
     if (!id.success) return c.json({ error: "invalid_input" }, 400);
-    const home = await getAgentByName(c.env.HOME_AGENT, c.get("user").id);
+    const home = await homeOf(c);
+    if (!home) return c.json({ error: "not_found" }, 404);
     return c.json(await home.dismissForward(id.data));
   })
   .post("/summary", async (c) => {
-    const home = await getAgentByName(c.env.HOME_AGENT, c.get("user").id);
+    const home = await homeOf(c);
+    if (!home) return c.json({ error: "not_found" }, 404);
     return c.json(await home.writeSummary());
   })
   // Cards waiting for people in the person's projects, oldest first. Only projects that say something
@@ -144,7 +167,7 @@ export const homeRoutes = new Hono<AppEnv>()
     const saved = await saveHomeAgent(c.env, userId, input.data);
     if (!saved.ok) return c.json({ error: "invalid_input", message: saved.error }, 400);
     // A question waiting for the old computer gets another look with the new setting.
-    await (await getAgentByName(c.env.HOME_AGENT, userId)).retryTurn();
+    await (await homeOf(c))?.retryTurn();
     return c.json(await homeSettings(c.env, userId));
   })
   .put("/settings/summary", async (c) => {

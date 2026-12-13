@@ -1407,24 +1407,36 @@ export class ApiClient {
 
   // --- home coordinator ---
 
+  /**
+   * Whose projects the home chat covers, as the app's org switcher picked: an organization's id, or
+   * null for the person's own (the server keeps one home coordinator per scope). Set by the app.
+   */
+  homeScope: string | null = null;
+
+  /** A home chat path, with the scope the server's home coordinator is picked by. */
+  private homePath(path: string, query = new URLSearchParams()) {
+    if (this.homeScope) query.set("org", this.homeScope);
+    const qs = query.toString();
+    return `${path}${qs ? `?${qs}` : ""}`;
+  }
+
   /** The person's home chat; before: a page of older messages ending before that point. */
   homeChat(before?: number, since?: number) {
     const query = new URLSearchParams();
     if (before) query.set("before", String(before));
     // since: down to that message, for a jump to one not loaded yet.
     if (since) query.set("since", String(since));
-    const qs = query.toString();
-    return this.request<HomeChat & { before: number | null }>(`/api/home${qs ? `?${qs}` : ""}`);
+    return this.request<HomeChat & { before: number | null }>(this.homePath("/api/home", query));
   }
 
   /** The strip beside the home chat: the person's messages, loaded or not. */
   homeOutline() {
-    return this.request<ConversationOutline>("/api/home/outline");
+    return this.request<ConversationOutline>(this.homePath("/api/home/outline"));
   }
 
   /** Search inside the home chat, loaded or not. */
   searchHome(query: string) {
-    return this.request<ConversationSearch>(`/api/home/search?q=${encodeURIComponent(query)}`);
+    return this.request<ConversationSearch>(this.homePath("/api/home/search", new URLSearchParams({ q: query })));
   }
 
   /**
@@ -1432,31 +1444,31 @@ export class ApiClient {
    * coordinator; `attachments` are paths of files already uploaded to that project.
    */
   postHome(body: string, mention?: HomePost["mention"], attachments: string[] = []) {
-    return this.request<HomeChat>("/api/home/messages", {
+    return this.request<HomeChat>(this.homePath("/api/home/messages"), {
       method: "POST",
       body: { body, ...(mention && { mention }), ...(attachments.length && { attachments }) },
     });
   }
 
   retryHome() {
-    return this.request<HomeChat>("/api/home/retry", { method: "POST", body: {} });
+    return this.request<HomeChat>(this.homePath("/api/home/retry"), { method: "POST", body: {} });
   }
 
   /** While the question waits for the computer: answers it once with the server's model. */
   askHomeServer() {
-    return this.request<HomeChat>("/api/home/ask-server", { method: "POST", body: {} });
+    return this.request<HomeChat>(this.homePath("/api/home/ask-server"), { method: "POST", body: {} });
   }
 
   sendHomeForward(messageId: string, input: HomeForwardSend = {}) {
-    return this.request<HomeChat>(`/api/home/forwards/${encodeURIComponent(messageId)}/send`, { method: "POST", body: input });
+    return this.request<HomeChat>(this.homePath(`/api/home/forwards/${encodeURIComponent(messageId)}/send`), { method: "POST", body: input });
   }
 
   dismissHomeForward(messageId: string) {
-    return this.request<HomeChat>(`/api/home/forwards/${encodeURIComponent(messageId)}/dismiss`, { method: "POST", body: {} });
+    return this.request<HomeChat>(this.homePath(`/api/home/forwards/${encodeURIComponent(messageId)}/dismiss`), { method: "POST", body: {} });
   }
 
   writeHomeSummary() {
-    return this.request<HomeChat>("/api/home/summary", { method: "POST", body: {} });
+    return this.request<HomeChat>(this.homePath("/api/home/summary"), { method: "POST", body: {} });
   }
 
   /** Cards waiting for people across the person's projects, oldest first. */
@@ -1483,7 +1495,7 @@ export class ApiClient {
   }
 
   setHomeAgent(input: HomeAgentInput) {
-    return this.request<HomeSettings>("/api/home/settings/agent", { method: "PUT", body: input });
+    return this.request<HomeSettings>(this.homePath("/api/home/settings/agent"), { method: "PUT", body: input });
   }
 
   setHomeSummary(input: HomeSummarySettings) {
