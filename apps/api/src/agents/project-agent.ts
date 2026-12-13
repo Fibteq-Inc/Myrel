@@ -2287,13 +2287,16 @@ export class ProjectAgent extends Agent<Env> {
     return this.env.DEFAULT_TIMEZONE || "UTC";
   }
 
-  /** The coordinator's routine tools. Routines agents create are credited to "agent". */
-  private routineHost(threadId: string | null): RoutineHost {
+  /**
+   * The coordinator's routine tools. Routines agents create are credited to "agent"; those of a
+   * coordinator turn run by a person's CLI to that person (`by`), since they decided what it says.
+   */
+  private routineHost(threadId: string | null, by = "agent"): RoutineHost {
     return {
       listRoutines: () => this.listRoutines(),
-      createRoutine: (input) => this.createRoutine(input, "agent"),
-      // A prompt or target the coordinator rewrites is the agent's from then on, not a member's.
-      updateRoutine: (id, patch) => this.updateRoutine(id, patch, "agent"),
+      createRoutine: (input) => this.createRoutine(input, by),
+      // A prompt or target the coordinator rewrites is its author's from then on, not a member's.
+      updateRoutine: (id, patch) => this.updateRoutine(id, patch, by),
       setPaused: (id, paused) => this.updateRoutine(id, { paused }),
       deleteRoutine: (id) => this.deleteRoutine(id),
       defaultTimezone: this.defaultTimezone(),
@@ -3156,12 +3159,14 @@ export class ProjectAgent extends Agent<Env> {
       // Which part of the prompt grows, turn by turn; the cached share of each call is in usage_events.
       console.log("coordinator prompt", JSON.stringify({ project: this.name, total: prompt.length, sections: promptSections(prompt) }));
       // The same tools either way; each way of working counts its own usage for the messages it posts.
-      const tools = (meter: StatsMeter) => [
-        ...coordinatorTools(this.coordinatorHost(meter, this.followUpFor(inbox), questions, reacted, this.startedFor(inbox), askClis, this.homeAsks(inbox), turnGoal), this.knowledgeHost({ kind: "agent", id: COORDINATOR_ID }), {
-          onlyThreadUpdates,
-          stalled,
-        }),
-        ...(onlyThreadUpdates ? [] : routineTools(this.routineHost(null))),
+      // `operator`: the person whose computer runs the turn's CLI (see coordinatorHost).
+      const tools = (meter: StatsMeter, operator: string | null = null) => [
+        ...coordinatorTools(
+          this.coordinatorHost(meter, this.followUpFor(inbox), questions, reacted, this.startedFor(inbox), askClis, this.homeAsks(inbox), turnGoal, operator),
+          this.knowledgeHost({ kind: "agent", id: COORDINATOR_ID }),
+          { onlyThreadUpdates, stalled },
+        ),
+        ...(onlyThreadUpdates ? [] : routineTools(this.routineHost(null, operator ?? "agent"))),
         ...(onlyThreadUpdates ? [] : goalTools(this.goalHost((body) => this.coordinatorPost(body, meter), finishable))),
       ];
       // Something to answer, which a turn that called no tool at all has surely missed (its CLI never reached Myrel).
@@ -3221,7 +3226,7 @@ export class ProjectAgent extends Agent<Env> {
   private async cliCoordinatorTurn(
     target: CoordinatorTarget,
     prompt: string,
-    tools: (meter: StatsMeter) => Tool[],
+    tools: (meter: StatsMeter, operator: string | null) => Tool[],
     expectsTools: boolean,
     requester: string | null,
   ): Promise<true | CoordinatorFallback> {
@@ -3238,7 +3243,8 @@ export class ProjectAgent extends Agent<Env> {
     const taskId = createId("task");
     let calls = 0;
     let acted = false;
-    const wrapped = tools(meter).map(
+    // Whoever runs the CLI decides what its tools do, so what they start or send works for that person.
+    const wrapped = tools(meter, target.by).map(
       (t): Tool => ({
         ...t,
         run: async (input) => {
@@ -3493,7 +3499,15 @@ export class ProjectAgent extends Agent<Env> {
      * the goal woke it). A thread for it starts only while that same goal is still the open one.
      */
     turnGoal: { createdAt: string; createdBy: string; clis: string[]; auto: boolean } | null = null,
+    /**
+     * The person whose computer runs this turn's CLI (ProjectSettings.coordinator), null with the
+     * server's model. They control what its tools say, so every thread it starts works for them and
+     * every note it sends a thread goes as their ask (forwarded, see ThreadWake): a thread working for
+     * someone else holds it for a turn of its own, which then works for this person.
+     */
+    operator: string | null = null,
   ): CoordinatorHost {
+    const byOperator = operator ? ({ forwardedFor: operator } as const) : {};
     // Built on the first search of the turn: most turns never search.
     let search: ReturnType<ProjectAgent["threadSearch"]> | null = null;
     const threadSearch = () => (search ??= this.threadSearch());
@@ -3554,7 +3568,7 @@ export class ProjectAgent extends Agent<Env> {
         relayInThread(relay, ack || relayLine("brief", brief));
         const agent = await getAgentByName(this.env.THREAD_AGENT, thread.id);
         // A thread carrying the goal on works for the person who set it, whoever else asked this turn.
-        await agent.start({ projectId: this.name, threadId: thread.id, brief, actor: forGoal && turnGoal ? turnGoal.createdBy : startedFor });
+        await agent.start({ projectId: this.name, threadId: thread.id, brief, actor: operator ?? (forGoal && turnGoal ? turnGoal.createdBy : startedFor) });
         return thread;
       },
       findDuplicate: (messageId) => this.findDuplicateThread(messageId),
@@ -3578,7 +3592,13 @@ export class ProjectAgent extends Agent<Env> {
         relayInThread({ kind, threadId, note }, relayLine(kind, note));
         if (kind === "follow_up") this.linkHomeAsks(homeAsks, threadId);
         // A forwarded ask works for whoever asked it; an answer to the thread's own request changes nothing.
-        const wake = { kind: "coordinator", note, reopened, ...(kind === "follow_up" && forwardedFor !== undefined && { forwardedFor }) } as const;
+        const wake = {
+          kind: "coordinator",
+          note,
+          reopened,
+          ...(kind === "follow_up" && forwardedFor !== undefined && { forwardedFor }),
+          ...byOperator,
+        } as const;
         if (interrupt) return (await getAgentByName(this.env.THREAD_AGENT, threadId)).coordinatorInterrupt(wake);
         await this.wakeThread(threadId, wake);
       },
@@ -3592,6 +3612,7 @@ export class ProjectAgent extends Agent<Env> {
           kind: "coordinator",
           note: `The coordinator answered your question "${taken.question}" from what the project already settles: ${answer} (source: ${source}). Carry on with it; people see the answer in the thread and can still change it there.`,
           answered: questionId,
+          ...byOperator,
         });
       },
       askPerson: async (questionId, note) => {
@@ -3627,7 +3648,7 @@ export class ProjectAgent extends Agent<Env> {
         // Waking a thread that waited on a note moves a standing goal along as much as starting one.
         this.coordinatorWork++;
         relayInThread({ kind: "relay", threadId: to.id, fromThreadId: from.id, note }, relayLine("relay", note, from.title));
-        const wake = { kind: "coordinator", note: `From the "${from.title}" thread: ${note}` } as const;
+        const wake = { kind: "coordinator", note: `From the "${from.title}" thread: ${note}`, ...byOperator } as const;
         if (interrupt) return (await getAgentByName(this.env.THREAD_AGENT, to.id)).coordinatorInterrupt(wake);
         await this.wakeThread(to.id, wake);
       },
@@ -4064,7 +4085,8 @@ export type ThreadWake =
     }
   /**
    * forwardedFor: set when the note forwards a person's ask from the project chat: who asked (see
-   * ProjectAgent.forwardedFor), or null when that is not one known person.
+   * ProjectAgent.forwardedFor), or null when that is not one known person. A coordinator turn run by
+   * a person's CLI sets it to that person on every note it sends (see coordinatorHost's operator).
    */
   /** answered: the note answers the agent's question with this id (answer_question). */
   | { kind: "coordinator"; note: string; reopened?: boolean; forwardedFor?: string | null; answered?: string }
