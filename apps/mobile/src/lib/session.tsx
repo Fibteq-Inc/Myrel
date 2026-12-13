@@ -7,6 +7,7 @@ import {
   type SessionUser,
   saveServer,
   tokenStoreFor,
+  trustedDeviceStoreFor,
 } from "@myrel/client";
 import type { ServerInfo } from "@myrel/protocol";
 import { createContext, type ReactNode, use, useCallback, useEffect, useMemo, useState } from "react";
@@ -20,6 +21,7 @@ export function createApi(server: string) {
   return new ApiClient({
     baseUrl: server,
     tokens: tokenStoreFor(platform, server),
+    trustedDevice: trustedDeviceStoreFor(platform, server),
     headers: { origin: "myrel://" },
     credentials: "omit",
   });
