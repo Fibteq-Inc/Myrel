@@ -115,7 +115,7 @@ import {
   reviewTitle,
 } from "../checks/review";
 import { CheckReport, CheckVerdict, judgeCheck } from "../checks/verdict";
-import { canUseSandbox } from "../extensions";
+import { canUseSandbox, type RunningTurn } from "../extensions";
 import { revokeInstallationToken } from "../github/app";
 import { listRepoFiles, readRepoFile } from "../github/files";
 import {
@@ -160,7 +160,19 @@ import { getWorkspace, projectFolderMode, runnerBrowser, runnerHasFeature, setWo
 import { projectCloudNetwork } from "../sandbox/egress";
 import { cloudHarness, localBackend, localCanceller, localGithubToken, ownsComputer, projectCloudCli, projectGithubSecrets, sandboxBackend, type TaskPlace, taskGithubTokens, taskPlace } from "../sandbox/backend";
 import { readWorkspace, threadWorkspace, type WorkspaceView } from "../sandbox/workspace";
-import { markSandboxActive, recordSandboxRun, recordTaskUsage, recordTurn, taskCostMicros, taskRuntime, turnFigures, type TurnRow } from "../usage";
+import {
+  markSandboxActive,
+  recordLateModelCall,
+  recordSandboxRun,
+  recordTaskUsage,
+  recordTurn,
+  releaseSandboxActive,
+  taskCostMicros,
+  taskRuntime,
+  turnFigures,
+  type TurnRow,
+  updateSandboxSpend,
+} from "../usage";
 import { personReviewModels, projectCliModels, resolveReviewModel, resolveTaskModel } from "../task-model";
 import { UNVERIFIED_MESSAGE, userVerified } from "../verification";
 import {
@@ -1090,6 +1102,8 @@ export class ThreadAgent extends Agent<Env> {
     // People's messages up to here are this turn's; any after it show as waiting for the agent.
     await project.updateThread(threadId, { status: "working", seenSeq: Number(this.getMeta("last_seen_seq") ?? 0) });
     await project.setActivity(threadId, true);
+    // Whether a cloud turn holds its place in sandbox_active (see markSandboxActive).
+    let reserved = false;
     try {
       const mcpPath = `/api/agent-mcp/${threadId}`;
       const connectors = await this.turnConnectors(place, input.requester);
@@ -1186,7 +1200,11 @@ export class ThreadAgent extends Agent<Env> {
       } else {
         // The sandbox costs the service and holds the project's tokens: not for an address nobody has shown is theirs.
         if (input.requester && !(await userVerified(this.env, input.requester))) throw new Error(UNVERIFIED_MESSAGE);
-        const allowed = await canUseSandbox(this.env, projectId);
+        // Its place among the turns running at once is taken before the check, so turns starting
+        // together see each other; every way out before the turn is recorded gives it back.
+        await markSandboxActive(this.env.DB, { taskId, projectId, startedAt: new Date() });
+        reserved = true;
+        const allowed = await canUseSandbox(this.env, projectId, undefined, taskId);
         if (!allowed.ok) throw new Error(allowed.reason);
         const origin = publicOrigin;
         if (!origin) throw new Error("This server does not know its own address yet, so the sandbox cannot reach it. Its admin needs to set BETTER_AUTH_URL.");
@@ -1235,9 +1253,6 @@ export class ThreadAgent extends Agent<Env> {
         }
         await this.launch(stored(spec), backend.id, () => backend.start(spec, secrets), language);
         if (harness.note) await this.taskEvents(taskId, [{ type: "log", stream: "system", text: harness.note }]);
-        if (this.runningTask()?.id === taskId) {
-          await markSandboxActive(this.env.DB, { taskId, projectId, startedAt: new Date() }).catch((err) => console.error("sandbox active", err));
-        }
         if (!workspace && (this.env as Partial<Env>).WORKSPACES) {
           await this.taskEvents(taskId, [
             { type: "log", stream: "system", text: "This thread's workspace could not be opened, so this turn's work will not be saved for the next one." },
@@ -1249,6 +1264,7 @@ export class ThreadAgent extends Agent<Env> {
     } catch (err) {
       // Once recorded, launch() finished the run as failed and finishAgentTurn reported it.
       if (!this.sql<TaskRow>`SELECT * FROM tasks WHERE id = ${taskId}`[0]) {
+        if (reserved) await releaseSandboxActive(this.env.DB, taskId).catch((err) => console.error("sandbox active", err));
         await this.revokeGithub(taskId);
         if (place.kind === "local" && input.shared) await this.releaseFolder(place.workspace.runnerId);
         this.deleteMeta("agent_token");
@@ -1486,8 +1502,23 @@ export class ThreadAgent extends Agent<Env> {
    * a call that used tokens but has no price, counted so plan limits charge each such call). Callable over RPC.
    */
   async modelCall(taskId: string, call: ModelCallReport): Promise<void> {
-    if (call.costUsd === null && this.runningTask()?.id === taskId) this.setMeta(`unpriced_calls:${taskId}`, String(this.unpricedCalls(taskId) + 1));
+    const [row] = this.sql<TaskRow>`SELECT * FROM tasks WHERE id = ${taskId}`;
+    if (row?.status !== "running") {
+      // The turn's usage is recorded already (a stream that ended after it, say): this call gets its own row.
+      const model = row ? (JSON.parse(row.spec) as StoredSpec).model : undefined;
+      const { projectId, threadId } = this.ids();
+      const ctx = { projectId, threadId, taskId, provider: model?.provider ?? "unknown", model: model?.id ?? "unknown" };
+      const cost = call.costUsd === null ? null : Math.round(call.costUsd * 1_000_000);
+      await recordLateModelCall(this.env.DB, ctx, cost, call.ms).catch((err) => console.error("late model call", err));
+      return;
+    }
+    if (call.costUsd === null) this.setMeta(`unpriced_calls:${taskId}`, String(this.unpricedCalls(taskId) + 1));
     await this.taskEvents(taskId, [{ type: "usage", inputTokens: 0, outputTokens: 0, modelMs: call.ms, ...(call.costUsd !== null && { costUsd: call.costUsd }) }]);
+    // The account's other cloud turns count what this one spent so far (see canUseSandbox).
+    const running = this.runningTaskById(taskId);
+    if (running?.backend === "sandbox") {
+      await updateSandboxSpend(this.env.DB, taskId, this.turnUse(running)).catch((err) => console.error("sandbox spend", err));
+    }
   }
 
   /** Model calls of a cloud turn that could not be priced (see modelCall). */
@@ -4253,16 +4284,22 @@ export class ThreadAgent extends Agent<Env> {
 
   /** Why a running cloud turn must stop now (its plan's limits, counting the turn so far), or null. */
   private async overLimit(row: TaskRow): Promise<string | null> {
-    const spec = JSON.parse(row.spec) as StoredSpec;
-    const progress = JSON.parse(row.progress) as TaskProgress;
-    const modelMicros = (spec.model && taskCostMicros(this.env, spec.model.id, progress.usage)) || 0;
-    const seconds = Math.max(0, Math.round((Date.now() - Date.parse(row.created_at)) / 1000));
-    const unpricedCalls = this.unpricedCalls(row.id);
-    const check = await canUseSandbox(this.env, this.ids().projectId, { modelMicros, seconds, unpricedCalls }).catch((err) => {
+    const check = await canUseSandbox(this.env, this.ids().projectId, this.turnUse(row), row.id).catch((err) => {
       console.error("sandbox limit check", err);
       return { ok: true } as const;
     });
     return check.ok ? null : check.reason;
+  }
+
+  /** What a running cloud turn used so far (see RunningTurn). */
+  private turnUse(row: TaskRow): RunningTurn {
+    const spec = JSON.parse(row.spec) as StoredSpec;
+    const progress = JSON.parse(row.progress) as TaskProgress;
+    return {
+      modelMicros: (spec.model && taskCostMicros(this.env, spec.model.id, progress.usage)) || 0,
+      seconds: Math.max(0, Math.round((Date.now() - Date.parse(row.created_at)) / 1000)),
+      unpricedCalls: this.unpricedCalls(row.id),
+    };
   }
 
   private runningTask(): TaskRow | null {

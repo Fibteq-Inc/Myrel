@@ -4,6 +4,7 @@ import { userVerified } from "../../../apps/api/src/verification";
 import { endBilling } from "./account";
 import {
   activeSandboxes,
+  activeUse,
   freeBudgetMicros,
   freeSpendMicros,
   projectOwner,
@@ -85,7 +86,7 @@ export const billingExtensions: Extensions = {
       : refuse(`Your plan includes ${max} SSH ${max === 1 ? "server" : "servers"}. ${UPGRADE}, or remove a server you no longer use.`);
   },
 
-  async canUseSandbox(env, projectId, running) {
+  async canUseSandbox(env, projectId, running, taskId) {
     const project = await projectOwner(env.DB, projectId);
     if (!project) return OK;
     const standing = await standingOf(env, project.owner);
@@ -93,14 +94,14 @@ export const billingExtensions: Extensions = {
     if (!(await userVerified(env, project.owner))) return refuse(UNVERIFIED_OWNER);
     const unpriced = project.ownKey ? null : await unpricedModel(env, projectId);
     if (unpriced) return refuse(unpriced);
-    const usage = await usageOf(env, standing, project.owner);
-    // A running turn's use is not in the usage tables until it ends.
+    const [usage, others] = await Promise.all([usageOf(env, standing, project.owner), activeUse(env, standing, taskId)]);
+    // A running turn's use is not in the usage tables until it ends: this one's, and the account's other running turns'.
     const turnMicros = project.ownKey ? 0 : (running?.modelMicros ?? 0) + (running?.unpricedCalls ?? 0) * unpricedCallMicros(env);
-    usage.modelMicros += turnMicros;
-    usage.sandboxSeconds += running?.seconds ?? 0;
+    usage.modelMicros += turnMicros + others.modelMicros;
+    usage.sandboxSeconds += (running?.seconds ?? 0) + others.seconds;
     const { modelMicros, sandboxSeconds, concurrentSandboxes } = standing.limits;
     // Only a new turn waits for the others; a running one is already counted among them.
-    if (!running && concurrentSandboxes !== null && (await activeSandboxes(env, standing)) >= concurrentSandboxes) {
+    if (!running && concurrentSandboxes !== null && (await activeSandboxes(env, standing, Date.now(), taskId)) >= concurrentSandboxes) {
       return refuse(
         `Your plan runs ${concurrentSandboxes} cloud ${concurrentSandboxes === 1 ? "turn" : "turns"} at a time and that many are running. ` +
           `Wait for one to finish, upgrade your plan in Settings > Plan and billing, or connect a folder on your computer.`,
@@ -117,7 +118,7 @@ export const billingExtensions: Extensions = {
           `${UPGRADE}, or connect a folder on your computer to keep working there.`,
       );
     }
-    const turnSpend = turnMicros + (running?.seconds ?? 0) * SANDBOX_MICROS_PER_SECOND;
+    const turnSpend = turnMicros + others.modelMicros + ((running?.seconds ?? 0) + others.seconds) * SANDBOX_MICROS_PER_SECOND;
     if (unpaid(standing) && (await freeSpendMicros(env)) + turnSpend >= freeBudgetMicros(env)) {
       return refuse(`Free cloud sandbox time is used up for this month. ${UPGRADE}, or connect a folder on your computer.`);
     }

@@ -130,14 +130,37 @@ export async function usageOf(env: Env, standing: Standing, userId: string, now 
 /** Longest an agent turn runs (thread-agent's AGENT_TURN_SEC) plus slack: an older sandbox_active row was lost. */
 const ACTIVE_MAX_MS = 75 * 60 * 1000;
 
-/** Agent turns running in cloud sandboxes right now under a standing, pooled across its group. */
-export async function activeSandboxes(env: Env, standing: Standing, now = Date.now()): Promise<number> {
+/**
+ * Agent turns running in cloud sandboxes right now under a standing, pooled across its group. With
+ * `before`, a turn whose row is written already (see markSandboxActive): only the turns that took
+ * their place before it, so of turns starting at the same time exactly the first ones fit.
+ */
+export async function activeSandboxes(env: Env, standing: Standing, now = Date.now(), before?: string): Promise<number> {
   const row = await env.DB.prepare(
-    `SELECT COUNT(*) AS n FROM sandbox_active a WHERE a.billed_to IN (${GROUP}) AND a.started_at >= ?3`,
+    `SELECT COUNT(*) AS n FROM sandbox_active a LEFT JOIN sandbox_active me ON me.id = ?4
+     WHERE a.billed_to IN (${GROUP}) AND a.started_at >= ?3 AND a.id IS NOT ?4
+       AND (me.id IS NULL OR a.started_at < me.started_at OR (a.started_at = me.started_at AND a.id < me.id))`,
   )
-    .bind(standing.ownerId, standing.plan, now - ACTIVE_MAX_MS)
+    .bind(standing.ownerId, standing.plan, now - ACTIVE_MAX_MS, before ?? null)
     .first<{ n: number }>();
   return Number(row?.n ?? 0);
+}
+
+/**
+ * What the group's cloud turns still running (but `except`) used so far, not yet in the usage
+ * tables: model spend on the service's keys (each unpriced call at its fallback) and sandbox time.
+ */
+export async function activeUse(env: Env, standing: Standing, except?: string, now = Date.now()): Promise<{ modelMicros: number; seconds: number }> {
+  // A project gone since counts as on the service's key, as its usage rows do.
+  const row = await env.DB.prepare(
+    `SELECT COALESCE(SUM(CASE WHEN k.owner_id IS NULL THEN a.model_micros + a.unpriced_calls * ?5 ELSE 0 END), 0) AS micros,
+       COALESCE(SUM(MAX(0, ?6 - a.started_at)), 0) AS ms
+     FROM sandbox_active a LEFT JOIN projects p ON p.id = a.project_id LEFT JOIN api_keys k ON k.id = p.llm_key_id
+     WHERE a.billed_to IN (${GROUP}) AND a.started_at >= ?3 AND a.id IS NOT ?4`,
+  )
+    .bind(standing.ownerId, standing.plan, now - ACTIVE_MAX_MS, except ?? null, unpricedCallMicros(env), now)
+    .first<{ micros: number; ms: number }>();
+  return { modelMicros: Number(row?.micros ?? 0), seconds: Math.round(Number(row?.ms ?? 0) / 1000) };
 }
 
 /** Rough cost of cloud sandbox time to the service: standard-1, memory-bound, about $0.05 an hour. */

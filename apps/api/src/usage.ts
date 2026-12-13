@@ -208,12 +208,62 @@ export function turnFigures(usage: TaskProgress["usage"]) {
   };
 }
 
-/** Marks an agent turn as running in a cloud sandbox now (see schema.sandboxActive), until recordSandboxRun. */
+/**
+ * Marks an agent turn as running in a cloud sandbox (see schema.sandboxActive), until recordSandboxRun,
+ * or releaseSandboxActive when it never started. Written before the plan's limits are checked, so turns
+ * starting at the same time see each other.
+ */
 export async function markSandboxActive(d1: D1Database, run: { taskId: string; projectId: string; startedAt: Date }) {
   await createDb(d1)
     .insert(schema.sandboxActive)
     .values({ id: run.taskId, projectId: run.projectId, startedAt: run.startedAt, billedTo: (await billing(d1, run.projectId)).billedTo })
     .onConflictDoNothing();
+}
+
+/** Gives up the place markSandboxActive held for a turn that did not start. */
+export async function releaseSandboxActive(d1: D1Database, taskId: string) {
+  await createDb(d1).delete(schema.sandboxActive).where(eq(schema.sandboxActive.id, taskId));
+}
+
+/** What a running cloud turn spent so far, so plan checks of the same account's other turns count it. */
+export async function updateSandboxSpend(d1: D1Database, taskId: string, spend: { modelMicros: number; unpricedCalls?: number }) {
+  await createDb(d1)
+    .update(schema.sandboxActive)
+    .set({ modelMicros: Math.round(spend.modelMicros), unpricedCalls: spend.unpricedCalls ?? 0 })
+    .where(eq(schema.sandboxActive.id, taskId));
+}
+
+/**
+ * One row for a model call of a cloud turn that reported after the turn ended (a stream the harness
+ * dropped, say): the turn's own row is written already, so this one is billed on its own.
+ * `costMicros` null is a call that could not be priced.
+ */
+export async function recordLateModelCall(
+  d1: D1Database,
+  ctx: { projectId: string; threadId: string; taskId: string; provider: string; model: string },
+  costMicros: number | null,
+  latencyMs: number,
+) {
+  await createDb(d1)
+    .insert(schema.usageEvents)
+    .values({
+      id: createId("usage"),
+      createdAt: new Date(),
+      projectId: ctx.projectId,
+      ...(await billing(d1, ctx.projectId)),
+      threadId: ctx.threadId,
+      userId: null,
+      agent: "thread",
+      turnId: ctx.taskId,
+      provider: ctx.provider,
+      model: ctx.model,
+      servedModel: null,
+      inputTokens: 0,
+      cachedInputTokens: 0,
+      outputTokens: 0,
+      costMicros,
+      latencyMs: Math.round(latencyMs),
+    });
 }
 
 /** One row for a finished agent turn that ran in a cloud sandbox: how long it ran. */

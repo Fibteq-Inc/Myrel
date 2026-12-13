@@ -311,8 +311,9 @@ export const turnStats = sqliteTable(
 
 /**
  * One row per agent turn running in a cloud sandbox right now, removed when it ends (it then has a
- * sandbox_runs row). The hosted plans limit how many run at once with it. A row whose turn was lost
- * without ending is ignored once older than the longest a turn may run.
+ * sandbox_runs row). Written before the sandbox starts, so it holds the turn's place while it does.
+ * The hosted plans limit how many run at once with it, and count what the running turns spent so
+ * far. A row whose turn was lost without ending is ignored once older than the longest a turn may run.
  */
 export const sandboxActive = sqliteTable(
   "sandbox_active",
@@ -323,6 +324,10 @@ export const sandboxActive = sqliteTable(
     startedAt: integer("started_at", { mode: "timestamp_ms" }).notNull(),
     /** Whose plan the run counts against (see sandboxRuns.billedTo). */
     billedTo: text("billed_to"),
+    /** What the turn's model calls cost so far (millionths of a dollar), not yet in usage_events. */
+    modelMicros: integer("model_micros").notNull().default(0),
+    /** The turn's model calls so far that could not be priced. */
+    unpricedCalls: integer("unpriced_calls").notNull().default(0),
   },
   (t) => [index("sandbox_active_billed_idx").on(t.billedTo, t.startedAt)],
 );
