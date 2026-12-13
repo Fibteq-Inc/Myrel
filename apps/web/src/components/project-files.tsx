@@ -317,7 +317,12 @@ export function ProjectFiles({ projectId, file, onOpen }: { projectId: string; f
                 ref={search}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                onKeyDown={(e) => e.key === "Escape" && setQuery("")}
+                onKeyDown={(e) => {
+                  // Handled here, so the desktop app does not also take Esc (leaving full screen).
+                  if (e.key !== "Escape" || !query) return;
+                  e.preventDefault();
+                  setQuery("");
+                }}
                 placeholder={t("files.search")}
                 aria-label={t("files.search")}
                 className="min-w-0 flex-1 bg-transparent text-[13px] text-fg outline-none placeholder:text-subtle"
