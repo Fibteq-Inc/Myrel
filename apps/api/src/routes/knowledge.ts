@@ -172,7 +172,7 @@ export const fileLinkRoutes = new Hono<AppEnv>()
       return store(c, link.projectId, path, { kind: "agent", id: link.by });
     }
     const link = await checkLink(c, "put");
-    return link ? store(c, link.projectId, link.path, { kind: "agent", id: link.by }) : c.json({ error: "invalid_link" }, 403);
+    return link ? store(c, link.projectId, link.path, { kind: "agent", id: link.by }, 200, link.marked) : c.json({ error: "invalid_link" }, 403);
   });
 
 async function checkLink(c: Ctx, mode: "get" | "put" | "put-folder" | "get-folder") {
@@ -186,9 +186,10 @@ async function checkLink(c: Ctx, mode: "get" | "put" | "put-folder" | "get-folde
       mode,
       by: c.req.query("by") ?? "",
       exp: Number(c.req.query("exp")),
+      marked: c.req.query("marked") || undefined,
       sig: c.req.query("sig") ?? "",
     }));
-  return ok ? { projectId, path, by: c.req.query("by")! } : null;
+  return ok ? { projectId, path, by: c.req.query("by")!, marked: c.req.query("marked") || null } : null;
 }
 
 async function serve(c: Ctx, projectId: string, path: string) {
@@ -212,7 +213,7 @@ async function serve(c: Ctx, projectId: string, path: string) {
   });
 }
 
-async function store(c: Ctx, projectId: string, path: string, author: Author, status: 200 | 201 = 200) {
+async function store(c: Ctx, projectId: string, path: string, author: Author, status: 200 | 201 = 200, marked: string | null = null) {
   if (!c.env.FILES) return c.json({ error: "files_not_configured" }, 501);
   const declared = Number(c.req.header("content-length") ?? 0);
   if (declared > MAX_FILE_SIZE) return c.json({ error: "too_large", maxBytes: MAX_FILE_SIZE }, 413);
@@ -231,7 +232,7 @@ async function store(c: Ctx, projectId: string, path: string, author: Author, st
   const contentType =
     sent && !UNTYPED.has(sent) ? (c.req.header("content-type") as string) : contentTypeFor(path, "application/octet-stream");
   await c.env.FILES.put(fileKey(projectId, path), bytes, { httpMetadata: { contentType } });
-  const file = await project.recordFile({ path, size: bytes.byteLength, contentType }, author);
+  const file = await project.recordFile({ path, size: bytes.byteLength, contentType }, author, marked);
   return c.json({ file }, status);
 }
 

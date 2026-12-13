@@ -28,6 +28,7 @@ type FileRow = {
   updated_at: string;
   updated_by_kind: AuthorKind;
   updated_by: string;
+  marked: string | null;
 };
 
 type MemoryRow = {
@@ -108,6 +109,9 @@ export class KnowledgeStore {
       updated_by_kind TEXT NOT NULL,
       updated_by TEXT NOT NULL
     )`;
+    // Which thread wrote a file after it read text from outside the project (see external.ts): later
+    // reads give it to agents as outside text too. Cleared when anyone else writes the file again.
+    if (!sql<{ name: string }>`PRAGMA table_info(files)`.some((c) => c.name === "marked")) sql`ALTER TABLE files ADD COLUMN marked TEXT`;
   }
 
   // ---- Instructions ------------------------------------------------------
@@ -203,13 +207,17 @@ export class KnowledgeStore {
     return row ? toFile(row) : null;
   }
 
-  /** Records a file whose bytes are already in R2 (uploads go straight from the API Worker to R2). */
-  recordFile(file: { path: string; size: number; contentType: string }, by: Author): ProjectFile {
+  /**
+   * Records a file whose bytes are already in R2 (uploads go straight from the API Worker to R2).
+   * `marked`: the id of the marked thread that wrote it (see fileMarked).
+   */
+  recordFile(file: { path: string; size: number; contentType: string }, by: Author, marked: string | null = null): ProjectFile {
     const now = new Date().toISOString();
-    this.sql`INSERT INTO files (path, size, content_type, updated_at, updated_by_kind, updated_by)
-      VALUES (${file.path}, ${file.size}, ${file.contentType}, ${now}, ${by.kind}, ${by.id})
+    this.sql`INSERT INTO files (path, size, content_type, updated_at, updated_by_kind, updated_by, marked)
+      VALUES (${file.path}, ${file.size}, ${file.contentType}, ${now}, ${by.kind}, ${by.id}, ${marked})
       ON CONFLICT(path) DO UPDATE SET size = excluded.size, content_type = excluded.content_type,
-        updated_at = excluded.updated_at, updated_by_kind = excluded.updated_by_kind, updated_by = excluded.updated_by`;
+        updated_at = excluded.updated_at, updated_by_kind = excluded.updated_by_kind, updated_by = excluded.updated_by,
+        marked = excluded.marked`;
     this.changed("files");
     return this.getFile(file.path)!;
   }
@@ -217,6 +225,11 @@ export class KnowledgeStore {
   /** Bytes the project's files take, leaving out `except` (a file about to be replaced). */
   filesBytes(except?: string): number {
     return this.sql<{ n: number | null }>`SELECT SUM(size) AS n FROM files WHERE path != ${except ?? ""}`[0]?.n ?? 0;
+  }
+
+  /** The marked thread that last wrote this file, if one did (see recordFile). */
+  fileMarked(path: string): string | null {
+    return this.sql<{ marked: string | null }>`SELECT marked FROM files WHERE path = ${path}`[0]?.marked ?? null;
   }
 
   forgetFile(path: string): boolean {
@@ -268,12 +281,12 @@ export class KnowledgeStore {
     return files.length;
   }
 
-  async writeText(path: string, content: string, by: Author): Promise<ProjectFile> {
+  async writeText(path: string, content: string, by: Author, marked: string | null = null): Promise<ProjectFile> {
     const bytes = new TextEncoder().encode(content);
     if (bytes.byteLength > MAX_FILE_SIZE) throw new Error("File is too large.");
     const contentType = contentTypeFor(path);
     await this.requireBucket().put(fileKey(this.projectId(), path), bytes, { httpMetadata: { contentType } });
-    return this.recordFile({ path, size: bytes.byteLength, contentType }, by);
+    return this.recordFile({ path, size: bytes.byteLength, contentType }, by, marked);
   }
 
   /** Text of a file, or null when it is binary. */
@@ -668,14 +681,15 @@ export const FILE_LINK_MINUTES = 60;
 
 /** put-folder: any file under the folder `path`, named by the request's `name`; for a visual check's uploads. */
 /** get-folder: the list of files under the folder `path`, each with its own get link. */
-type LinkClaims = { projectId: string; path: string; mode: "get" | "put" | "put-folder" | "get-folder"; by: string; exp: number };
+/** marked: the id of the marked thread a put link is for; what it stores is marked (see recordFile). */
+type LinkClaims = { projectId: string; path: string; mode: "get" | "put" | "put-folder" | "get-folder"; by: string; exp: number; marked?: string };
 
 async function linkKey(env: { BETTER_AUTH_SECRET: string }): Promise<CryptoKey> {
   const material = new TextEncoder().encode(`myrel-file-links:${env.BETTER_AUTH_SECRET}`);
   return crypto.subtle.importKey("raw", material, { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
 }
 
-const claimsText = (c: LinkClaims) => [c.projectId, c.path, c.mode, c.by, String(c.exp)].join("\n");
+const claimsText = (c: LinkClaims) => [c.projectId, c.path, c.mode, c.by, String(c.exp), ...(c.marked ? [`marked:${c.marked}`] : [])].join("\n");
 
 /** A link that lets whoever holds it get or put one project file until it expires. */
 export async function signFileLink(
@@ -687,7 +701,7 @@ export async function signFileLink(
 ): Promise<string> {
   const full = { ...claims, exp: Math.floor(now / 1000) + minutes * 60 };
   const sig = new Uint8Array(await crypto.subtle.sign("HMAC", await linkKey(env), new TextEncoder().encode(claimsText(full))));
-  const query = new URLSearchParams({ path: full.path, by: full.by, exp: String(full.exp), sig: base64url(sig) });
+  const query = new URLSearchParams({ path: full.path, by: full.by, exp: String(full.exp), ...(full.marked && { marked: full.marked }), sig: base64url(sig) });
   return `${origin}/api/file-links/${encodeURIComponent(full.projectId)}?${query}`;
 }
 
