@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import { access as fileAccess, mkdir, readdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
-import { type CliId, type CliLimits, type CliModel, type LineAgent, type LineCompaction, type RunnerCli, type TaskModel, unwrapShell } from "@myrel/protocol";
+import { type CliId, type CliLimits, type CliModel, type LineAgent, type LineCompaction, type PermissionRule, type RunnerCli, type TaskModel, unwrapShell } from "@myrel/protocol";
 import { type AcpConfigOption, type AcpMcpServer, type AcpSubagent, type AcpToolCall, type AcpTurn, type AcpTurnOptions, type AcpUsage, acpSessionOptions } from "./acp";
 import type { AppServerTurn, AppServerTurnOptions } from "./app-server";
 import { BRIDGE_VAR, type BridgeRun, ensureBridge } from "./bridge";
@@ -11,6 +11,7 @@ import type { ClaudeStreamTurn } from "./claude-stream";
 import { type Access, childEnv } from "./config";
 import { claudeLimits, readCodexLimits } from "./limits";
 import { reviewPlugin } from "./opencode-review";
+import { claudePermissions, opencodeV1Permission, opencodeV2Rules } from "./permissions";
 import { refreshPath } from "./path";
 import { type AgentNote, agentUsage, endAgent, type SubAgent, startAgent, step } from "./subagents";
 
@@ -283,6 +284,8 @@ export type AgentMcp = {
   dirs?: string[];
   /** The model that judges opencode 2's commands at auto access (see opencode-review.ts); absent: the run's own. */
   reviewModel?: string;
+  /** The project's permission rules, in order (see permissions.ts); Myrel's own denies stay in front of them. */
+  rules?: PermissionRule[];
 };
 
 /** Claude Code's permission prompt tool on Myrel's MCP server. */
@@ -346,7 +349,7 @@ const claude: CliAdapter = {
     ...(resume ? ["--resume", resume] : []),
     ...extra,
   ],
-  async agent({ url, token, dir, connectors = [], skills, asks, access }) {
+  async agent({ url, token, dir, connectors = [], skills, asks, access, rules = [] }) {
     const headers = { Authorization: `Bearer ${token}` };
     // alwaysLoad: Myrel's own tools go in the first model call. Otherwise Claude Code hides them behind
     // ToolSearch, and every turn spends a whole model call finding reply and update_plan first.
@@ -361,8 +364,14 @@ const claude: CliAdapter = {
     if (asks && access === "full") allowed.push("Bash", "WebFetch", "WebSearch");
     // SSH reaches other computers, so even full access asks about it, and bypassing permissions (no
     // way to ask) refuses it. Ask rules win over --allowedTools. The keys themselves are never read.
+    // The project's rules come after; Claude Code lets any deny win over an allow, so none loosens Myrel's.
+    const project = claudePermissions(rules, !!asks);
     const settings = await privateFile(dir, "settings.json", {
-      permissions: { ...(asks && { ask: SSH_COMMANDS }), deny: SSH_KEY_READS },
+      permissions: {
+        ...(project.allow.length && { allow: project.allow }),
+        ...((asks || project.ask.length) && { ask: [...(asks ? SSH_COMMANDS : []), ...project.ask] }),
+        deny: [...SSH_KEY_READS, ...project.deny],
+      },
     });
     // The skills come as a plugin (myrel:<name>); their folder may be read without asking.
     const skillArgs = skills ? ["--plugin-dir", quotePath(skills.plugin), "--add-dir", quotePath(skills.dir)] : [];
@@ -724,7 +733,7 @@ const opencode: CliAdapter = {
     ...extra,
   ],
   // Servers, permissions and skills for one run, in the environment: nothing goes into the person's config.
-  async agent({ url, token, dir, connectors = [], skills, access = "edit", dirs = [], reviewModel }) {
+  async agent({ url, token, dir, connectors = [], skills, access = "edit", dirs = [], reviewModel, rules = [] }) {
     const version = await cliVersion("opencode");
     const auth = { Authorization: `Bearer {env:${TOKEN_VAR}}` };
     const servers: Record<string, unknown> = { [MYREL_MCP_SERVER]: { type: "remote", url, headers: auth, oauth: false } };
@@ -743,10 +752,13 @@ const opencode: CliAdapter = {
         (config.permissions as unknown[]).push({ action: "shell", resource: "*", effect: "ask" });
         config.plugins = [await reviewPlugin(dir, { url, folders, ...(safeModelArg(reviewModel) && { reviewModel }) })];
       }
+      // The project's rules last, so they decide what they match; headless, an ask is declined.
+      (config.permissions as unknown[]).push(...opencodeV2Rules(rules, false));
     } else {
       // Its tools are <server>_<tool>. Without an allow rule, a tool the person's config asks about is declined.
-      const permission: Record<string, unknown> = { ...OPENCODE_ACCESS[access] };
+      let permission: Record<string, unknown> = { ...OPENCODE_ACCESS[access] };
       for (const name of Object.keys(servers)) permission[`${name}_*`] = "allow";
+      permission = opencodeV1Permission(permission, rules);
       if (folders.length) permission.external_directory = Object.fromEntries(folders.flatMap((d) => [[d, "allow"], [join(d, "*"), "allow"]]));
       config = {
         mcp: servers,

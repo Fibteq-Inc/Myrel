@@ -136,6 +136,7 @@ describe("project settings", () => {
       color: null,
       cloudCli: "opencode",
       cloudNetwork: { mode: "open" },
+      permissionRules: [],
       cliModels: {},
       visualCheck: false,
       codeReview: false,
@@ -156,6 +157,28 @@ describe("project settings", () => {
     expect(limited.settings.cloudNetwork).toEqual({ mode: "limited", hosts: ["api.example.com", "*.example.org"] });
     expect((await patch(alice.token, { cloudNetwork: { mode: "limited", hosts: ["https://example.com/x"] } })).status).toBe(400);
     expect((await json<{ settings: ProjectSettings }>(patch(alice.token, { cloudNetwork: { mode: "open" } }))).settings.cloudNetwork).toEqual({ mode: "open" });
+    // Permission rules for the CLIs on members' computers: one ordered list, kept as given.
+    const rules = [
+      { action: "allow", tool: "bash", pattern: "git push *" },
+      { action: "deny", tool: "bash", pattern: "git push --force *" },
+      { action: "ask", tool: "edit", pattern: "./infra/**" },
+      { action: "deny", tool: "read", pattern: "~/.aws/**" },
+      { action: "deny", tool: "mcp", pattern: "github.*" },
+      { action: "allow", tool: "web", pattern: "*.Example.com" },
+    ];
+    const ruled = await json<{ settings: ProjectSettings }>(patch(alice.token, { permissionRules: rules }));
+    expect(ruled.settings.permissionRules).toEqual([
+      ...rules.slice(0, 2),
+      { action: "ask", tool: "edit", pattern: "infra/**" },
+      ...rules.slice(3, 5),
+      { action: "allow", tool: "web", pattern: "*.example.com" },
+    ]);
+    expect((await json<{ settings: ProjectSettings }>(api(`/api/projects/${project.id}/settings`, { token: alice.token }))).settings.permissionRules).toHaveLength(6);
+    expect((await patch(alice.token, { permissionRules: [{ action: "deny", tool: "read", pattern: "/etc/passwd" }] })).status).toBe(400);
+    expect((await patch(alice.token, { permissionRules: [{ action: "deny", tool: "mcp", pattern: "myrel.reply" }] })).status).toBe(400);
+    expect((await patch(alice.token, { permissionRules: [{ action: "block", tool: "bash", pattern: "rm *" }] })).status).toBe(400);
+    expect((await patch(alice.token, { permissionRules: Array.from({ length: 51 }, () => ({ action: "deny", tool: "bash", pattern: "rm *" })) })).status).toBe(400);
+    expect((await json<{ settings: ProjectSettings }>(patch(alice.token, { permissionRules: [] }))).settings.permissionRules).toEqual([]);
     // The visual check is off until an owner or admin turns it on.
     expect((await json<{ settings: ProjectSettings }>(patch(alice.token, { visualCheck: true }))).settings.visualCheck).toBe(true);
     // So is the automatic code review.
@@ -213,6 +236,7 @@ describe("project settings", () => {
     const listed = await json<{ projects: Project[] }>(api("/api/projects", { token: bob.token }));
     expect(listed.projects.find((p) => p.id === project.id)).toMatchObject({ icon: "rocket", color: "teal" });
     expect((await patch(bob.token, { color: "red" })).status).toBe(403);
+    expect((await patch(bob.token, { permissionRules: [{ action: "allow", tool: "bash", pattern: "*" }] })).status).toBe(403);
 
     // null goes back to the first letter and the accent color.
     const reset = await json<{ settings: ProjectSettings }>(patch(alice.token, { icon: null, color: null }));
