@@ -179,10 +179,9 @@ describe.skipIf(process.platform === "win32")("a goal's check command", { timeou
   });
 
   it("stops making the worktree at the limit and answers without waiting for its removal", async () => {
-    // Making the worktree runs the repository's post-checkout hook: here a slow one.
-    const hooks = join(repo, ".git", "hooks");
-    await mkdir(hooks, { recursive: true });
-    await writeFile(join(hooks, "post-checkout"), "#!/bin/sh\nsleep 5\n", { mode: 0o755 });
+    // Making the worktree checks out its files: here through a slow filter.
+    await push("main", ".gitattributes", "* filter=slow\n");
+    git(repo, "config", "filter.slow.smudge", "sleep 5; cat");
     const started = Date.now();
     const out = await check({ command: "touch ran", timeoutSec: 2 });
     expect(out.ran).toBe(false);

@@ -73,6 +73,7 @@ const MarkdownBody = memo(function MarkdownBody({
   answers,
   onChoose,
 }: BodyProps) {
+  const t = useT();
   const { projectId } = useProjectIds();
   const files = useMentionedFiles(body, useProjectFiles(projectId));
   // react-markdown parses again on every draw, so the drawn body is kept until what it shows changes:
@@ -122,6 +123,16 @@ const MarkdownBody = memo(function MarkdownBody({
           </a>
         );
       },
+      // A picture from the web stays a link until someone opens it: loading it at once would send
+      // whatever an agent put in its address to that host, whoever reads the message.
+      img: ({ src, alt }) =>
+        typeof src === "string" && REMOTE.test(src) ? (
+          <a href={src} target="_blank" rel="noreferrer nofollow">
+            {t("issues.image", { alt: alt || src })}
+          </a>
+        ) : (
+          <img src={src} alt={alt} />
+        ),
     };
     return (
       <div className="prose-myrel">
@@ -130,10 +141,12 @@ const MarkdownBody = memo(function MarkdownBody({
         </Markdown>
       </div>
     );
-  }, [body, files, projectId, answers, onChoose]);
+  }, [body, files, projectId, answers, onChoose, t]);
 }, sameBody);
 
 const OUTSIDE_LINK = /^(https?:|mailto:)/i;
+/** An address on another host (or protocol-relative), which an image must not load by itself. */
+const REMOTE = /^(https?:)?\/\//i;
 
 /**
  * Markdown from outside the project (an issue, its comments), read by people. Unlike an agent's

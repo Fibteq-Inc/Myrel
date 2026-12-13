@@ -1,8 +1,11 @@
 import { spawn } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import type { PermissionRule } from "@myrel/protocol";
 import type { ParseState } from "./clis";
 import { childEnv } from "./config";
+import { type AskedStep, decide } from "./permissions";
 import { endAgent, startAgent, step } from "./subagents";
 
 /**
@@ -71,6 +74,12 @@ export type AcpTurnOptions = {
    * (MiniMax Code). By default its input is what it calls input, and its reasoning counts as output.
    */
   usage?: (usage: Record<string, unknown>) => AcpUsage;
+  /**
+   * The project's permission rules: what the agent asks permission for is answered by them first
+   * (the last matching rule decides; ask declines, since nobody can answer mid-run). The run's own
+   * Myrel tools stay allowed.
+   */
+  rules?: PermissionRule[];
   /**
    * The run's model as Myrel names it, from the value of the session's model option, for an agent
    * whose values are not plain model names (DeepSeek Harness: a JSON pair of provider and model).
@@ -395,7 +404,7 @@ export class AcpTurn {
       const id = params.toolCall?.toolCallId;
       const known = typeof id === "string" ? this.calls.get(id) : undefined;
       const toolCall = known && !params.toolCall?.title ? { ...known, ...params.toolCall } : params.toolCall;
-      const allow = this.opts.allow || this.ownTool(toolCall) || this.inFolders(toolCall);
+      const allow = this.decide(toolCall);
       const pick = options.find((o) => o.kind === (allow ? "allow_once" : "reject_once"));
       const outcome = pick ? { outcome: "selected", optionId: pick.optionId } : { outcome: "cancelled" };
       return this.send({ jsonrpc: "2.0", id: m.id, result: { outcome } });
@@ -403,25 +412,53 @@ export class AcpTurn {
     this.send({ jsonrpc: "2.0", id: m.id, error: { code: -32601, message: `${m.method} is not offered by myrel-runner` } });
   }
 
+  /** Whether to allow a step the agent asks about: Myrel's own tools, then the project's rules, then the run's access. */
+  private decide(toolCall: AcpPermissionCall | undefined): boolean {
+    const server = this.serverTool(toolCall);
+    if (server?.server === MYREL_SERVER) return true;
+    const rules = this.opts.rules;
+    if (rules?.length && toolCall) {
+      const asked = askedStep(toolCall, server);
+      const ruled = asked ? decide(rules, asked, this.opts.cwd) : undefined;
+      if (ruled) return ruled === "allow";
+    }
+    return this.opts.allow || !!server || this.inFolders(toolCall);
+  }
+
   /**
-   * Whether a permission request is for a tool of one of the run's own MCP servers, by its title or the
-   * tool name in its `_meta`: Qwen Code titles one "reply (myrel)" and names it in `_meta.toolName`
-   * (0.x) or `_meta.qwen.toolName` (1.x).
+   * Which of the run's MCP servers a requested tool belongs to, and the tool's name there, by its title
+   * or the tool name in its `_meta` (Qwen Code names it in `_meta.toolName` on 0.x, `_meta.qwen.toolName` on 1.x).
    */
-  private ownTool(toolCall: { title?: unknown; _meta?: unknown } | undefined): boolean {
+  private serverTool(toolCall: { title?: unknown; _meta?: unknown } | undefined): { server: string; name: string } | null {
     const { serverTools, mcpServers } = this.opts;
-    if (!serverTools || !toolCall) return false;
+    if (!serverTools || !toolCall) return null;
     const meta = (toolCall._meta ?? {}) as Record<string, unknown>;
     const names = [toolCall.title, meta.toolName, ...Object.values(meta).map((v) => (v as { toolName?: unknown } | null)?.toolName)];
-    return names.some((name) => typeof name === "string" && mcpServers.some((s) => name.startsWith(serverTools(s.name))));
+    for (const name of names) {
+      if (typeof name !== "string") continue;
+      for (const s of mcpServers) {
+        const prefix = serverTools(s.name);
+        if (name.startsWith(prefix)) return { server: s.name, name: name.slice(prefix.length).split(/\s/)[0] ?? "" };
+      }
+    }
+    return null;
   }
 
   /** Whether a permission request only reads (or, where allowed, changes) files inside the run's folders. */
   private inFolders(toolCall: AcpPermissionCall | undefined): boolean {
     const { folders } = this.opts;
     if (!folders || !toolCall || !Array.isArray(toolCall.locations) || !toolCall.locations.length) return false;
-    const dirs = toolCall.kind === "read" || toolCall.kind === "search" ? [...folders.read, ...folders.write] : toolCall.kind === "edit" ? folders.write : [];
-    return toolCall.locations.every((l) => typeof l?.path === "string" && dirs.some((d) => inside(d, l.path as string)));
+    const reads = toolCall.kind === "read" || toolCall.kind === "search";
+    const dirs = reads ? [...folders.read, ...folders.write] : toolCall.kind === "edit" ? folders.write : [];
+    // Where a path really is (a symlink inside may point anywhere); a change never goes in a repository's git folder.
+    return toolCall.locations.every((l) => {
+      if (typeof l?.path !== "string" || !isAbsolute(l.path)) return false;
+      const path = real(l.path);
+      return dirs.some((d) => {
+        const dir = real(d);
+        return inside(dir, path) && (reads || !relative(dir, path).split(sep).includes(".git"));
+      });
+    });
   }
 
   private call(method: string, params: unknown, then: (result: unknown) => void) {
@@ -458,9 +495,46 @@ export class AcpTurn {
 }
 
 /** A tool call as a permission request names it. */
-type AcpPermissionCall = { title?: unknown; kind?: unknown; locations?: Array<{ path?: unknown }>; _meta?: unknown };
+type AcpPermissionCall = { title?: unknown; kind?: unknown; locations?: Array<{ path?: unknown }>; rawInput?: unknown; _meta?: unknown };
+
+/** Myrel's own MCP server (clis.ts MYREL_MCP_SERVER), which no rule may name. */
+const MYREL_SERVER = "myrel";
+
+/** A permission request as a step the project's rules can decide, or null when it names too little. */
+function askedStep(call: AcpPermissionCall, server: { server: string; name: string } | null): AskedStep | null {
+  if (server) return { tool: "mcp", server: server.server, name: server.name };
+  const input = (call.rawInput ?? {}) as Record<string, unknown>;
+  const paths = (Array.isArray(call.locations) ? call.locations : []).map((l) => l?.path).filter((p): p is string => typeof p === "string");
+  switch (call.kind) {
+    case "execute": {
+      const command = Array.isArray(input.command) ? input.command.join(" ") : input.command;
+      return typeof command === "string" && command ? { tool: "bash", command } : null;
+    }
+    case "edit":
+    case "delete":
+    case "move":
+      return paths.length ? { tool: "edit", paths } : null;
+    case "read":
+    case "search":
+      return paths.length ? { tool: "read", paths } : null;
+    case "fetch":
+      return typeof input.url === "string" ? { tool: "web", url: input.url } : null;
+    default:
+      return null;
+  }
+}
 
 /** Whether `path` is `dir` or lies inside it. */
+/** A path with its symlinks resolved, as far as it exists (a file about to be made does not yet). */
+function real(path: string): string {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    const parent = dirname(path);
+    return parent === path ? path : resolve(real(parent), basename(path));
+  }
+}
+
 function inside(dir: string, path: string): boolean {
   if (!isAbsolute(path)) return false;
   const rel = relative(resolve(dir), resolve(path));

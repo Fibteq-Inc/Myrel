@@ -8,6 +8,7 @@ import { ConnectorSettings } from "../../../../../components/project-settings/co
 import { FolderSettings } from "../../../../../components/project-settings/folders";
 import { ChecksSettings, DeleteProject, GeneralSettings, WorktreeSettings } from "../../../../../components/project-settings/general";
 import { GithubSettings } from "../../../../../components/project-settings/github";
+import { PermissionRulesSettings } from "../../../../../components/project-settings/permission-rules";
 import { InviteSettings, MemberSettings } from "../../../../../components/project-settings/members";
 import { AdvancedModelSettings } from "../../../../../components/project-settings/model";
 import { ThreadsSettings } from "../../../../../components/project-settings/threads";
@@ -60,6 +61,7 @@ export default function ProjectSettingsSectionScreen() {
             <>
               <FolderSettings project={p} canManage={canManage} />
               <WorktreeSettings projectId={projectId} canManage={canManage} />
+              <PermissionRulesSettings projectId={projectId} canManage={canManage} />
             </>
           )}
           {known === "checks" && <ChecksSettings projectId={projectId} canManage={canManage} />}

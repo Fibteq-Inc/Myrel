@@ -1,9 +1,9 @@
 import { createDb, schema } from "@myrel/db";
-import { type AgentStart, CLI_NAMES, CLOUD_RUNNER, CliId, CloudCli, type CloudNetwork, type ProjectWorkspace, type TaskGithub, type TaskModel, TaskTarget, type ThreadRunner } from "@myrel/protocol";
+import { type AgentStart, CLI_NAMES, CLOUD_RUNNER, CliId, CloudCli, type CloudNetwork, type PermissionRule, type ProjectWorkspace, type TaskGithub, type TaskModel, TaskTarget, type ThreadRunner } from "@myrel/protocol";
 import { claudeModel, type ModelConfig, type RunnerBackend, type TaskSpec } from "@myrel/runner-core";
 import { getAgentByName } from "agents";
 import { eq } from "drizzle-orm";
-import { freshInstallationToken, GithubError, githubConfigured, installationRepos, installationToken, type RepoPermissions } from "../github/app";
+import { freshInstallationToken, GithubError, githubConfigured, installationRepos, type RepoPermissions } from "../github/app";
 import { listProjectRepos, repoWritable } from "../github/store";
 import { getWorkspace, isRunnerReconnecting, listWorkspaces, runnerHasFeature, workspaceClis } from "../runners";
 
@@ -47,9 +47,11 @@ export function localBackend(
     shared?: boolean;
     /** With `shared`: side by side with the project's other turns there, without the queue (TaskStart.parallel). */
     parallel?: boolean;
+    /** The project's permission rules, for a runner with feature "permission-rules". */
+    rules?: PermissionRule[];
   },
 ): RunnerBackend {
-  const { projectId, threadId, workspace, agent, model, github, account, reviewModel, shared, parallel } = where;
+  const { projectId, threadId, workspace, agent, model, github, account, reviewModel, shared, parallel, rules } = where;
   return {
     id: "local",
     unavailable: () =>
@@ -72,6 +74,7 @@ export function localBackend(
         ...(reviewModel && { reviewModel }),
         ...(shared && { shared }),
         ...(shared && parallel && { parallel }),
+        ...(rules?.length && { rules }),
       });
       if (!started.ok) throw new Error(started.reason);
     },
@@ -307,23 +310,23 @@ async function mintScope<T>(
  * The secrets a cloud agent turn gets for the project's connected repositories, so git and gh work
  * in the sandbox without asking: GITHUB_TOKEN for the first installation, GITHUB_TOKEN_<n> and
  * GITHUB_REPOS_<n> (owner/name, spaces between) for each other one, see taskScript. Empty without any.
+ * Tokens of the turn's own (`tokens`), never shared with other work, so they can be revoked when it ends.
  */
-export async function projectGithubSecrets(env: Env, projectId: string, runSec: number): Promise<Record<string, string>> {
-  const minValidMs = Math.min(runSec * 1000 + 5 * 60_000, 55 * 60_000);
+export async function projectGithubSecrets(env: Env, projectId: string): Promise<{ secrets: Record<string, string>; tokens: string[] }> {
   const scopes = await githubScopes(env, projectId);
   const minted = await Promise.all(
     scopes.map((scope) =>
-      mintScope(env, projectId, scope, (repositoryIds, permissions) => installationToken(env, scope.installationId, { repositoryIds, permissions }, minValidMs)),
+      mintScope(env, projectId, scope, (repositoryIds, permissions) => freshInstallationToken(env, scope.installationId, { repositoryIds, permissions })),
     ),
   );
   const [first, ...others] = minted.filter((m) => m !== null);
-  if (!first) return {};
+  if (!first) return { secrets: {}, tokens: [] };
   const secrets: Record<string, string> = { GITHUB_TOKEN: first.res.token };
   others.forEach((m, i) => {
     secrets[`GITHUB_TOKEN_${i + 1}`] = m.res.token;
     secrets[`GITHUB_REPOS_${i + 1}`] = m.repos.join(" ");
   });
-  return secrets;
+  return { secrets, tokens: [first.res.token, ...others.map((m) => m.res.token)] };
 }
 
 /**

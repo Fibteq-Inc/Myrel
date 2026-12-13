@@ -549,6 +549,11 @@ export class ProjectAgent extends Agent<Env> {
       PRIMARY KEY (message_id, emoji, author_id)
     )`;
     // Things the coordinator has not looked at yet: new project-chat messages, thread requests.
+    // People's messages that started a research without its card (see approvedStart): each starts one.
+    this.sql`CREATE TABLE IF NOT EXISTS research_approvals (
+      message_id TEXT PRIMARY KEY,
+      at TEXT NOT NULL
+    )`;
     this.sql`CREATE TABLE IF NOT EXISTS coordinator_inbox (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       kind TEXT NOT NULL,
@@ -1471,6 +1476,19 @@ export class ProjectAgent extends Agent<Env> {
   lastThreadMessageId(threadId: string): string | null {
     const [row] = this.sql<{ id: string }>`SELECT id FROM messages WHERE thread_id = ${threadId} ORDER BY seq DESC LIMIT 1`;
     return row?.id ?? null;
+  }
+
+  /** The id of a person's newest message in a thread, or null when they wrote none there. Callable over RPC. */
+  lastMessageBy(threadId: string, authorId: string): string | null {
+    const [row] = this.sql<{ id: string }>`SELECT id FROM messages WHERE thread_id = ${threadId} AND author_kind = 'user' AND author_id = ${authorId} ORDER BY seq DESC LIMIT 1`;
+    return row?.id ?? null;
+  }
+
+  /** Records that a message started a research; false when one did already. Callable over RPC. */
+  claimResearchApproval(messageId: string): boolean {
+    if (this.sql<{ n: number }>`SELECT COUNT(*) AS n FROM research_approvals WHERE message_id = ${messageId}`[0]!.n) return false;
+    this.sql`INSERT INTO research_approvals (message_id, at) VALUES (${messageId}, ${new Date().toISOString()})`;
+    return true;
   }
 
   getMessage(id: string): Message | null {

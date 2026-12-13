@@ -1,16 +1,19 @@
 import { useT } from "@myrel/i18n/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
-import { Monitor, Smartphone, TabletSmartphone } from "lucide-react";
+import { startAuthentication } from "@simplewebauthn/browser";
+import { KeyRound, Monitor, Smartphone, TabletSmartphone } from "lucide-react";
 import { type FormEvent, type ReactNode, useState } from "react";
 import { DOWNLOADS } from "../lib/downloads";
 import { pendingGift } from "../lib/gift";
+import { twoFactorProblem } from "@myrel/client";
 import { api, canChooseServer, server, serverInfoQuery, sessionQuery } from "../lib/api";
 import { Checkbox } from "../components/ui/controls";
 import { Turnstile } from "../components/turnstile";
+import { twoFactorError } from "../components/two-factor-settings";
 import { LanguageSelect } from "../components/ui/language-select";
 import { ServerPicker } from "../lib/server-picker";
-import { Button, errorMessage, Input } from "../lib/ui";
+import { Button, errorMessage, GhostButton, Input } from "../lib/ui";
 
 export const Route = createFileRoute("/login")({
   // ?signup and ?forgot open those forms (the apps send people here for both); ?reset=done says a new password is set.
@@ -51,6 +54,8 @@ function LoginPage() {
   const [captchaReset, setCaptchaReset] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  // The password was right and the account asks for a code too.
+  const [secondStep, setSecondStep] = useState(false);
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { data: info } = useQuery({ ...serverInfoQuery, enabled: !canChooseServer || server !== "" });
@@ -86,11 +91,14 @@ function LoginPage() {
           return;
         }
       }
-      else await api.signIn({ email, password });
-      // Refetch now: the app layout reads the cached session, and invalidating alone keeps the old null.
-      await queryClient.fetchQuery({ ...sessionQuery, staleTime: 0 });
-      // Someone who came from a gift link goes on to claim it.
-      await navigate({ to: pendingGift() ? "/settings/billing" : "/" });
+      else {
+        const result = await api.signIn({ email, password });
+        if ("twoFactorRedirect" in result) {
+          setSecondStep(true);
+          return;
+        }
+      }
+      await signedIn();
     } catch (err) {
       setError(errorMessage(err, t));
       // A token works once.
@@ -99,6 +107,30 @@ function LoginPage() {
       setPending(false);
     }
   }
+
+  async function signedIn() {
+    // Refetch now: the app layout reads the cached session, and invalidating alone keeps the old null.
+    await queryClient.fetchQuery({ ...sessionQuery, staleTime: 0 });
+    // Someone who came from a gift link goes on to claim it.
+    await navigate({ to: pendingGift() ? "/settings/billing" : "/" });
+  }
+
+  async function withPasskey() {
+    setPending(true);
+    setError(null);
+    try {
+      const optionsJSON = (await api.passkeyAuthenticationOptions()) as unknown as Parameters<typeof startAuthentication>[0]["optionsJSON"];
+      await api.signInWithPasskey(await startAuthentication({ optionsJSON }));
+      await signedIn();
+    } catch (err) {
+      setError(twoFactorError(err, t));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  // Passkeys belong to the server's own web address, so only its own pages offer them.
+  const passkeys = info?.auth.passkey === true && !canChooseServer && !fromApp && typeof window !== "undefined" && "PublicKeyCredential" in window;
 
   return (
     <main className="flex min-h-full flex-col items-center justify-center gap-6 p-6">
@@ -111,7 +143,16 @@ function LoginPage() {
       {(!canChooseServer || server !== "") && appReady === null && mode === "forgot" && (
         <ForgotForm onBack={fromApp ? null : () => setMode("signin")} />
       )}
-      {(!canChooseServer || server !== "") && appReady === null && mode !== "forgot" && (
+      {secondStep && (
+        <TwoFactorStep
+          onDone={signedIn}
+          onBack={() => {
+            setSecondStep(false);
+            setError(null);
+          }}
+        />
+      )}
+      {(!canChooseServer || server !== "") && appReady === null && mode !== "forgot" && !secondStep && (
         <form onSubmit={onSubmit} className="w-full max-w-sm space-y-4">
           {search.reset === "done" && mode === "signin" && <p className="text-sm text-muted">{t("login.resetDone")}</p>}
           <h1 className="text-2xl font-semibold">{mode === "signin" ? t("login.signInTitle") : t("login.signUpTitle")}</h1>
@@ -160,6 +201,12 @@ function LoginPage() {
             <Button type="submit" disabled={pending} className="w-full">
               {mode === "signin" ? t("login.signIn") : t("login.signUp")}
             </Button>
+          )}
+          {mode === "signin" && passkeys && (
+            <GhostButton type="button" disabled={pending} className="w-full gap-2" onClick={() => void withPasskey()}>
+              <KeyRound size={14} aria-hidden="true" />
+              {t("login.passkey")}
+            </GhostButton>
           )}
           {mode === "signin" && info?.auth.passwordReset && (
             <button type="button" className="w-full text-sm text-subtle hover:underline" onClick={() => setMode("forgot")}>
@@ -303,6 +350,79 @@ function ForgotForm({ onBack }: { onBack: (() => void) | null }) {
       ) : (
         <p className="text-center text-sm text-subtle">{t("login.signInInApp")}</p>
       )}
+    </form>
+  );
+}
+
+/**
+ * The second step of a sign-in with two-step sign-in on: the authenticator app's code, or a
+ * recovery code, and whether to remember this device for 30 days.
+ */
+function TwoFactorStep({ onDone, onBack }: { onDone: () => Promise<void>; onBack: () => void }) {
+  const t = useT();
+  const [recovery, setRecovery] = useState(false);
+  const [code, setCode] = useState("");
+  const [trust, setTrust] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
+
+  async function onSubmit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setPending(true);
+    setError(null);
+    try {
+      await api.verifyTwoFactor({ code: recovery ? code : code.replace(/\s/g, ""), recovery, trustDevice: trust });
+      await onDone();
+    } catch (err) {
+      const problem = twoFactorProblem(err);
+      // The pending sign-in is gone: back to the password.
+      if (problem === "expired" || problem === "tooManyTries") onBack();
+      setError(twoFactorError(err, t));
+      setCode("");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <form onSubmit={onSubmit} className="w-full max-w-sm space-y-4">
+      <h1 className="text-2xl font-semibold">{t("login.twoFactorTitle")}</h1>
+      <p className="text-sm text-muted">{recovery ? t("login.recoveryHint") : t("login.twoFactorHint")}</p>
+      <Input
+        key={recovery ? "recovery" : "app"}
+        name="code"
+        aria-label={recovery ? t("login.recoveryCode") : t("login.code")}
+        placeholder={recovery ? "xxxxx-xxxxx" : "123456"}
+        value={code}
+        onChange={(e) => setCode(e.target.value)}
+        required
+        autoFocus
+        autoComplete="one-time-code"
+        {...(recovery ? { spellCheck: false, autoCapitalize: "off" } : { inputMode: "numeric" as const, maxLength: 7 })}
+        className="font-mono tracking-widest"
+      />
+      <label className="flex items-center gap-2.5 text-sm text-muted">
+        <Checkbox checked={trust} onChange={(e) => setTrust(e.target.checked)} />
+        {t("login.trustDevice")}
+      </label>
+      {error && <p className="text-sm text-bad">{error}</p>}
+      <Button type="submit" disabled={pending || !code.trim()} className="w-full">
+        {t("login.verify")}
+      </Button>
+      <button
+        type="button"
+        className="w-full text-sm text-subtle hover:underline"
+        onClick={() => {
+          setRecovery(!recovery);
+          setCode("");
+          setError(null);
+        }}
+      >
+        {recovery ? t("login.useApp") : t("login.useRecovery")}
+      </button>
+      <button type="button" className="w-full text-sm text-subtle hover:underline" onClick={onBack}>
+        {t("login.backToSignIn")}
+      </button>
     </form>
   );
 }

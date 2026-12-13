@@ -27,6 +27,7 @@ import { Ban, Folder, ListChecks, Plug, Settings2, Sparkles, Users, X } from "lu
 import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { CloudNetworkField } from "./cloud-network";
 import { Connectors } from "./connectors";
+import { PermissionRulesSection } from "./permission-rules";
 import { PersonalInProject } from "./personal-in-project";
 import { Skills } from "./skills";
 import { SshHosts } from "./ssh-hosts";
@@ -133,6 +134,7 @@ export function ProjectSettings({
             <>
               <ProjectFolders project={project} canManage={canManage} />
               <WorktreeSetting projectId={projectId} canManage={canManage} />
+              <PermissionRulesSetting projectId={projectId} canManage={canManage} />
             </>
           )}
           {tab === "model" && <ModelForm projectId={projectId} canManage={canManage} />}
@@ -395,6 +397,21 @@ const TASK_TARGETS: TaskTarget[] = ["auto", "local", "cloud"];
  * project's folder itself (ProjectSettings.worktrees), and there one at a time or side by side
  * (ProjectSettings.folderQueue).
  */
+/** The project's permission rules for the CLIs on members' computers. */
+function PermissionRulesSetting({ projectId, canManage }: { projectId: string; canManage: boolean }) {
+  const { data: settings } = useSuspenseQuery(projectSettingsQuery(projectId));
+  const save = useSaveSettings(projectId);
+  return (
+    <PermissionRulesSection
+      rules={settings.permissionRules}
+      canManage={canManage}
+      saving={save.isPending}
+      onSave={(permissionRules) => save.mutate({ permissionRules })}
+      status={<SaveState save={save} />}
+    />
+  );
+}
+
 function WorktreeSetting({ projectId, canManage }: { projectId: string; canManage: boolean }) {
   const t = useT();
   const { data: settings } = useSuspenseQuery(projectSettingsQuery(projectId));

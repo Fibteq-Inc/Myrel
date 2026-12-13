@@ -59,6 +59,17 @@ export function saveServer(storage: KeyValueStore, origin: string | null) {
  * switching servers never sends one server's token to another. Same-origin
  * web returns undefined and keeps httpOnly session cookies.
  */
+/**
+ * Where an app without cookies keeps "remember this device" for two-factor sign-in on `server`;
+ * undefined where tokenStoreFor is (same-origin web keeps it in a cookie).
+ */
+export function trustedDeviceStoreFor(platform: Platform, server: string): TokenStore | undefined {
+  if (!tokenStoreFor(platform, server)) return undefined;
+  const store = platform.secrets ?? platform.storage;
+  const key = `trusted-device:${server || globalThis.location?.origin || ""}`;
+  return { get: () => store.get(key), set: (value) => store.set(key, value) };
+}
+
 export function tokenStoreFor(platform: Platform, server: string): TokenStore | undefined {
   const sameOrigin = server === "" || server === globalThis.location?.origin;
   if (platform.name === "web" && sameOrigin) return undefined;
