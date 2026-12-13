@@ -1,3 +1,4 @@
+import { twoFactorProblem } from "@myrel/client";
 import { LOCALE_NAMES, LOCALES } from "@myrel/i18n";
 import { useI18n, useT } from "@myrel/i18n/react";
 import * as WebBrowser from "expo-web-browser";
@@ -8,7 +9,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { MyrelMark, Button, errorMessage, Input } from "../components/ui";
 import { appPage } from "../lib/app-page";
 import { useSession } from "../lib/session";
-import { makeStyles, useColors } from "../theme";
+import { makeStyles, mono, useColors } from "../theme";
 
 export default function LoginScreen() {
   const colors = useColors();
@@ -134,6 +135,8 @@ function SignInForm() {
   const [accepted, setAccepted] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  // The password was right and the account asks for a code too.
+  const [secondStep, setSecondStep] = useState(false);
   const signUpAllowed = session.info?.auth.signUp !== false;
   const legal = mode === "signup" ? session.info?.legal : null;
   // A server with a sign-up challenge (Turnstile) creates accounts on its own web page, where it can show it.
@@ -144,11 +147,25 @@ function SignInForm() {
     setError(null);
     try {
       if (mode === "signup") await session.signUp({ email, password, name, acceptTerms: accepted });
-      else await session.signIn({ email, password });
+      else if ((await session.signIn({ email, password })) === "twoFactor") {
+        setSecondStep(true);
+        setPending(false);
+      }
     } catch (err) {
       setError(errorMessage(err, t("common.error")));
       setPending(false);
     }
+  }
+
+  if (secondStep) {
+    return (
+      <TwoFactorStep
+        onBack={() => {
+          setSecondStep(false);
+          setError(null);
+        }}
+      />
+    );
   }
 
   return (
@@ -242,6 +259,93 @@ function SignInForm() {
   );
 }
 
+/**
+ * The second step of a sign-in with two-step sign-in on: the authenticator app's code, or a
+ * recovery code, and whether to remember this phone for 30 days.
+ */
+function TwoFactorStep({ onBack }: { onBack: () => void }) {
+  const colors = useColors();
+  const styles = useStyles();
+  const t = useT();
+  const session = useSession();
+  const [recovery, setRecovery] = useState(false);
+  const [code, setCode] = useState("");
+  const [trust, setTrust] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
+
+  async function submit() {
+    setPending(true);
+    setError(null);
+    try {
+      await session.verifyTwoFactor({ code: recovery ? code : code.replace(/\s/g, ""), recovery, trustDevice: trust });
+    } catch (err) {
+      const problem = twoFactorProblem(err);
+      // The pending sign-in is gone: back to the password.
+      if (problem === "expired" || problem === "tooManyTries") onBack();
+      setError(problem ? t(`twoFactor.${problem}`) : errorMessage(err, t("common.error")));
+      setCode("");
+      setPending(false);
+    }
+  }
+
+  return (
+    <View style={styles.form}>
+      <Text style={styles.title}>{t("login.twoFactorTitle")}</Text>
+      <Text style={styles.hint}>{recovery ? t("login.recoveryHint") : t("login.twoFactorHint")}</Text>
+      <Input
+        key={recovery ? "recovery" : "app"}
+        value={code}
+        onChangeText={setCode}
+        placeholder={recovery ? "xxxxx-xxxxx" : "123456"}
+        accessibilityLabel={recovery ? t("login.recoveryCode") : t("login.code")}
+        autoFocus
+        autoCapitalize="none"
+        autoCorrect={false}
+        keyboardType={recovery ? "default" : "number-pad"}
+        textContentType="oneTimeCode"
+        autoComplete="one-time-code"
+        maxLength={recovery ? 20 : 7}
+        returnKeyType="go"
+        onSubmitEditing={submit}
+        style={styles.code}
+      />
+      <View style={styles.accept}>
+        <Pressable
+          onPress={() => setTrust(!trust)}
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: trust }}
+          accessibilityLabel={t("login.trustDevice")}
+          hitSlop={10}
+          style={[styles.box, trust && styles.boxOn]}
+        >
+          {trust && <Check size={14} color={colors.onAccent} strokeWidth={3} />}
+        </Pressable>
+        <Text style={[styles.hint, { flex: 1 }]} onPress={() => setTrust(!trust)}>
+          {t("login.trustDevice")}
+        </Text>
+      </View>
+      {error && <Text style={styles.error}>{error}</Text>}
+      <Button onPress={submit} pending={pending} disabled={!code.trim()}>
+        {t("login.verify")}
+      </Button>
+      <Pressable
+        onPress={() => {
+          setRecovery(!recovery);
+          setCode("");
+          setError(null);
+        }}
+        accessibilityRole="button"
+      >
+        <Text style={[styles.hint, { textAlign: "center" }]}>{recovery ? t("login.useApp") : t("login.useRecovery")}</Text>
+      </Pressable>
+      <Pressable onPress={onBack} accessibilityRole="button">
+        <Text style={[styles.hint, { textAlign: "center" }]}>{t("login.backToSignIn")}</Text>
+      </Pressable>
+    </View>
+  );
+}
+
 function Offline() {
   const styles = useStyles();
   const t = useT();
@@ -264,6 +368,7 @@ const useStyles = makeStyles((colors) =>
     title: { color: colors.fg, fontSize: 22, fontWeight: "600" },
     hint: { color: colors.subtle, fontSize: 14, lineHeight: 20 },
     error: { color: colors.bad, fontSize: 14 },
+    code: { fontFamily: mono, letterSpacing: 4 },
     accept: { flexDirection: "row", alignItems: "flex-start", gap: 10 },
     box: {
       width: 20,
