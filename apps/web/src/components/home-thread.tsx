@@ -44,6 +44,7 @@ export function HomeThread({
       const target = e.target as HTMLElement | null;
       if (target?.closest("input, textarea, select, [contenteditable=true], [role=dialog], [role=menu], [role=listbox], dialog")) return;
       if (document.querySelector("dialog[open]")) return;
+      e.preventDefault();
       onClose();
     };
     window.addEventListener("keydown", onKey);
