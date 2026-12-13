@@ -1,4 +1,4 @@
-import { openLinksExternally } from "@myrel/client";
+import { keepEscapeInPage, openLinksExternally } from "@myrel/client";
 import { handleDeepLinks } from "./deep-link";
 import { desktopPlatform } from "./platform";
 import { startUpdateChecks } from "./updater";
@@ -9,6 +9,8 @@ const platform = desktopPlatform();
 // The webview ignores target="_blank" and window.open; links to other sites go to the default browser.
 // Must run before the plugins' injected link handlers (see openLinksExternally).
 openLinksExternally(window, platform.openExternal);
+// macOS: an Escape the page leaves alone takes a full-screen window out of full screen.
+if (navigator.userAgent.includes("Mac")) keepEscapeInPage(window);
 
 await import("@myrel/web/main");
 

@@ -87,7 +87,7 @@ export function PeekHover({ row, children }: { row: LiveThreadRow; children: Rea
       onBlur={() => hide(0)}
       // Clicking opens the whole thread, which shows all of it.
       onMouseDown={() => hide(0)}
-      onKeyDown={(e) => e.key === "Escape" && open && (e.stopPropagation(), hide(0))}
+      onKeyDown={(e) => e.key === "Escape" && open && (e.preventDefault(), e.stopPropagation(), hide(0))}
     >
       {children}
       {open &&
