@@ -1,5 +1,6 @@
 import { encode } from "uqr";
 import { ApiError } from "./api";
+import type { StepUpRequired } from "@myrel/protocol";
 
 /**
  * A QR code as one SVG path in a `size`×`size` box (one unit per module, a quiet zone included), so
@@ -31,7 +32,7 @@ export function recoveryCodesFile(codes: string[], server: string, email: string
   return [`Myrel recovery codes`, `${email} · ${server}`, "", ...codes, "", "Each code works once."].join("\n");
 }
 
-export type TwoFactorProblem = "wrongCode" | "tooManyTries" | "locked" | "expired" | "notVerified" | "notFresh" | null;
+export type TwoFactorProblem = "wrongCode" | "wrongPassword" | "tooManyTries" | "locked" | "expired" | "notVerified" | "notFresh" | null;
 
 /** What went wrong in a two-factor or passkey step, from the server's error code; null: something else. */
 export function twoFactorProblem(err: unknown): TwoFactorProblem {
@@ -41,6 +42,8 @@ export function twoFactorProblem(err: unknown): TwoFactorProblem {
     case "INVALID_CODE":
     case "INVALID_BACKUP_CODE":
       return "wrongCode";
+    case "INVALID_PASSWORD":
+      return "wrongPassword";
     case "TOO_MANY_ATTEMPTS_REQUEST_NEW_CODE":
       return "tooManyTries";
     case "ACCOUNT_TEMPORARILY_LOCKED":
@@ -54,4 +57,14 @@ export function twoFactorProblem(err: unknown): TwoFactorProblem {
     default:
       return err.status === 401 && code === "" ? "wrongCode" : null;
   }
+}
+
+/**
+ * What to ask for when a step needs the person to prove it is still them (apps/api src/step-up.ts):
+ * "code" with two-step sign-in, else "password". Null when the call failed for another reason.
+ */
+export function stepUpRequired(err: unknown): StepUpRequired["method"] | null {
+  if (!(err instanceof ApiError) || err.status !== 403) return null;
+  const body = err.body as Partial<StepUpRequired> | null;
+  return body?.error === "step_up_required" && (body.method === "code" || body.method === "password") ? body.method : null;
 }

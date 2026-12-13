@@ -16,6 +16,7 @@ const LIMITED = [
   "/two-factor/",
   "/passkey/verify-authentication",
   "/runner/pair",
+  "/account/step-up",
 ];
 
 export const authLimit = createMiddleware<AppEnv>(async (c, next) => {

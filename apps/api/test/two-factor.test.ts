@@ -220,3 +220,65 @@ describe("two-factor sign-in", () => {
     expect(options.authenticatorSelection.userVerification).toBe("required");
   });
 });
+
+describe("step-up before risky computer settings", () => {
+  async function computerOf(email: string) {
+    const id = crypto.randomUUID();
+    await env.DB.prepare(
+      "INSERT INTO runners (id, user_id, name, token_hash) VALUES (?, (SELECT id FROM user WHERE email = ?), 'Laptop', ?)",
+    )
+      .bind(id, email, crypto.randomUUID())
+      .run();
+    return id;
+  }
+
+  const full = (id: string, token: string) =>
+    api(`/api/runners/${id}`, { method: "PATCH", token, body: JSON.stringify({ settings: { access: "full" } }) });
+  const claude = (id: string, token: string) =>
+    api(`/api/runners/${id}/claude/settings`, { method: "PUT", token, body: JSON.stringify({ editorId: crypto.randomUUID(), content: "{}" }) });
+  const stepUp = (token: string, body: unknown) =>
+    api("/api/account/step-up", { method: "POST", token, body: JSON.stringify(body) });
+
+  it("asks for the password without 2FA, and lets the step through once it is given", async () => {
+    const { email, token } = await signUp();
+    const id = await computerOf(email);
+    const asked = await full(id, token);
+    expect(asked.status).toBe(403);
+    expect(await asked.json()).toEqual({ error: "step_up_required", method: "password" });
+    // Other settings need nothing more.
+    const edit = await api(`/api/runners/${id}`, { method: "PATCH", token, body: JSON.stringify({ settings: { access: "edit" } }) });
+    expect(edit.status).not.toBe(403);
+
+    expect((await stepUp(token, { password: "not-the-password" })).status).toBe(401);
+    expect((await stepUp(token, { password: PASSWORD })).status).toBe(200);
+    // Past the check: the computer is offline, so the runner itself cannot be reached.
+    expect((await full(id, token)).status).toBe(409);
+    expect((await claude(id, token)).status).not.toBe(403);
+  });
+
+  it("asks for the authenticator code with 2FA, and counts only for the session that gave it", async () => {
+    const { email, token, totpURI, backupCodes } = await withTwoFactor();
+    const id = await computerOf(email);
+    expect(await (await claude(id, token)).json()).toEqual({ error: "step_up_required", method: "code" });
+    expect((await stepUp(token, { password: PASSWORD })).status).toBe(400);
+    expect((await stepUp(token, { code: "000000" })).status).toBe(401);
+    expect((await stepUp(token, { code: await totp(totpURI) })).status).toBe(200);
+    expect((await claude(id, token)).status).not.toBe(403);
+
+    // Another session of the same person has not proved itself.
+    const challenge = await passwordStep(email);
+    const other = await post("/two-factor/verify-totp", { code: await totp(totpURI) }, { headers: { ...APP, "x-myrel-two-factor": challenge } });
+    const second = other.headers.get("set-auth-token")!;
+    expect((await full(id, second)).status).toBe(403);
+    // A recovery code works too, once.
+    expect((await stepUp(second, { code: backupCodes[3], recovery: true })).status).toBe(200);
+    expect((await full(id, second)).status).toBe(409);
+  });
+
+  it("stops taking codes after ten wrong ones", async () => {
+    const { token, totpURI } = await withTwoFactor();
+    for (let i = 0; i < 10; i++) expect((await stepUp(token, { code: "000000" })).status).toBe(401);
+    expect((await stepUp(token, { code: await totp(totpURI) })).status).toBe(429);
+  });
+});
+

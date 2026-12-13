@@ -20,6 +20,7 @@ import { getAgentByName } from "agents";
 import { and, desc, eq, lt } from "drizzle-orm";
 import { Hono } from "hono";
 import { type AppEnv, requireUser } from "../middleware";
+import { stepUpAnswer } from "../step-up";
 import {
   latestRunnerVersion,
   newPairingCode,
@@ -116,6 +117,11 @@ export const runnerRoutes = new Hono<AppEnv>()
     if (!input.success) return c.json({ error: "invalid_input", issues: input.error.issues }, 400);
     if (!(await ownsRunner(c.env, id, c.get("user").id))) return c.json({ error: "not_found" }, 404);
     const { name, settings } = input.data;
+    // Full access lets agents run anything on the computer: a session alone does not grant it.
+    if (settings?.access === "full") {
+      const ask = await stepUpAnswer(c);
+      if (ask) return ask;
+    }
     if (settings && Object.keys(settings).length) {
       const agent = await getAgentByName(c.env.RUNNER_AGENT, id);
       const result = await agent.setSettings(settings);
@@ -288,6 +294,9 @@ export const runnerRoutes = new Hono<AppEnv>()
     const input = ClaudeSettingsInput.safeParse(await c.req.json().catch(() => null));
     if (!input.success) return c.json({ error: "invalid_input", issues: input.error.issues }, 400);
     if (!(await ownsRunner(c.env, id, c.get("user").id))) return c.json({ error: "not_found" }, 404);
+    // settings.json can hold hooks and helpers Claude Code runs on the computer.
+    const ask = await stepUpAnswer(c);
+    if (ask) return ask;
     const agent = await getAgentByName(c.env.RUNNER_AGENT, id);
     const result = await agent.writeClaudeSettings(input.data);
     if (!result.ok) return c.json({ error: "runner_failed", message: result.reason }, 409);

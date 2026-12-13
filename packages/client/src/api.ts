@@ -109,6 +109,7 @@ import type {
   HomeSettings,
   HomeThreadPeek,
   HomeSummarySettings,
+  StepUpInput,
 } from "@myrel/protocol";
 import type { TokenStore } from "./token-store";
 
@@ -323,6 +324,14 @@ export class ApiClient {
   async newRecoveryCodes(password: string) {
     return (await this.request<{ backupCodes: string[] }>("/api/auth/two-factor/generate-backup-codes", { method: "POST", body: { password } }))
       .backupCodes;
+  }
+
+  /**
+   * Proves it is still the person before a step the server answers with step_up_required (see
+   * stepUpRequired): the authenticator code (or a recovery code) with two-step sign-in, else the password.
+   */
+  async stepUp(input: StepUpInput) {
+    await this.request("/api/account/step-up", { method: "POST", body: input });
   }
 
   listPasskeys() {

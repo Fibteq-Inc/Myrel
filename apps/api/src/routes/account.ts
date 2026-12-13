@@ -8,6 +8,7 @@ import { deleteAccount } from "../delete-account";
 import { toApiKey } from "../keys";
 import { PROVIDERS, serverProviderId } from "../llm";
 import { type AppEnv, requireUser } from "../middleware";
+import { stepUp } from "../step-up";
 import { UNVERIFIED_MESSAGE } from "../verification";
 import { recordError } from "../errors";
 import { parseCheckModels } from "../checks/visual";
@@ -19,6 +20,8 @@ const { apiKeys, projectInvites, projectMembers, projects, user } = schema;
 /** The signed-in user (mounted at /api/account): profile, model providers and keys, invitations. */
 export const accountRoutes = new Hono<AppEnv>()
   .use(requireUser)
+  // Proves it is still the person before a step that lets their computer run code (see step-up.ts).
+  .post("/step-up", stepUp)
   .get("/", async (c) => {
     const { id, name, email, role } = c.get("user");
     const [row] = await createDb(c.env.DB)
