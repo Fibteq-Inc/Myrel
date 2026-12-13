@@ -135,6 +135,7 @@ describe("project settings", () => {
       icon: null,
       color: null,
       cloudCli: "opencode",
+      cloudNetwork: { mode: "open" },
       cliModels: {},
       visualCheck: false,
       codeReview: false,
@@ -150,6 +151,11 @@ describe("project settings", () => {
     expect(claude.settings.cloudCli).toBe("claude");
     expect((await patch(alice.token, { cloudCli: "gemini" })).status).toBe(400);
     expect((await json<{ settings: ProjectSettings }>(patch(alice.token, { cloudCli: "opencode" }))).settings.cloudCli).toBe("opencode");
+    // The cloud sandbox's Internet: open until limited to the hosts coding needs and the project's own.
+    const limited = await json<{ settings: ProjectSettings }>(patch(alice.token, { cloudNetwork: { mode: "limited", hosts: ["API.example.com", "*.example.org", "api.example.com"] } }));
+    expect(limited.settings.cloudNetwork).toEqual({ mode: "limited", hosts: ["api.example.com", "*.example.org"] });
+    expect((await patch(alice.token, { cloudNetwork: { mode: "limited", hosts: ["https://example.com/x"] } })).status).toBe(400);
+    expect((await json<{ settings: ProjectSettings }>(patch(alice.token, { cloudNetwork: { mode: "open" } }))).settings.cloudNetwork).toEqual({ mode: "open" });
     // The visual check is off until an owner or admin turns it on.
     expect((await json<{ settings: ProjectSettings }>(patch(alice.token, { visualCheck: true }))).settings.visualCheck).toBe(true);
     // So is the automatic code review.

@@ -25,6 +25,7 @@ import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tansta
 import { Link, useNavigate, useRouteContext } from "@tanstack/react-router";
 import { Ban, Folder, ListChecks, Plug, Settings2, Sparkles, Users, X } from "lucide-react";
 import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { CloudNetworkField } from "./cloud-network";
 import { Connectors } from "./connectors";
 import { PersonalInProject } from "./personal-in-project";
 import { Skills } from "./skills";
@@ -843,7 +844,13 @@ function ThreadsCard({
         <SummaryRow
           id="project-cloud"
           label={`☁ ${t("projectSettings.cloudRow")}`}
-          summary={[t(`projectSettings.cloudCli.${settings.cloudCli}`), cloudModel].filter(Boolean).join(" · ")}
+          summary={[
+            t(`projectSettings.cloudCli.${settings.cloudCli}`),
+            cloudModel,
+            settings.cloudNetwork.mode === "limited" && t("projectSettings.cloudNetwork.limited"),
+          ]
+            .filter(Boolean)
+            .join(" · ")}
           open={open === "cloud"}
           onToggle={() => toggle("cloud")}
         >
@@ -855,6 +862,7 @@ function ThreadsCard({
             </Select>
           </Field>
           <p className="text-xs text-subtle">{t(cloudModelHint === "server" ? "projectSettings.cloudModelServerHint" : "projectSettings.cloudModelOwnHint")}</p>
+          <CloudNetworkField value={settings.cloudNetwork} disabled={!canManage} onChange={(cloudNetwork) => save.mutate({ cloudNetwork })} />
         </SummaryRow>
       </ul>
       {workspaces.length === 0 && <p className="text-xs text-subtle">{t("projectSettings.noComputers")}</p>}

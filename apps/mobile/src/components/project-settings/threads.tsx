@@ -1,6 +1,6 @@
 import type { MessageKey } from "@myrel/i18n";
 import { useT } from "@myrel/i18n/react";
-import { type CliId, type CliModelDefault, CloudCli, type RunnerCli, TaskTarget } from "@myrel/protocol";
+import { type CliId, type CliModelDefault, CloudCli, DEFAULT_CLOUD_HOSTS, parseCloudHosts, type RunnerCli, TaskTarget } from "@myrel/protocol";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { StyleSheet, Text } from "react-native";
@@ -9,7 +9,7 @@ import { useSession } from "../../lib/session";
 import { makeStyles } from "../../theme";
 import { cliName, Option, Sheet } from "../cli-picker";
 import { Notice, Section, ValueRow } from "../settings-section";
-import { errorMessage } from "../ui";
+import { Button, errorMessage, Input } from "../ui";
 import { CliDefaultSheet, cliDefaultSummary } from "./cli-models";
 import { useProjectSettings } from "./general";
 
@@ -32,6 +32,8 @@ export function ThreadsSettings({ projectId, canManage }: { projectId: string; c
   const { data: runners = [] } = useQuery({ queryKey: runnersQueryKey(server), queryFn: () => api.listRunners() });
   const providers = useQuery({ queryKey: ["providers", server], queryFn: () => api.listProviders() });
   const [open, setOpen] = useState<string | null>(null);
+  const [hosts, setHosts] = useState("");
+  const [invalidHosts, setInvalidHosts] = useState<string[]>([]);
   // The folder's CLI is sent with its folder, as Work › Folders always did.
   const setCli = useMutation({
     mutationFn: (input: { runnerId: string; path: string; cli: CliId }) => api.setWorkspace(projectId, { ...input, add: true }),
@@ -77,6 +79,19 @@ export function ThreadsSettings({ projectId, canManage }: { projectId: string; c
         value={[t(`projectSettings.cloudCli.${s.cloudCli}` as MessageKey), cloudModel].filter(Boolean).join(" · ")}
         onPress={canManage ? () => setOpen("cloud") : undefined}
       />
+      <ValueRow
+        label={t("projectSettings.cloudNetwork")}
+        value={t(`projectSettings.cloudNetwork.${s.cloudNetwork.mode}`)}
+        onPress={
+          canManage
+            ? () => {
+                setHosts(s.cloudNetwork.mode === "limited" ? s.cloudNetwork.hosts.join("\n") : "");
+                setInvalidHosts([]);
+                setOpen("network");
+              }
+            : undefined
+        }
+      />
       {workspaces.length === 0 && <Text style={styles.hint}>{t("projectSettings.noComputers")}</Text>}
       {(save.error ?? setCli.error) && <Notice tone="bad">{errorMessage(save.error ?? setCli.error, t("common.error"))}</Notice>}
 
@@ -114,6 +129,43 @@ export function ThreadsSettings({ projectId, canManage }: { projectId: string; c
             }}
           />
         ))}
+      </Sheet>
+      <Sheet open={open === "network"} onClose={() => setOpen(null)} title={t("projectSettings.cloudNetwork")} hint={t("projectSettings.cloudNetworkHint")}>
+        <Option
+          kind="radio"
+          checked={s.cloudNetwork.mode === "open"}
+          title={t("projectSettings.cloudNetwork.open")}
+          onPress={() => {
+            if (s.cloudNetwork.mode !== "open") save.mutate({ cloudNetwork: { mode: "open" } });
+            setOpen(null);
+          }}
+        />
+        <Option
+          kind="radio"
+          checked={s.cloudNetwork.mode === "limited"}
+          title={t("projectSettings.cloudNetwork.limited")}
+          onPress={() => {
+            if (s.cloudNetwork.mode !== "limited") save.mutate({ cloudNetwork: { mode: "limited", hosts: [] } });
+          }}
+        />
+        {s.cloudNetwork.mode === "limited" && (
+          <>
+            <Text style={styles.part}>{t("projectSettings.cloudNetworkHosts")}</Text>
+            <Input value={hosts} onChangeText={setHosts} multiline placeholder={"api.example.com\n*.example.org"} style={styles.hosts} />
+            <Text style={styles.hint}>{t("projectSettings.cloudNetworkHostsHint", { hosts: DEFAULT_CLOUD_HOSTS.join(", ") })}</Text>
+            {invalidHosts.length > 0 && <Notice tone="bad">{t("projectSettings.cloudNetworkInvalid", { hosts: invalidHosts.join(", ") })}</Notice>}
+            <Button
+              onPress={() => {
+                const parsed = parseCloudHosts(hosts);
+                if ("invalid" in parsed) return setInvalidHosts(parsed.invalid);
+                save.mutate({ cloudNetwork: { mode: "limited", hosts: parsed.hosts } });
+                setOpen(null);
+              }}
+            >
+              {t("settings.save")}
+            </Button>
+          </>
+        )}
       </Sheet>
       {openComputer && openRunner && (
         <ComputerSheet
@@ -177,5 +229,6 @@ const useStyles = makeStyles((colors) =>
   StyleSheet.create({
     hint: { color: colors.subtle, fontSize: 13, lineHeight: 18 },
     part: { color: colors.subtle, fontSize: 13, fontWeight: "600" },
+    hosts: { minHeight: 72, paddingTop: 8, textAlignVertical: "top" },
   }),
 );
