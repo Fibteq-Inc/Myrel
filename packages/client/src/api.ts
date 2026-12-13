@@ -122,9 +122,28 @@ export type ApiClientOptions = {
   headers?: Record<string, string>;
   /** Native apps use "omit": they authenticate with the bearer token, never with cookies. */
   credentials?: RequestCredentials;
+  /**
+   * Where a client without cookies keeps "remember this device" for two-factor sign-in (see
+   * apps/api src/two-factor.ts). Only with `tokens`; cookie clients keep it in a cookie.
+   */
+  trustedDevice?: TokenStore;
 };
 
-export type SessionUser = { id: string; name: string; email: string; emailVerified?: boolean; image?: string | null };
+/** What the password step of a sign-in answers: signed in, or waiting for a second-step code. */
+export type SignInResult = { user: SessionUser } | { twoFactorRedirect: true; twoFactorMethods: string[] };
+
+/** A passkey of the signed-in person, as Settings lists it. */
+export type Passkey = { id: string; name?: string | null; deviceType: string; backedUp: boolean; createdAt: string };
+
+export type SessionUser = {
+  id: string;
+  name: string;
+  email: string;
+  emailVerified?: boolean;
+  image?: string | null;
+  /** Sign-in asks for a code after the password. Older servers do not send it. */
+  twoFactorEnabled?: boolean;
+};
 export type Session = { user: SessionUser; session: { id: string; expiresAt: string } };
 
 export class ApiError extends Error {
@@ -145,6 +164,15 @@ export function skillRisks(err: unknown): SkillRisks | null {
   return body?.error === "confirm_risky" && Array.isArray(body.findings) && typeof body.confirm === "string" ? (body as SkillRisks) : null;
 }
 
+/** Headers that carry two-factor sign-in's cookies for clients without cookies (apps/api src/two-factor.ts). */
+const TWO_FACTOR = {
+  cookieless: "x-myrel-cookieless",
+  challenge: "x-myrel-two-factor",
+  trustDevice: "x-myrel-trust-device",
+  setChallenge: "set-myrel-two-factor",
+  setTrustDevice: "set-myrel-trust-device",
+} as const;
+
 export class ApiClient {
   readonly baseUrl: string;
   readonly tokens?: TokenStore;
@@ -153,6 +181,9 @@ export class ApiClient {
   private readonly credentials: RequestCredentials;
   /** The server's D1 bookmark from the latest answer: lets the next request read from a replica that has it. */
   private bookmark: string | null = null;
+  private readonly trustedDevice?: TokenStore;
+  /** The pending sign-in between the password and the code, for clients without cookies. */
+  private twoFactorChallenge: string | null = null;
 
   constructor(options: ApiClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/$/, "");
@@ -160,6 +191,7 @@ export class ApiClient {
     this.fetchImpl = options.fetch ?? ((...args) => fetch(...args));
     this.headers = options.headers ?? {};
     this.credentials = options.credentials ?? "include";
+    this.trustedDevice = options.tokens ? options.trustedDevice : undefined;
   }
 
   async request<T>(path: string, init: { method?: string; body?: unknown; headers?: Record<string, string> } = {}): Promise<T> {
@@ -181,6 +213,15 @@ export class ApiClient {
     if (init.contentType) headers["content-type"] = init.contentType;
     const token = await this.tokens?.get();
     if (token) headers.authorization = `Bearer ${token}`;
+    // Without cookies, the two-factor plugin's cookies travel in headers (see apps/api src/two-factor.ts).
+    if (this.tokens) {
+      headers[TWO_FACTOR.cookieless] = "1";
+      if (this.twoFactorChallenge && path.startsWith("/api/auth/two-factor/verify-")) {
+        headers[TWO_FACTOR.challenge] = this.twoFactorChallenge;
+      }
+      const trusted = path === "/api/auth/sign-in/email" ? await this.trustedDevice?.get() : null;
+      if (trusted) headers[TWO_FACTOR.trustDevice] = trusted;
+    }
     if (this.bookmark) headers["x-d1-bookmark"] = this.bookmark;
 
     const res = await this.fetchImpl(`${this.baseUrl}${path}`, {
@@ -195,6 +236,10 @@ export class ApiClient {
     // Better Auth's bearer plugin returns the session token in this header.
     const issued = res.headers.get("set-auth-token");
     if (issued) await this.tokens?.set(issued);
+    const challenge = res.headers.get(TWO_FACTOR.setChallenge);
+    if (challenge !== null) this.twoFactorChallenge = challenge || null;
+    const trusted = res.headers.get(TWO_FACTOR.setTrustDevice);
+    if (trusted !== null) await this.trustedDevice?.set(trusted || null);
     return res;
   }
 
@@ -237,8 +282,78 @@ export class ApiClient {
     await this.request("/api/auth/reset-password", { method: "POST", body: input });
   }
 
+  /**
+   * The password step. With two-factor sign-in on, it answers `twoFactorRedirect` and no session yet:
+   * finish with verifyTwoFactor (or sign in with a passkey instead).
+   */
   signIn(input: { email: string; password: string }) {
-    return this.request<{ user: SessionUser }>("/api/auth/sign-in/email", { method: "POST", body: input });
+    return this.request<SignInResult>("/api/auth/sign-in/email", { method: "POST", body: input });
+  }
+
+  /**
+   * The second step of a sign-in: a code from the authenticator app, or a recovery code. With
+   * `trustDevice`, this device skips the code for 30 days.
+   */
+  async verifyTwoFactor(input: { code: string; recovery?: boolean; trustDevice?: boolean }) {
+    const path = input.recovery ? "/api/auth/two-factor/verify-backup-code" : "/api/auth/two-factor/verify-totp";
+    await this.request(path, { method: "POST", body: { code: input.code.trim(), trustDevice: input.trustDevice ?? false } });
+    this.twoFactorChallenge = null;
+  }
+
+  // --- two-factor sign-in and passkeys (Settings) ---
+
+  /**
+   * Starts turning on two-factor sign-in: the authenticator app's `otpauth://` URI and the recovery
+   * codes, shown once. It is on only after confirmTwoFactor with the app's first code.
+   */
+  enableTwoFactor(password: string) {
+    return this.request<{ totpURI: string; backupCodes: string[] }>("/api/auth/two-factor/enable", { method: "POST", body: { password } });
+  }
+
+  /** The app's first code: two-factor sign-in is on, and sessions on other devices end. */
+  async confirmTwoFactor(code: string) {
+    await this.request("/api/auth/two-factor/verify-totp", { method: "POST", body: { code: code.trim() } });
+  }
+
+  async disableTwoFactor(password: string) {
+    await this.request("/api/auth/two-factor/disable", { method: "POST", body: { password } });
+  }
+
+  /** New recovery codes; the old ones stop working. */
+  async newRecoveryCodes(password: string) {
+    return (await this.request<{ backupCodes: string[] }>("/api/auth/two-factor/generate-backup-codes", { method: "POST", body: { password } }))
+      .backupCodes;
+  }
+
+  listPasskeys() {
+    return this.request<Passkey[]>("/api/auth/passkey/list-user-passkeys");
+  }
+
+  async deletePasskey(id: string) {
+    await this.request("/api/auth/passkey/delete-passkey", { method: "POST", body: { id } });
+  }
+
+  async renamePasskey(id: string, name: string) {
+    await this.request("/api/auth/passkey/update-passkey", { method: "POST", body: { id, name } });
+  }
+
+  /** WebAuthn creation options for a new passkey (PublicKeyCredentialCreationOptionsJSON). */
+  passkeyRegistrationOptions() {
+    return this.request<Record<string, unknown>>("/api/auth/passkey/generate-register-options");
+  }
+
+  async verifyPasskeyRegistration(response: unknown, name?: string) {
+    await this.request("/api/auth/passkey/verify-registration", { method: "POST", body: { response, name } });
+  }
+
+  /** WebAuthn request options for signing in with a passkey (PublicKeyCredentialRequestOptionsJSON). */
+  passkeyAuthenticationOptions() {
+    return this.request<Record<string, unknown>>("/api/auth/passkey/generate-authenticate-options");
+  }
+
+  /** Signs in with the passkey's answer; no password and no code. */
+  async signInWithPasskey(response: unknown) {
+    await this.request("/api/auth/passkey/verify-authentication", { method: "POST", body: { response } });
   }
 
   async signOut() {

@@ -20,6 +20,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.8.0",
+    "@better-auth/passkey": "1.7.30",
     "@myrel/db": "workspace:*",
     "@myrel/protocol": "workspace:*",
     "@myrel/runner-core": "workspace:*",

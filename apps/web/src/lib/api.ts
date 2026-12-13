@@ -6,6 +6,7 @@ import {
   probeServer,
   saveServer,
   tokenStoreFor,
+  trustedDeviceStoreFor,
   webPlatform,
 } from "@myrel/client";
 import { QueryClient, queryOptions } from "@tanstack/react-query";
@@ -23,7 +24,11 @@ export const server = await currentServer(platform.storage, (import.meta.env.VIT
 /** Apps that are not served by a Myrel server let the user pick one. */
 export const canChooseServer = platform.name !== "web";
 
-export const api = new ApiClient({ baseUrl: server, tokens: tokenStoreFor(platform, server) });
+export const api = new ApiClient({
+  baseUrl: server,
+  tokens: tokenStoreFor(platform, server),
+  trustedDevice: trustedDeviceStoreFor(platform, server),
+});
 
 /** Switches to another server. The page reloads so every client and cache starts fresh. */
 export async function switchServer(origin: string) {
