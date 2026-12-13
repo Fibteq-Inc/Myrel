@@ -44,6 +44,8 @@ const config: ExpoConfig = {
       "expo-image-picker",
       { photosPermission: "Myrel attaches the photos you pick to your messages.", cameraPermission: false, microphonePermission: false },
     ],
+    // Videos and audio in the project's files play in the app (no background playback).
+    ["expo-video", { supportsBackgroundPlayback: false, supportsPictureInPicture: true }],
   ],
   experiments: { typedRoutes: true },
   // OTA updates reach every build with the same native fingerprint; a version bump alone keeps them flowing.

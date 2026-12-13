@@ -2,7 +2,7 @@ import type { Message } from "@myrel/protocol";
 import { describe, expect, it } from "vitest";
 import { appPage } from "../src/lib/app-page";
 import { chosenOption, decisionState, parseDecision } from "../src/lib/decision";
-import { dataUrlBase64, displayName, fileKind } from "../src/lib/files";
+import { base64Bytes, dataUrlBase64, displayName, fileKind } from "../src/lib/files";
 import { foldedStart, surelyLong } from "../src/lib/fold";
 import { formatDateTime, formatWeekday } from "../src/lib/format";
 import { notificationNavigation, notificationPath } from "../src/lib/push-target";
@@ -131,19 +131,23 @@ describe("files", () => {
     expect(displayName("reports/mvk-summary.md")).toBe("mvk-summary.md");
   });
 
-  it("goes by content type, falling back to the extension", () => {
-    expect(fileKind("image/png", "uploads/x-photo.png")).toBe("image");
-    expect(fileKind("", "uploads/x-photo.JPEG")).toBe("image");
-    expect(fileKind("application/x-www-form-urlencoded", "shots/screen.png")).toBe("image");
-    expect(fileKind("application/octet-stream", "notes.md")).toBe("markdown");
-    expect(fileKind("text/plain", "docs/README.MARKDOWN")).toBe("markdown");
-    expect(fileKind("text/markdown", "notes")).toBe("markdown");
-    expect(fileKind("text/plain", "notes.txt")).toBe("text");
-    expect(fileKind("", "src/app.tsx")).toBe("text");
-    expect(fileKind("application/json", "data")).toBe("text");
-    expect(fileKind("application/octet-stream", "db/0001_init.sql")).toBe("text");
-    expect(fileKind("", "fix.patch")).toBe("text");
-    expect(fileKind("application/pdf", "report.pdf")).toBe("other");
+  it("goes by the extension, falling back to the content type", () => {
+    expect(fileKind("uploads/x-photo.png", "image/png")).toBe("image");
+    expect(fileKind("uploads/x-photo.JPEG", "")).toBe("image");
+    expect(fileKind("shots/screen.png", "application/x-www-form-urlencoded")).toBe("image");
+    expect(fileKind("notes.md", "application/octet-stream")).toBe("markdown");
+    expect(fileKind("docs/README.MARKDOWN", "text/plain")).toBe("markdown");
+    expect(fileKind("notes", "text/markdown")).toBe("markdown");
+    expect(fileKind("notes.txt", "text/plain")).toBe("text");
+    expect(fileKind("src/app.tsx", "")).toBe("text");
+    expect(fileKind("data", "application/json")).toBe("text");
+    expect(fileKind("db/0001_init.sql", "application/octet-stream")).toBe("text");
+    expect(fileKind("fix.patch", "")).toBe("text");
+    expect(fileKind("report.pdf", "application/pdf")).toBe("pdf");
+  });
+
+  it("turns base64 into bytes", () => {
+    expect([...base64Bytes("UEsFBg==")]).toEqual([0x50, 0x4b, 0x05, 0x06]);
   });
 
   it("takes the payload of a data URL", () => {

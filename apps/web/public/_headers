@@ -11,3 +11,7 @@
   Cache-Control: public, max-age=300
 /self-host.sh
   Cache-Control: public, max-age=300
+
+# pdf.js for the mobile app's PDF viewer (see vite.config.ts); it changes only with a release.
+/pdfjs/*
+  Cache-Control: public, max-age=86400
