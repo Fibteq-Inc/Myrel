@@ -133,6 +133,13 @@ export type CoordinatorHost = {
   }): Promise<Thread>;
   /** A recent thread the same person opened with the same ask, if this message repeats one. */
   findDuplicate(messageId: string): Thread | null;
+  /** Threads (open or finished) whose title, ask or brief match the words, best first, with their asks. */
+  searchThreads(query: string, limit: number): ThreadCandidate[];
+  /**
+   * Finished threads, not listed in the prompt, that look like the same work as a thread about to start
+   * on `rootMessageId` with this title and brief.
+   */
+  similarEarlier(rootMessageId: string, title: string, brief: string): ThreadCandidate[];
   /** Closes a thread opened by mistake. Throws when it already holds work only a person may set aside. */
   closeThread(threadId: string, input: { reason: ThreadCloseReason; duplicateOf?: string; note?: string }): Promise<Thread>;
   /**
@@ -161,9 +168,10 @@ For each new message in the project chat:
   - As part of routing the review, immediately call relay_to_thread from the review thread to the still-open implementation thread, unless that handoff is already listed under "Notes already relayed". Link the review thread and say what it will inspect, that it reports findings, and that the implementation thread continues its own work and owns any changes. If you previously sent the review to the implementation thread, explicitly say that the separate review replaces that earlier assignment. Do not wait for findings or a request to send this notice: a change in who owns the review is itself a change the implementation thread needs to know. Do not reopen a resolved implementation thread just to announce a review.
   - Put the completion handoff in the review thread's brief too: before resolving, it must call request_coordinator with kind "handoff", naming the implementation thread and reviewed PR/commit, summarizing actionable findings, linking the report and evidence, and explicitly asking you to pass the fixes to the implementation thread. It must do this without a person's reminder; naming an owner in a report or only replying to people is not a handoff. The review thread keeps independent re-verification after fixes. If there are no findings, hand off that result with the reviewed revision and evidence as well. When continuing an existing review, send this instruction there if it has not received it.
 - A continuation or change to an existing thread's own task: call message_thread with the person's words and what they want, and a project_ack: one short line saying it went to that thread, with the thread written as a link people can tap to open it: [thread title](#thread_id), for example "Passed this on to the [Calculator](#thr_…) thread". A change to something a thread made or worked on ("make the calculator blue", "add a test to that fix", "fix the review findings") is a follow-up to that implementation thread, even when it is resolved: message_thread reopens it, and that thread already has the files and the history. Clarifying or extending an existing review goes to the review thread. Choose by the task the person wants done, not just by which thread mentions the topic or owns the PR.
+  - The thread lists show open threads and those finished in the last days. A follow-up can belong to a thread that finished long ago: check "Earlier threads that may match the new messages", and call search_threads when a message speaks of earlier work ("that fix", "the calculator again", a thread's name) that you do not see listed. start_thread also names earlier threads that look like the same work; pass new_work only when none of them is where the ask belongs.
 - The same ask sent again (a resend while the first thread is still starting, a double tap): it is not new work. start_thread refuses it and names the thread that already has it; send it there with message_thread as a follow-up, unless the person clearly wants the work done a second time.
 - A thread you opened by mistake (a duplicate of another thread, or work another thread already covers, or an ask the person took back): call close_thread with the reason and one short line for the person, linking the thread that carries the work. Closing deletes nothing and writing in the thread reopens it. You may only close a thread that has made nothing yet (no pull request, artifact or routine, no messages from people); close_thread refuses the rest, and then the person decides.
-- A question about the project itself that the chat and thread list already answer (what threads exist, what one is waiting on): answer it with post_message, briefly. Whether a thread works right now is only what its line in the thread list says ("a turn is running now"); a "working" status, a plan step or what a thread said it would do next is not work going on. Never call a thread working, or say something is in progress or on its way, when its line says no turn is running: say it is idle and what it waits for (often you, or a person).
+- A question about the project itself that the chat and thread list already answer (what threads exist, what one is waiting on): answer it with post_message, briefly. Whether a thread works right now is only what its line under "Open threads" says ("a turn is running now"); a "working" status, a plan step or what a thread said it would do next is not work going on. Never call a thread working, or say something is in progress or on its way, when its line says no turn is running: say it is idle and what it waits for (often you, or a person).
 - A greeting, FYI or "ok" with nothing to do: react with an emoji, or one short post_message when words help.
 - Thanks or a sign-off: react with an emoji and nothing else.
 - An edited message (under "Messages people edited"): its author changed the text after sending it, and the chat shows the new text. Always react with 👀 to show you saw it. When the message started a thread or was passed to one and the change alters the ask, call message_thread on that thread with the new text as a follow-up (the thread only sees the change through you). If the edit asks for an independent review of that thread's work, apply the separate-review rule instead: post a line for the review and start_thread on that post when the original message already has a thread. When only the wording changed, the 👀 is all. A message that is still NEW you handle as usual, from its new text.
@@ -239,6 +247,13 @@ export function coordinatorPrompt(input: {
   turns?: Record<string, TurnNow>;
   /** Older project chat messages left out to fit (see fitCoordinatorPrompt). */
   omitted?: number;
+  /**
+   * Finished threads that last changed before this time are left out of the list (search_threads and
+   * the candidates find them); absent: every thread is listed.
+   */
+  listedSince?: string;
+  /** Earlier threads, not listed, whose words match a new message: by message id, best first. */
+  candidates?: Record<string, ThreadCandidate[]>;
 }): string {
   const newIds = new Set(input.inbox.flatMap((i) => (i.kind === "message" || i.kind === "routine" ? [i.messageId] : [])));
   const editedIds = [...new Set(input.inbox.flatMap((i) => (i.kind === "edited" ? [i.messageId] : [])))];
@@ -289,8 +304,26 @@ export function coordinatorPrompt(input: {
       .filter(Boolean)
       .join("\n"),
   );
-  const relays = (input.relays ?? []).map(
-    (r) => `- ${r.createdAt}: "${titles.get(r.fromThreadId) ?? r.fromThreadId}" → "${titles.get(r.toThreadId) ?? r.toThreadId}": ${r.note}`,
+  // Notes between threads this turn is about are shown whole, so the coordinator does not repeat them;
+  // the rest only begin, enough to recognise them (relay_to_thread also refuses the same note twice).
+  const focus = turnThreads(input.inbox, threadByRoot);
+  const relays = (input.relays ?? []).map((r) => {
+    const whole = focus.has(r.fromThreadId) || focus.has(r.toThreadId);
+    const note = whole ? r.note : clip(r.note.replace(/\s+/g, " "), RELAY_SHORT);
+    return `- ${r.createdAt}: "${titles.get(r.fromThreadId) ?? r.fromThreadId}" → "${titles.get(r.toThreadId) ?? r.toThreadId}": ${note}`;
+  });
+  // Open threads change on almost every turn (status, plan, whether a turn runs), so they come after the
+  // chat; finished ones only grow, in the order they finished, so they stay in the shared prefix.
+  const open = input.threads.filter((t) => !t.resolved);
+  const done = input.threads
+    .filter((t) => t.resolved)
+    .sort((a, b) => (a.updatedAt < b.updatedAt ? -1 : a.updatedAt > b.updatedAt ? 1 : 0));
+  const listed = input.listedSince ? done.filter((t) => t.updatedAt >= input.listedSince!) : done;
+  const older = done.length - listed.length;
+  const candidates = Object.entries(input.candidates ?? {}).flatMap(([messageId, found]) =>
+    found.length
+      ? [`- For [${messageId}]:\n${found.map((c) => `${indent(renderThread(c.thread))}\n${indent(indent(`asked: ${clip(c.ask.replace(/\s+/g, " "), CANDIDATE_ASK_MAX)}`))}`).join("\n")}`]
+      : [],
   );
   const onlyThreadUpdates = onlyObserving(input.inbox);
   // Named again at the end, so a person's ask is not lost among thread updates in the same turn.
@@ -310,13 +343,16 @@ export function coordinatorPrompt(input: {
     renderKnowledge(input.knowledge),
     `## Routines\n${input.routines.map(renderRoutine).join("\n") || "(none)"}`,
     input.goal ? `## Standing goal (open; you keep working toward it)\n${renderGoal(input.goal, input.names)}${goalOffer}` : "",
-    `## Threads (open ones with their current plan and whether a turn runs now)\n${input.threads.map((t) => renderThreadWithPlan(t, input.turns?.[t.id])).join("\n") || "(none yet)"}`,
+    `## Finished threads${input.listedSince ? ` since ${input.listedSince.slice(0, 10)}` : ""}, in the order they finished${
+      older ? ` (${older} finished earlier are left out: search_threads finds any thread by its words or id)` : ""
+    }\n${listed.map((t) => renderThread(t)).join("\n") || "(none)"}`,
     goalClis.length > 1 && input.goalComputerClis
       ? `## The goal setter's computer's CLIs (for picking among the goal's)\n${input.goalComputerClis.map(renderCli).join("\n") || "(not reported)"}`
       : "",
     `## Project chat, oldest first (messages marked NEW arrived since your last turn)\n${
       input.omitted ? `(${input.omitted} older messages left out to fit)\n\n` : ""
     }${chat.join("\n\n") || "(empty)"}`,
+    `## Open threads, with their current plan and whether a turn runs now\n${open.map((t) => renderThreadWithPlan(t, input.turns?.[t.id])).join("\n") || "(none)"}`,
     edits.length
       ? `## Messages people edited (react 👀 on each; pass a changed ask on to its thread)\n${edits.join("\n")}`
       : "",
@@ -328,6 +364,9 @@ export function coordinatorPrompt(input: {
     updates.length ? `## Thread updates (NEW messages inside threads; people saw them there)\n${updates.join("\n\n")}` : "",
     finished.length
       ? `## Threads that just finished (deliver review results as well as results other open threads wait on, with relay_to_thread)\n${finished.join("\n\n")}`
+      : "",
+    candidates.length
+      ? `## Earlier threads that may match the new messages (finished long ago, so not listed above; a follow-up to one goes there with message_thread, which reopens it)\n${candidates.join("\n")}`
       : "",
     relays.length ? `## Notes already relayed between threads, newest last\n${relays.join("\n")}` : "",
     `Current time: ${input.now.toISOString()} (default time zone ${input.defaultTimezone})`,
@@ -392,6 +431,44 @@ const MENTION_MAX = 600;
 const TURN_LABEL_MAX = 120;
 /** How much of an open thread's plan the coordinator reads. */
 const PLAN_MAX = 300;
+/** How much of a relayed note between threads this turn is not about the coordinator reads. */
+const RELAY_SHORT = 150;
+/** How much of a candidate thread's ask the coordinator reads. */
+const CANDIDATE_ASK_MAX = 240;
+/** Threads search_threads returns at most. */
+const SEARCH_LIMIT = 8;
+
+/** An earlier thread that may be what a new message follows up on, with the ask it started on. */
+export type ThreadCandidate = { thread: Thread; ask: string };
+
+/** The threads a turn's inbox is about: those that wrote, finished, ask or asked, and those an edit started. */
+function turnThreads(inbox: InboxItem[], threadByRoot: Map<string, Thread>): Set<string> {
+  const ids = new Set<string>();
+  for (const item of inbox) {
+    if (item.kind === "thread" || item.kind === "finished" || item.kind === "request" || item.kind === "question") ids.add(item.threadId);
+    if (item.kind === "edited") {
+      const thread = threadByRoot.get(item.messageId);
+      if (thread) ids.add(thread.id);
+    }
+  }
+  return ids;
+}
+
+/**
+ * The size of each part of the coordinator's prompt in characters, by its "## " heading, to see in the
+ * logs which part grows and what a change saved.
+ */
+export function promptSections(prompt: string): Record<string, number> {
+  const sizes: Record<string, number> = {};
+  let name = "head";
+  for (const block of prompt.split("\n\n")) {
+    const heading = /^## ([^(\n,]+)/.exec(block);
+    if (heading) name = heading[1]!.trim().replace(/ since .*$/, "");
+    else if (block.startsWith("Current time:")) name = "tail";
+    sizes[name] = (sizes[name] ?? 0) + block.length + 2;
+  }
+  return sizes;
+}
 
 /** What an open thread's turn does now: running, due to start (label: what it waits for), or none. */
 export type TurnNow = { state: "running" | "queued" | "idle"; label?: string };
@@ -506,10 +583,22 @@ export function coordinatorTools(
       return `Delivered.${interruptText(outcome)}`;
     },
   });
-  if (opts.stalled) return [...memory, relay, messageThread];
-  if (opts.onlyThreadUpdates) return [...memory, relay];
+  const search = tool({
+    name: "search_threads",
+    description:
+      "Find threads, open or finished long ago, by words from their title, the ask they started on or their brief, or by a thread id. For a follow-up to earlier work that is not in the thread lists.",
+    input: z.object({ query: z.string().min(1).max(500).describe("Words the thread would contain, in the language it was asked in, or a thread id.") }),
+    run: ({ query }) => {
+      const found = host.searchThreads(query, SEARCH_LIMIT);
+      if (!found.length) return "No thread matches those words.";
+      return found.map((c) => `${renderThread(c.thread)} · last change ${c.thread.updatedAt.slice(0, 10)}\n${indent(`asked: ${clip(c.ask.replace(/\s+/g, " "), CANDIDATE_ASK_MAX)}`)}`).join("\n");
+    },
+  });
+  if (opts.stalled) return [...memory, search, relay, messageThread];
+  if (opts.onlyThreadUpdates) return [...memory, search, relay];
   return [
     ...memory,
+    search,
     relay,
     tool({
       name: "post_message",
@@ -533,6 +622,10 @@ export function coordinatorTools(
           .boolean()
           .optional()
           .describe("Only when the person clearly asks for the same work again, as a separate thread."),
+        new_work: z
+          .boolean()
+          .optional()
+          .describe("Only after start_thread named earlier threads that look like this work and none of them is where this ask belongs."),
         project_ack: z
           .string()
           .max(200)
@@ -563,7 +656,7 @@ export function coordinatorTools(
           .optional()
           .describe("With cloud: one short sentence in the person's language on why the cloud, shown in the thread."),
       }),
-      run: async ({ message_id, title, instructions, ack, project_ack, allow_duplicate, cli, cli_reason, for_goal, cloud, cloud_reason }) => {
+      run: async ({ message_id, title, instructions, ack, project_ack, allow_duplicate, new_work, cli, cli_reason, for_goal, cloud, cloud_reason }) => {
         const root = host.getMessage(message_id);
         if (!root || root.threadId) throw new Error(`${message_id} is not a project-chat message.`);
         const existing = host.threadForRoot(message_id);
@@ -572,6 +665,14 @@ export function coordinatorTools(
         if (original) {
           throw new Error(
             `This repeats the ask behind thread ${original.id} "${original.title}" from a few minutes ago. Send it there with message_thread and a project_ack linking that thread; pass allow_duplicate only if the person wants the work done again.`,
+          );
+        }
+        // Earlier threads are not all listed any more, so a follow-up to one could start a second thread for
+        // the same work; the server looks before the coordinator does it.
+        const earlier = allow_duplicate || new_work ? [] : host.similarEarlier(message_id, title, instructions);
+        if (earlier.length) {
+          throw new Error(
+            `Earlier threads look like the same work:\n${earlier.map((c) => `${renderThread(c.thread)} · last change ${c.thread.updatedAt.slice(0, 10)}\n${indent(`asked: ${clip(c.ask.replace(/\s+/g, " "), CANDIDATE_ASK_MAX)}`)}`).join("\n")}\nIf the ask continues or changes one of them, send it there with message_thread and a project_ack linking it (that reopens it). If it is new work, call start_thread again with new_work: true.`,
           );
         }
         // A person's ask always gets a visible "on it" line, not just a card.

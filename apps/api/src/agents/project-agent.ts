@@ -112,9 +112,12 @@ import {
   type FinishedThread,
   type InboxItem,
   onlyObserving,
+  promptSections,
   type Relay,
+  type ThreadCandidate,
   type TurnNow,
 } from "./coordinator";
+import { overlap, ThreadIndex } from "./thread-search";
 import { type Author, type KnowledgeHost, type KnowledgeSnapshot, KnowledgeStore } from "./knowledge";
 import { fillTurnHistory, markTurnHistory, TURN_HISTORY_BATCH } from "../projects/turn-history";
 import { meteredForTurn, recordTurn, TurnMeter, turnFigures, type TurnRow } from "../usage";
@@ -382,6 +385,31 @@ const DUPLICATE_WINDOW_MS = 15 * 60 * 1000;
 
 /** Most recent project-chat messages the coordinator sees each turn. */
 const COORDINATOR_HISTORY = 40;
+/**
+ * Days a finished thread stays in the coordinator's thread list. A busy project had hundreds of finished
+ * threads there, the largest part of every turn's prompt; older ones are found by their words instead.
+ */
+const LISTED_DAYS = 14;
+/** Earlier threads shown under a new message at most. */
+const CANDIDATES_MAX = 3;
+/** How much of a new message is matched against earlier threads. */
+const CANDIDATE_QUERY_MAX = 2000;
+/** How much of a thread's ask and brief its search words come from. */
+const SEARCH_BRIEF_MAX = 1500;
+/** How much of a new message an earlier thread must cover, in the weight of its rarer words, to be shown. */
+const CANDIDATE_SCORE = 0.3;
+/** How much of a new thread's title an earlier thread must cover for start_thread to name it first. */
+const EARLIER_SCORE = 0.75;
+/** A note this much like one already relayed between the same two threads is the same note. */
+const RELAY_SAME = 0.8;
+
+/**
+ * Finished threads that last changed before this are left out of the coordinator's list. It moves once a
+ * day, so through the day the list only grows at its end and stays in the provider's cached prefix.
+ */
+export function listedSince(now: Date): string {
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - LISTED_DAYS)).toISOString();
+}
 
 /** A plan step moving alone reaches the project list at most this often, the rate the list refreshes. */
 const LIVE_STEP_WRITE_MS = 15_000;
@@ -3101,6 +3129,7 @@ export class ProjectAgent extends Agent<Env> {
       // The goal this turn shows the coordinator: a thread for it starts only while that same goal is open.
       const turnGoal = openGoal ? { createdAt: openGoal.createdAt, createdBy: openGoal.createdBy, clis: goalClis, auto: onlyGoal && askClis === goalClis } : null;
       const threads = this.listThreads();
+      const since = listedSince(new Date());
       const promptInput: Parameters<typeof coordinatorPrompt>[0] = {
         projectName,
         names,
@@ -3120,8 +3149,12 @@ export class ProjectAgent extends Agent<Env> {
         askerClis,
         goalClis,
         goalComputerClis,
+        listedSince: since,
+        candidates: this.threadCandidates(inbox, threads, since),
       };
       const prompt = coordinatorPrompt(promptInput);
+      // Which part of the prompt grows, turn by turn; the cached share of each call is in usage_events.
+      console.log("coordinator prompt", JSON.stringify({ project: this.name, total: prompt.length, sections: promptSections(prompt) }));
       // The same tools either way; each way of working counts its own usage for the messages it posts.
       const tools = (meter: StatsMeter) => [
         ...coordinatorTools(this.coordinatorHost(meter, this.followUpFor(inbox), questions, reacted, this.startedFor(inbox), askClis, this.homeAsks(inbox), turnGoal), this.knowledgeHost({ kind: "agent", id: COORDINATOR_ID }), {
@@ -3396,6 +3429,52 @@ export class ProjectAgent extends Agent<Env> {
     });
   }
 
+  /**
+   * Every thread with the words it can be found by (title, the ask it started on, its brief), for the
+   * coordinator's search, the candidates under new messages and start_thread's look at earlier work.
+   */
+  private threadSearch(): { index: ThreadIndex; byId: Map<string, Thread>; pick: (found: { id: string }[]) => ThreadCandidate[] } {
+    const byId = new Map(this.listThreads().map((t) => [t.id, t]));
+    const roots = new Map(
+      this.sql<{ id: string; body: string | null; author_kind: string | null }>`
+        SELECT t.id AS id, m.body AS body, m.author_kind AS author_kind FROM threads t LEFT JOIN messages m ON m.id = t.root_message_id`.map((r) => [
+        r.id,
+        { body: r.body ?? "", person: r.author_kind === "user" },
+      ]),
+    );
+    const briefs = new Map<string, string>();
+    for (const r of this.sql<{ thread_id: string; note: string | null }>`SELECT thread_id, json_extract(relay, '$.note') AS note FROM messages
+      WHERE thread_id IS NOT NULL AND relay IS NOT NULL AND json_extract(relay, '$.kind') = 'brief' ORDER BY seq`) {
+      if (r.note && !briefs.has(r.thread_id)) briefs.set(r.thread_id, r.note.slice(0, SEARCH_BRIEF_MAX));
+    }
+    const index = new ThreadIndex(
+      [...byId.values()].map((t) => ({ id: t.id, title: t.title, text: `${roots.get(t.id)?.body.slice(0, SEARCH_BRIEF_MAX) ?? ""}\n${briefs.get(t.id) ?? ""}` })),
+    );
+    // What a thread was asked: the person's own words, or the brief when it started on a post of Myrel's.
+    const ask = (id: string) => {
+      const root = roots.get(id);
+      return (root?.person ? root.body : briefs.get(id) || root?.body) ?? "";
+    };
+    const pick = (found: { id: string }[]) => found.flatMap((f) => (byId.has(f.id) ? [{ thread: byId.get(f.id)!, ask: ask(f.id) }] : []));
+    return { index, byId, pick };
+  }
+
+  /** Earlier threads, left out of the coordinator's list, whose words match each new message of the turn. */
+  private threadCandidates(inbox: InboxItem[], threads: Thread[], since: string): Record<string, ThreadCandidate[]> {
+    const earlier = new Set(threads.filter((t) => t.resolved && t.updatedAt < since).map((t) => t.id));
+    const asks = inbox.flatMap((i) => (i.kind === "message" || i.kind === "routine" || i.kind === "edited" ? [i.messageId] : []));
+    if (earlier.size === 0 || asks.length === 0) return {};
+    const search = this.threadSearch();
+    const out: Record<string, ThreadCandidate[]> = {};
+    for (const id of new Set(asks)) {
+      const message = this.getMessage(id);
+      if (!message || message.threadId) continue;
+      const found = search.index.search(message.body.slice(0, CANDIDATE_QUERY_MAX), { limit: CANDIDATES_MAX, minScore: CANDIDATE_SCORE, minShared: 2, among: earlier });
+      if (found.length) out[id] = search.pick(found);
+    }
+    return out;
+  }
+
   private coordinatorHost(
     meter?: StatsMeter,
     /** Who a follow-up this turn forwards is for (see followUpFor); undefined when nobody asked for it. */
@@ -3415,6 +3494,9 @@ export class ProjectAgent extends Agent<Env> {
      */
     turnGoal: { createdAt: string; createdBy: string; clis: string[]; auto: boolean } | null = null,
   ): CoordinatorHost {
+    // Built on the first search of the turn: most turns never search.
+    let search: ReturnType<ProjectAgent["threadSearch"]> | null = null;
+    const threadSearch = () => (search ??= this.threadSearch());
     // The posts made this turn: a thread on one of them splits off the ask this turn routes.
     const posted = new Set<string>();
     const post = (body: string, relay?: MessageRelay) => {
@@ -3476,6 +3558,16 @@ export class ProjectAgent extends Agent<Env> {
         return thread;
       },
       findDuplicate: (messageId) => this.findDuplicateThread(messageId),
+      searchThreads: (query, limit) => {
+        const search = threadSearch();
+        return search.pick(search.index.search(query, { limit, minShared: 1 }));
+      },
+      similarEarlier: (rootMessageId, title) => {
+        const search = threadSearch();
+        const since = listedSince(new Date());
+        const earlier = new Set([...search.byId.values()].filter((t) => t.resolved && t.updatedAt < since && t.rootMessageId !== rootMessageId).map((t) => t.id));
+        return search.pick(search.index.search(title, { limit: CANDIDATES_MAX, minScore: EARLIER_SCORE, minShared: 2, among: earlier }));
+      },
       closeThread: (threadId, input) => this.closeThread(threadId, { ...input, by: "coordinator" }),
       messageThread: async (threadId, note, kind, interrupt) => {
         const thread = this.getThread(threadId);
@@ -3523,6 +3615,12 @@ export class ProjectAgent extends Agent<Env> {
         const finishedSince = from.resolved && !!lastNote?.at && from.updatedAt > lastNote.at;
         if (recent!.n > 0 && !finishedSince) {
           throw new Error(`You already relayed between "${from.title}" and "${to.title}" in the last few minutes; do not relay again.`);
+        }
+        // The prompt shows older notes only in part, so the same note is caught here rather than by the model.
+        const sent = this.sql<{ note: string; created_at: string }>`SELECT note, created_at FROM coordinator_relays
+          WHERE from_thread_id = ${from.id} AND to_thread_id = ${to.id}`.find((r) => overlap(r.note, note) >= RELAY_SAME);
+        if (sent) {
+          throw new Error(`You already sent "${to.title}" this note about "${from.title}" on ${sent.created_at.slice(0, 10)}; do not send it again.`);
         }
         this.sql`INSERT INTO coordinator_relays (from_thread_id, to_thread_id, note, created_at)
           VALUES (${from.id}, ${to.id}, ${note}, ${new Date().toISOString()})`;
