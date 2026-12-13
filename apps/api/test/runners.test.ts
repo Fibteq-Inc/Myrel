@@ -1709,6 +1709,50 @@ describe("runner settings and updates", () => {
   });
 });
 
+describe("CLI updates", () => {
+  it("asks the computer to update one of its CLIs and shows how it goes, for the owner only", async () => {
+    const user = await signUp();
+    const { runner, token } = await pair(user);
+    const clis = [{ id: "claude", version: "2.1.0 (Claude Code)", updatable: true }, { id: "muse", version: "Muse Code 1.4.28" }];
+    const { frames, send } = await connectRunner(token, ["folders", "cli-update"], { clis });
+    await until(async () => (await listRunners(user))[0]?.online, "online");
+
+    // Someone else's computer is not found; a CLI that is not installed, or has no update command, is refused.
+    const other = await signUp();
+    expect((await api(`/api/runners/${runner.id}/clis/claude/update`, { method: "POST", token: other })).status).toBe(404);
+    expect((await api(`/api/runners/${runner.id}/clis/codex/update`, { method: "POST", token: user })).status).toBe(404);
+    expect((await api(`/api/runners/${runner.id}/clis/nope/update`, { method: "POST", token: user })).status).toBe(400);
+    const muse = await api(`/api/runners/${runner.id}/clis/muse/update`, { method: "POST", token: user });
+    expect(muse.status).toBe(409);
+    expect(frames.some((f) => f.type === "cli.update")).toBe(false);
+
+    const req = api(`/api/runners/${runner.id}/clis/claude/update`, { method: "POST", token: user });
+    const asked = await until(() => frames.find((f) => f.type === "cli.update"), "cli.update");
+    if (asked.type !== "cli.update") throw new Error("unreachable");
+    expect(asked.cli).toBe("claude");
+    const at = new Date().toISOString();
+    send({ type: "cli.update.accepted", requestId: asked.requestId, cli: "claude", update: { state: "waiting", from: "2.1.0 (Claude Code)", running: 1, at } });
+    const res = await req;
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { runner: Runner }).runner.clis.find((c) => c.id === "claude")?.update).toMatchObject({ state: "waiting", running: 1 });
+
+    send({ type: "cli.update.status", cli: "claude", update: { state: "updated", from: "2.1.0 (Claude Code)", to: "2.2.0 (Claude Code)", at } });
+    await until(async () => (await listRunners(user))[0]?.clis.find((c) => c.id === "claude")?.update?.state === "updated", "updated");
+    send({ type: "cli.update.status", cli: "claude", update: null });
+    await until(async () => !(await listRunners(user))[0]?.clis.find((c) => c.id === "claude")?.update, "update cleared");
+  });
+
+  it("asks an older runner to update itself first", async () => {
+    const user = await signUp();
+    const { runner, token } = await pair(user);
+    await connectRunner(token, ["folders"]);
+    await until(async () => (await listRunners(user))[0]?.online, "online");
+    const res = await api(`/api/runners/${runner.id}/clis/claude/update`, { method: "POST", token: user });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { message: string }).message).toMatch(/npx myrel-runner@latest update/);
+  });
+});
+
 describe("SSH", () => {
   const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl myrel:myrel:prod-web";
   const HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFZrbg1uJZrbmBhqzqQ0RfyGYeGk1sP4dGv8Vb7Kp2xY";

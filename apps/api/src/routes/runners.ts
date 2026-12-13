@@ -5,6 +5,7 @@ import {
   ClaudeLoginInput,
   ClaudeSettingsInput,
   CliAccountId,
+  CliId,
   isNewerRunner,
   PairRunnerInput,
   type PairRunnerResult,
@@ -139,6 +140,26 @@ export const runnerRoutes = new Hono<AppEnv>()
     if (runner.version && !isNewerRunner(version, runner.version)) return c.json({ runner });
     const agent = await getAgentByName(c.env.RUNNER_AGENT, id);
     const result = await agent.requestUpdate(version, input.data.now);
+    if (!result.ok) return c.json({ error: "runner_failed", message: result.reason }, 409);
+    const [row] = await db.select().from(runners).where(eq(runners.id, id));
+    return c.json({ runner: await toRunner(c.env, row!) });
+  })
+  // Updates one of the computer's CLIs with that CLI's own update command, after its running tasks.
+  // Only the computer's owner; the command itself is the runner's, Myrel sends only the CLI's id.
+  .post("/:id/clis/:cli/update", async (c) => {
+    const id = c.req.param("id");
+    const cli = CliId.safeParse(c.req.param("cli"));
+    if (!cli.success) return c.json({ error: "invalid_input", issues: cli.error.issues }, 400);
+    if (!(await ownsRunner(c.env, id, c.get("user").id))) return c.json({ error: "not_found" }, 404);
+    const db = createDb(c.env.DB);
+    const [current] = await db.select().from(runners).where(eq(runners.id, id));
+    const runner = await toRunner(c.env, current!);
+    const installed = runner.clis.find((x) => x.id === cli.data);
+    if (!installed) return c.json({ error: "not_found", message: "This CLI is not installed on the computer." }, 404);
+    if (runner.features.includes("cli-update") && !installed.updatable) {
+      return c.json({ error: "runner_failed", message: "This CLI has no update command of its own; update it the way it was installed." }, 409);
+    }
+    const result = await (await getAgentByName(c.env.RUNNER_AGENT, id)).requestCliUpdate(cli.data);
     if (!result.ok) return c.json({ error: "runner_failed", message: result.reason }, 409);
     const [row] = await db.select().from(runners).where(eq(runners.id, id));
     return c.json({ runner: await toRunner(c.env, row!) });

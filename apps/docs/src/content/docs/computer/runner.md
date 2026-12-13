@@ -16,6 +16,15 @@ When a new myrel-runner is out, the computer's label in the list says so, and it
 
 The **Update** button works for a runner installed with `npx myrel-runner service install`. A runner started in a terminal is updated by stopping it and running `npx myrel-runner@latest start`. The desktop app updates its runner with the app.
 
+## Update a CLI
+
+The **CLIs** tab lists the coding CLIs on the computer with their versions. Each one that has an update command of its own (Claude Code, Codex, OpenCode, Cursor CLI, Hermes Agent, Kimi Code, Qwen Code, MiniMax Code, Antigravity CLI) has an **Update** button; Muse Code has none, so update it the way you installed it.
+
+- The button runs the CLI's own update command on the computer, which updates it the way it was installed. Only you, the computer's owner, see it.
+- If the CLI is working on a task for Myrel, the update waits for it to finish, for up to 10 minutes. New tasks for that CLI wait while it updates.
+- The row then shows the new version, "Version unchanged" with what the CLI said (already the newest, or the command it wants you to run, for example for an npm install), or why it could not update.
+- With changes from Myrel turned off on the computer (`myrel-runner settings remote off`), the button is off too.
+
 ## Settings
 
 Choose your computer, then the **Settings** tab. Removing a computer from Myrel is at the bottom of the same tab.

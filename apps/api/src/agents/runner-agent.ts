@@ -6,6 +6,7 @@ import {
   type TaskModel,
   type CliAccount,
   type CliId,
+  type CliUpdateState,
   type ClaudeLoginStart,
   type ClaudeSettingsFile,
   type ClaudeSettingsInput,
@@ -294,6 +295,13 @@ export class RunnerAgent extends Agent<Env> {
         return;
       case "update.status":
         await this.saveInfo({ update: frame.update ?? undefined });
+        return;
+      case "cli.update.accepted":
+        await this.saveCliUpdate(frame.cli, frame.update);
+        this.waiting.get(frame.requestId)?.(frame);
+        return;
+      case "cli.update.status":
+        await this.saveCliUpdate(frame.cli, frame.update ?? undefined);
         return;
       case "dirs":
       case "claude.login":
@@ -653,6 +661,14 @@ export class RunnerAgent extends Agent<Env> {
     return { ok: true, update: answer.update };
   }
 
+  /** Asks the computer to update one of its CLIs with that CLI's own update command. Callable over RPC. */
+  async requestCliUpdate(cli: CliId): Promise<RunnerResult<{ update: CliUpdateState }>> {
+    const answer = await this.ask({ type: "cli.update", cli }, "cli-update");
+    if (answer.ok === false) return answer;
+    if (answer.type !== "cli.update.accepted") return { ok: false, reason: "Unexpected answer from the computer." };
+    return { ok: true, update: answer.update };
+  }
+
   /** Makes a key on the computer for a project's SSH server, or takes one of its own (`existing`). Callable over RPC. */
   async sshKeygen(ref: SshKeyRef, comment: string, existing?: string): Promise<RunnerResult<{ publicKey: string; fingerprint: string; protected: boolean }>> {
     const answer = await this.ask({ type: "ssh.keygen", ...ref, comment, ...(existing && { existing }) }, "ssh", 60_000);
@@ -733,7 +749,9 @@ export class RunnerAgent extends Agent<Env> {
                     ? "Update myrel-runner on this computer to make new folders from here (npx myrel-runner@latest update)."
                     : feature === "claude-manage"
                       ? "Update myrel-runner on this computer to manage Claude Code accounts and settings from here (npx myrel-runner@latest update)."
-                      : feature === "goal-check"
+                      : feature === "cli-update"
+                        ? "Update myrel-runner on this computer to update its CLIs from here (npx myrel-runner@latest update)."
+                        : feature === "goal-check"
                         ? "Update myrel-runner on this computer to run a goal's check command from here (npx myrel-runner@latest update)."
                         : "Update myrel-runner on this computer to add folders from here (npx myrel-runner@latest update).",
       };
@@ -753,6 +771,19 @@ export class RunnerAgent extends Agent<Env> {
   }
 
   /** Saves part of what the computer told us, between two hellos. */
+  /** How a CLI's update goes, kept with the CLI in the computer's info until the next hello. */
+  private async saveCliUpdate(cli: CliId, update: CliUpdateState | undefined) {
+    const db = createDb(this.env.DB);
+    const [row] = await db.select({ info: schema.runners.info }).from(schema.runners).where(eq(schema.runners.id, this.name));
+    const info = parseInfo(row?.info ?? null);
+    if (!info) return;
+    const clis = info.clis.map((c) => (c.id !== cli ? c : update ? { ...c, update } : (({ update: _u, ...rest }) => rest)(c)));
+    await db
+      .update(schema.runners)
+      .set({ info: JSON.stringify({ ...info, clis }) })
+      .where(eq(schema.runners.id, this.name));
+  }
+
   private async saveInfo(patch: Partial<Pick<RunnerInfo, "folders" | "settings" | "update">>) {
     const db = createDb(this.env.DB);
     const [row] = await db.select({ info: schema.runners.info }).from(schema.runners).where(eq(schema.runners.id, this.name));
