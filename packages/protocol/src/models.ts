@@ -369,6 +369,13 @@ export const Task = z.object({
   summary: z.string().nullable(),
   createdAt: Timestamp,
   finishedAt: Timestamp.nullable(),
+  /**
+   * A turn on a person's computer whose thread worktree was saved before it started (runner feature
+   * "checkpoints"): its owner (`ownerId`, the computer's) can put the files back to how they were.
+   * restoredAt: when they last did, from this turn; undo: that restore can still be undone (no turn
+   * started since, which clients also check against the other tasks). Absent on other tasks.
+   */
+  checkpoint: z.object({ ownerId: z.string(), restoredAt: Timestamp.nullable(), undo: z.boolean() }).optional(),
 });
 export type Task = z.infer<typeof Task>;
 

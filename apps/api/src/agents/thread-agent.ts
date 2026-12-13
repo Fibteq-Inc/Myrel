@@ -284,6 +284,12 @@ type TaskRow = {
   created_at: string;
   finished_at: string | null;
   reported: number;
+  /** The runner's checkpoint of the worktree before this turn (feature "checkpoints"), and the computer owner who may restore it. */
+  checkpoint: string | null;
+  checkpoint_owner: string | null;
+  /** When its owner last put the files back to `checkpoint`, and the checkpoint that undoes that. */
+  restored_at: string | null;
+  restore_undo: string | null;
 };
 
 /**
@@ -309,7 +315,7 @@ type PendingNews = {
   noteIds: number[];
 };
 /** shared: the CLI worked in the project's folder itself, which it held on its computer (RunnerAgent.claimFolder). */
-type StoredSpec = Omit<TaskSpec, "harness"> & { harness: string; runnerId?: string; computer?: string; agent?: boolean; promptSize?: PromptSize; shared?: boolean };
+type StoredSpec = Omit<TaskSpec, "harness"> & { harness: string; runnerId?: string; computer?: string; folder?: string; agent?: boolean; promptSize?: PromptSize; shared?: boolean };
 
 /** A finished run as a statistics row; whom it worked for and its cost are the caller's to add. */
 function turnRow(row: TaskRow, ids: { projectId: string; threadId: string }, progress: TaskProgress): TurnRow {
@@ -492,6 +498,13 @@ export class ThreadAgent extends Agent<Env> {
       agent TEXT
     )`;
     this.migrateLogTimes();
+    // Turn checkpoints came later; older threads gain the columns.
+    if (!this.sql<{ name: string }>`PRAGMA table_info(tasks)`.some((c) => c.name === "checkpoint")) {
+      this.sql`ALTER TABLE tasks ADD COLUMN checkpoint TEXT`;
+      this.sql`ALTER TABLE tasks ADD COLUMN checkpoint_owner TEXT`;
+      this.sql`ALTER TABLE tasks ADD COLUMN restored_at TEXT`;
+      this.sql`ALTER TABLE tasks ADD COLUMN restore_undo TEXT`;
+    }
     this.sql`CREATE TABLE IF NOT EXISTS github_events (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       body TEXT NOT NULL,
@@ -1140,7 +1153,7 @@ export class ThreadAgent extends Agent<Env> {
         // The person's own CLI does the work, so the run shows that CLI.
         const run = { ...spec, title: CLI_NAMES[workspace.cli] };
         await this.launch(
-          stored(run, { harness: workspace.cli, runnerId: workspace.runnerId, computer: workspace.runnerName, ...(input.shared && { shared: true }) }),
+          stored(run, { harness: workspace.cli, runnerId: workspace.runnerId, computer: workspace.runnerName, folder: workspace.path, ...(input.shared && { shared: true }) }),
           backend.id,
           () => backend.start(run, {}),
           language,
@@ -3621,6 +3634,70 @@ export class ThreadAgent extends Agent<Env> {
     });
   }
 
+  /**
+   * The checkpoint the runner on `runnerId` saved of the thread's worktree before turn `taskId` started
+   * (runner feature "checkpoints"). Only that computer's owner may put the files back to it. Callable over RPC.
+   */
+  async taskCheckpoint(taskId: string, commit: string, runnerId: string): Promise<void> {
+    const [row] = this.sql<TaskRow>`SELECT * FROM tasks WHERE id = ${taskId}`;
+    if (!row) return;
+    const spec = JSON.parse(row.spec) as StoredSpec;
+    // Only the computer that runs the turn speaks for it.
+    if (spec.runnerId !== runnerId) return;
+    const [owner] = await createDb(this.env.DB).select({ userId: schema.runners.userId }).from(schema.runners).where(eq(schema.runners.id, runnerId));
+    if (!owner) return;
+    this.sql`UPDATE tasks SET checkpoint = ${commit}, checkpoint_owner = ${owner.userId} WHERE id = ${taskId}`;
+    await this.publishTask(taskId);
+  }
+
+  /**
+   * Puts the files of the thread's worktree on the person's computer back to how they were before
+   * turn `taskId`, or with `undo` back to how they were just before that turn's last restore. Only the
+   * computer's owner, never while a turn runs, and an undo only while no turn started since the
+   * restore (it would throw that turn's work away). The commits stay: what changed shows as
+   * uncommitted changes. One line in the thread tells people and, on its next turn, the agent.
+   * Callable over RPC.
+   */
+  async restoreTurn(
+    taskId: string,
+    person: { id: string; name: string },
+    undo = false,
+  ): Promise<{ ok: true; files: number } | { ok: false; error: string; code: "not_found" | "forbidden" | "conflict" }> {
+    const [row] = this.sql<TaskRow>`SELECT * FROM tasks WHERE id = ${taskId}`;
+    const spec = row ? (JSON.parse(row.spec) as StoredSpec) : null;
+    if (!row?.checkpoint || !spec?.runnerId || !spec.folder) return { ok: false, error: "This turn has no saved files to go back to.", code: "not_found" };
+    if (row.checkpoint_owner !== person.id || !(await ownsComputer(this.env, spec.runnerId, person.id))) {
+      return { ok: false, error: "Only the person whose computer this turn ran on can put its files back.", code: "forbidden" };
+    }
+    if (this.runningTask()) return { ok: false, error: "The thread is working right now. Stop it, or wait for its turn to end.", code: "conflict" };
+    if (undo) {
+      if (!row.restore_undo || !row.restored_at) return { ok: false, error: "There is no restore to undo.", code: "conflict" };
+      if (this.sql<{ id: string }>`SELECT id FROM tasks WHERE created_at > ${row.restored_at} LIMIT 1`.length) {
+        return { ok: false, error: "A turn ran since the restore, so undoing it would throw that turn's work away.", code: "conflict" };
+      }
+    }
+    const { projectId, threadId } = this.ids();
+    const runner = await getAgentByName(this.env.RUNNER_AGENT, spec.runnerId);
+    const done = await runner.restoreCheckpoint({ threadId, folder: spec.folder, commit: undo ? row.restore_undo! : row.checkpoint });
+    if (!done.ok) return { ok: false, error: done.reason, code: "conflict" };
+    // One restore at a time can be undone: the latest.
+    const touched = this.sql<{ id: string }>`SELECT id FROM tasks WHERE restore_undo IS NOT NULL OR id = ${taskId}`.map((r) => r.id);
+    this.sql`UPDATE tasks SET restored_at = NULL, restore_undo = NULL WHERE restore_undo IS NOT NULL`;
+    if (!undo) this.sql`UPDATE tasks SET restored_at = ${new Date().toISOString()}, restore_undo = ${done.undo} WHERE id = ${taskId}`;
+    for (const id of touched) await this.publishTask(id);
+    const tr = this.getMeta("language") === "tr";
+    const when = `${row.created_at.slice(0, 16).replace("T", " ")} UTC`;
+    const body = undo
+      ? tr
+        ? `${person.name}, dosyaları geri döndürmeyi geri aldı: worktree'deki dosyalar geri dönmeden hemen önceki halinde.`
+        : `${person.name} undid putting the files back: the worktree's files are as they were just before.`
+      : tr
+        ? `${person.name}, bu thread'in worktree'sindeki dosyaları ${when} tarihinde başlayan turdan önceki haline döndürdü (${done.files} dosya). Commit'ler duruyor; aradaki fark commit'lenmemiş değişiklik olarak görünüyor.`
+        : `${person.name} put the files of this thread's worktree back to how they were before the turn that started ${when} (${done.files} file(s)). The commits stay; the difference shows as uncommitted changes.`;
+    await (await getAgentByName(this.env.PROJECT_AGENT, projectId)).sendMessage({ threadId, authorKind: "system", authorId: SYSTEM_ID, body });
+    return { ok: true, files: done.files };
+  }
+
   /** One task's recent terminal output, or null when the thread has no such task. Callable over RPC. */
   getTaskLog(taskId: string): TerminalLine[] | null {
     if (!this.sql<{ id: string }>`SELECT id FROM tasks WHERE id = ${taskId}`.length) return null;
@@ -4228,6 +4305,9 @@ export class ThreadAgent extends Agent<Env> {
       summary: row.summary,
       createdAt: row.created_at,
       finishedAt: row.finished_at,
+      ...(row.checkpoint && row.checkpoint_owner && {
+        checkpoint: { ownerId: row.checkpoint_owner, restoredAt: row.restored_at, undo: !!row.restore_undo },
+      }),
     };
   }
 

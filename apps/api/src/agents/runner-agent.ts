@@ -259,6 +259,12 @@ export class RunnerAgent extends Agent<Env> {
         await (await getAgentByName(this.env.THREAD_AGENT, task.thread_id)).agentFolders(task.id, frame.folders);
         return;
       }
+      case "task.checkpoint": {
+        const [task] = this.sql<TaskRow>`SELECT * FROM tasks WHERE id = ${frame.taskId}`;
+        if (!task || task.coordinator) return;
+        await (await getAgentByName(this.env.THREAD_AGENT, task.thread_id)).taskCheckpoint(task.id, frame.commit, this.name);
+        return;
+      }
       case "task.done": {
         const [task] = this.sql<TaskRow>`SELECT * FROM tasks WHERE id = ${frame.taskId}`;
         if (task?.status !== "running") return;
@@ -301,6 +307,7 @@ export class RunnerAgent extends Agent<Env> {
       case "claude.cancelled":
       case "claude.settings":
       case "task.steered":
+      case "checkpoint.restored":
       case "ssh.key":
       case "ssh.keylist":
       case "ssh.hostkeylist":
@@ -645,6 +652,17 @@ export class RunnerAgent extends Agent<Env> {
     return { ok: true, file };
   }
 
+  /**
+   * Puts the files of a thread's worktree back to one of its turn checkpoints (feature "checkpoints"),
+   * after the computer saves how they are now (`undo`). Callable over RPC.
+   */
+  async restoreCheckpoint(input: { threadId: string; folder: string; commit: string }): Promise<RunnerResult<{ files: number; undo: string }>> {
+    const answer = await this.ask({ type: "checkpoint.restore", ...input }, "checkpoints", 120_000);
+    if (answer.ok === false) return answer;
+    if (answer.type !== "checkpoint.restored") return { ok: false, reason: "Unexpected answer from the computer." };
+    return { ok: true, files: answer.files, undo: answer.undo };
+  }
+
   /** Asks the computer to update myrel-runner to `version`. Callable over RPC. */
   async requestUpdate(version: string, now: boolean): Promise<RunnerResult<{ update: RunnerUpdateState }>> {
     const answer = await this.ask({ type: "runner.update", version, now }, "update");
@@ -735,6 +753,8 @@ export class RunnerAgent extends Agent<Env> {
                       ? "Update myrel-runner on this computer to manage Claude Code accounts and settings from here (npx myrel-runner@latest update)."
                       : feature === "goal-check"
                         ? "Update myrel-runner on this computer to run a goal's check command from here (npx myrel-runner@latest update)."
+                        : feature === "checkpoints"
+                          ? "Update myrel-runner on this computer to put a thread's files back from here (npx myrel-runner@latest update)."
                         : "Update myrel-runner on this computer to add folders from here (npx myrel-runner@latest update).",
       };
     }

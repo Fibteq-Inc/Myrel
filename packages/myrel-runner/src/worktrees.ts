@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdir, realpath, stat } from "node:fs/promises";
 import { basename, join, relative } from "node:path";
 import { promisify } from "node:util";
+import { dropCheckpoints } from "./checkpoints";
 import { childEnv, readJson, runnerHome, writeJson } from "./config";
 
 const run = promisify(execFile);
@@ -80,6 +81,16 @@ export async function threadWorktree(
   return { cwd: join(worktree.path, relative(root, await realpath(folder))), worktree, created };
 }
 
+/** The thread's worktree of the git repository `folder` is in, if it has one; never makes one. */
+export async function findThreadWorktree(folder: string, threadId: string): Promise<Worktree | null> {
+  const root = await git(folder, ["rev-parse", "--show-toplevel"])
+    .then((r) => realpath(r.stdout.trim()))
+    .catch(() => null);
+  if (!root) return null;
+  const worktree = (await listWorktrees()).find((w) => w.repo === root && w.threadId === threadId);
+  return worktree && (await stat(worktree.path).catch(() => null)) ? worktree : null;
+}
+
 /** The commits finished work ends up in: the main checkout's own, and the remote's default branch as last fetched. */
 async function mergeTargets(repo: string): Promise<string[]> {
   const refs = ["HEAD"];
@@ -152,6 +163,8 @@ export async function removeWorktree(w: Worktree, { force = false } = {}): Promi
   await git(w.repo, ["worktree", "prune"]).catch(() => {});
   // -d keeps a branch whose commits are not merged anywhere yet.
   if (state.merged) await git(w.repo, ["branch", "-d", w.branch]).catch(() => {});
+  // The thread's turn checkpoints went with its worktree.
+  await dropCheckpoints(w.repo, w.threadId).catch(() => {});
   await saveWorktrees((await listWorktrees()).filter((x) => x.path !== w.path));
 }
 

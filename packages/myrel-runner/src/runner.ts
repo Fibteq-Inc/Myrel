@@ -26,7 +26,8 @@ import { relaunchService, upgradeService } from "./service";
 import { StatsSampler } from "./stats";
 import { sharedFolder, TaskRunner } from "./tasks";
 import { CONFIRM_MS, Updater } from "./updater";
-import { pruneWorktrees } from "./worktrees";
+import { findThreadWorktree, pruneWorktrees } from "./worktrees";
+import { restoreCheckpoint } from "./checkpoints";
 import { cleanGoalChecks, type GoalCheckOutcome, runGoalCheck } from "./goal-check";
 
 export const RUNNER_VERSION = "0.49.2";
@@ -231,6 +232,7 @@ export async function startRunner(opts: StartOptions = {}): Promise<RunnerHandle
         "mkdir",
         "claude-manage",
         "goal-check",
+        "checkpoints",
         ...(updates === "service" ? (["update"] as const) : []),
         ...(statsOn() ? (["stats"] as const) : []),
       ],
@@ -434,6 +436,19 @@ export async function startRunner(opts: StartOptions = {}): Promise<RunnerHandle
       );
       log(outcome.ran ? `${outcome.passed ? "✓" : "✗"} The goal's check ${outcome.passed ? "passed" : `failed (exit ${outcome.code ?? "none"})`}` : `✗ The goal's check could not run: ${outcome.output.slice(0, 200)}`);
       return answerCheck(outcome);
+    }
+    // The person whose computer this is asked, on a confirmation in Myrel, to put a thread's files back.
+    if (frame.type === "checkpoint.restore") {
+      const current = await loadConfig();
+      if (current.access === "read") throw new Error("This computer gives Myrel read-only access, so Myrel changes no files on it.");
+      const folder = await sharedFolder(current, frame.folder);
+      if (!folder) throw new Error(`The folder ${frame.folder} is not shared on this computer.`);
+      const worktree = await findThreadWorktree(folder, frame.threadId);
+      if (!worktree) throw new Error("This thread's worktree is no longer on this computer.");
+      if (tasks.inUse(worktree)) throw new Error("The thread is working in it right now. Try again once its turn ends.");
+      const restored = await restoreCheckpoint(worktree.path, frame.threadId, frame.commit);
+      log(`Put ${restored.files} file(s) in ${worktree.path} back to a checkpoint (from Myrel)`);
+      return send({ type: "checkpoint.restored", requestId, files: restored.files, undo: restored.undo });
     }
     config = await loadConfig();
     if (frame.type === "settings.set") {

@@ -190,6 +190,8 @@ export type RunnerCli = z.infer<typeof RunnerCli>;
  * "mkdir": makes a new folder inside the one being browsed in the folder picker ("dir.create").
  * "claude-manage": adds a Claude Code login through its own browser sign-in and edits each login's
  * settings.json with its secret values kept on the computer ("claude.add", "claude.settings.read/write").
+ * "checkpoints": saves the thread's worktree before each agent turn under a hidden git ref and reports it
+ * ("task.checkpoint"), and puts the worktree's files back to one when asked ("checkpoint.restore").
  */
 export const RunnerFeature = z.enum([
   "folders",
@@ -216,6 +218,7 @@ export const RunnerFeature = z.enum([
   "mkdir",
   "claude-manage",
   "goal-check",
+  "checkpoints",
 ]);
 
 /**
@@ -501,6 +504,9 @@ export const ClaudeSettingsInput = z.object({
 });
 export type ClaudeSettingsInput = z.infer<typeof ClaudeSettingsInput>;
 
+/** A git commit id (SHA-1 or SHA-256). */
+export const GitCommit = z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/);
+
 /** Frames the runner sends. */
 export const RunnerToServer = z.discriminatedUnion("type", [
   RunnerInfo.extend({
@@ -539,6 +545,13 @@ export const RunnerToServer = z.discriminatedUnion("type", [
   }),
   /** Every 25 seconds; carries the computer's latest measurement (feature "stats"). */
   z.object({ type: z.literal("ping"), stats: RunnerStats.optional().catch(undefined) }),
+  /**
+   * The checkpoint of the thread's worktree saved before this turn started (feature "checkpoints"):
+   * its files as they were, which "checkpoint.restore" can put back.
+   */
+  z.object({ type: z.literal("task.checkpoint"), taskId: TaskId, commit: GitCommit }),
+  /** Answers "checkpoint.restore": how many files it wrote or removed, and the checkpoint that undoes it. */
+  z.object({ type: z.literal("checkpoint.restored"), requestId: RunnerRequestId, files: z.number().int().nonnegative(), undo: GitCommit }),
   /** The folders a task's CLI can work in without asking: where it runs first (feature "project-folders"). */
   z.object({ type: z.literal("task.folders"), taskId: TaskId, folders: z.array(z.string().min(1).max(1024)).max(60) }),
   // Answers to the server's folder requests (feature "folders").
@@ -727,6 +740,12 @@ export const ServerToRunner = z.discriminatedUnion("type", [
     command: z.string().min(1).max(500),
     timeoutSec: z.number().int().positive().max(900),
   }),
+  /**
+   * Put the files of the thread's worktree of `folder` back to one of its checkpoints (feature
+   * "checkpoints"), saving the current state first. Refused while a turn works there. Answered with
+   * "checkpoint.restored".
+   */
+  z.object({ type: z.literal("checkpoint.restore"), requestId: RunnerRequestId, threadId: ThreadId, folder: z.string().min(1).max(1024), commit: GitCommit }),
   /** Change some of the runner's settings (feature "settings"). Answered with "settings". */
   z.object({ type: z.literal("settings.set"), requestId: RunnerRequestId, settings: RunnerSettingsInput }),
   /** Add a Claude Code account with its own browser sign-in (feature "claude-manage"). */
