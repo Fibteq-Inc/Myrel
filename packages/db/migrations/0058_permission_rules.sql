@@ -1,0 +1,1 @@
+ALTER TABLE `projects` ADD `permission_rules` text;

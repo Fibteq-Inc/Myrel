@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { idPattern } from "./ids";
 import { LineAgent, ProjectId, TaskId, ThreadId, Timestamp } from "./models";
+import { PermissionRules } from "./permissions";
 import { SshHostKey, SshHostName, SshKeyRef, SshLocalKey, SshResult, SshTarget } from "./ssh";
 
 /**
@@ -190,6 +191,8 @@ export type RunnerCli = z.infer<typeof RunnerCli>;
  * "mkdir": makes a new folder inside the one being browsed in the folder picker ("dir.create").
  * "claude-manage": adds a Claude Code login through its own browser sign-in and edits each login's
  * settings.json with its secret values kept on the computer ("claude.add", "claude.settings.read/write").
+ * "permission-rules": applies task.start's `rules` (ProjectSettings.permissionRules) to the CLI's own
+ * permission settings, and says in a "task.note" which of them the CLI cannot apply.
  */
 export const RunnerFeature = z.enum([
   "folders",
@@ -216,6 +219,7 @@ export const RunnerFeature = z.enum([
   "mkdir",
   "claude-manage",
   "goal-check",
+  "permission-rules",
 ]);
 
 /**
@@ -539,6 +543,11 @@ export const RunnerToServer = z.discriminatedUnion("type", [
   }),
   /** Every 25 seconds; carries the computer's latest measurement (feature "stats"). */
   z.object({ type: z.literal("ping"), stats: RunnerStats.optional().catch(undefined) }),
+  /**
+   * A line about the run for its thread's log, from Myrel rather than the CLI: the project's permission
+   * rules the CLI cannot apply (feature "permission-rules").
+   */
+  z.object({ type: z.literal("task.note"), taskId: TaskId, text: z.string().min(1).max(2000) }),
   /** The folders a task's CLI can work in without asking: where it runs first (feature "project-folders"). */
   z.object({ type: z.literal("task.folders"), taskId: TaskId, folders: z.array(z.string().min(1).max(1024)).max(60) }),
   // Answers to the server's folder requests (feature "folders").
@@ -667,6 +676,12 @@ export const ServerToRunner = z.discriminatedUnion("type", [
      * does nothing with. A CLI that cannot run like that fails the task.
      */
     coordinator: z.object({ system: z.string().min(1).max(MAX_TASK_TEXT) }).optional(),
+    /**
+     * The project's permission rules, in order (feature "permission-rules"; only when there are some):
+     * the runner puts them in the CLI's own permission settings for this run, over the computer's
+     * access level, and never lets one loosen Myrel's own denies. Older runners ignore them.
+     */
+    rules: PermissionRules.min(1).optional(),
   }),
   /** A new GitHub token for a running task, before its last one expires (feature "git-token"). */
   z.object({ type: z.literal("task.github"), taskId: TaskId, github: TaskGithub }),

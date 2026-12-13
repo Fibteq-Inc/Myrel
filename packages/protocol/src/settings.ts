@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { UsageBudget } from "./budget";
 import { ProjectColor, ProjectIcon, ProjectRole } from "./models";
+import { PermissionRule, PermissionRules } from "./permissions";
 import { CliAccountId, CliId, type CliModel, type RunnerCli, RunnerId } from "./runner";
 
 /** Model providers a server can call. Each has its own key format and default model. */
@@ -264,6 +265,11 @@ export const ProjectSettings = z.object({
   cloudCli: CloudCli.default("opencode"),
   /** What the cloud sandbox may reach on the Internet. Older servers never send it. */
   cloudNetwork: CloudNetwork.catch({ mode: "open" }).default({ mode: "open" }),
+  /**
+   * The project's permission rules for the CLIs on members' computers, in order: the last that matches
+   * a step decides it (see permissions.ts). Older servers never send it.
+   */
+  permissionRules: z.array(PermissionRule).catch([]).default([]),
   /** Older servers never send it. */
   cliModels: CliModelDefaults.default({}),
   /**
@@ -322,6 +328,8 @@ export const UpdateProjectSettingsInput = z.object({
   color: ProjectColor.nullable().optional(),
   cloudCli: CloudCli.optional(),
   cloudNetwork: CloudNetwork.optional(),
+  /** Replaces the whole list. */
+  permissionRules: PermissionRules.optional(),
   /** Replaces the defaults of the CLIs it names; a CLI with both null goes back to its own default. */
   cliModels: CliModelDefaults.optional(),
   visualCheck: z.boolean().optional(),
