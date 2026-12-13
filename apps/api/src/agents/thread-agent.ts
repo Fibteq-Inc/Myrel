@@ -1526,16 +1526,15 @@ export class ThreadAgent extends Agent<Env> {
     const { projectId } = this.ids();
     if (place.kind === "local" && !(await runnerHasFeature(this.env, place.workspace.runnerId, "skills"))) return [];
     const builtins: BuiltinSkillName[] = (await visualCheckOn(this.env, projectId).catch(() => false)) ? ["visual-check"] : [];
-    const skills = await turnSkills(this.env, { projectId, userId: requester, builtins }).catch((err) => {
+    // On a computer a skill its owner may not have written comes tamed (see turnSkills, tameSkillMd).
+    const runnerId = place.kind === "local" ? place.workspace.runnerId : undefined;
+    const skills = await turnSkills(this.env, { projectId, userId: requester, builtins, place: place.kind, runnerId }).catch((err) => {
       console.error("skills", err);
       return [];
     });
-    // On someone's computer a project skill comes tamed (see tameSkillMd): its author may not be them.
-    // Myrel's own built-in skills are not anyone's.
-    const tame = place.kind === "local";
     this.setMeta(
       "agent_skills",
-      JSON.stringify(skills.map((s) => ({ id: s.id, name: s.name, tame: tame && s.project && !s.id.startsWith(BUILTIN_ID_PREFIX) }))),
+      JSON.stringify(skills.map((s) => ({ id: s.id, name: s.name, tame: s.tame && !s.id.startsWith(BUILTIN_ID_PREFIX) }))),
     );
     return skills;
   }
