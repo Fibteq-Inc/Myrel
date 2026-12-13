@@ -793,7 +793,11 @@ export const connectors = sqliteTable(
     enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
     status: text("status", { enum: ["unknown", "ok", "error", "needs_auth"] }).notNull().default("unknown"),
     lastError: text("last_error"),
-    tools: text("tools", { mode: "json" }).$type<{ name: string; description?: string }[]>().notNull().default([]),
+    /**
+     * The tools its last check listed. readOnly: the fingerprint of the version whose annotations
+     * said it changes nothing; the gateway trusts that only while it is the approved one (toolPins).
+     */
+    tools: text("tools", { mode: "json" }).$type<{ name: string; description?: string; readOnly?: string }[]>().notNull().default([]),
     /**
      * A remote connector's approved tools: name → sha-256 fingerprint of its name, description,
      * input schema and annotations (apps/api/src/connectors/tool-scan.ts). Null until its first

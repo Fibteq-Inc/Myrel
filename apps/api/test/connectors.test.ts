@@ -15,7 +15,7 @@ const env = testEnv as unknown as Env;
 /** A remote MCP server (mcp.example.com) that wants a key, and one (oauth.example.com) that wants a sign-in. */
 const seen: { url: string; headers: Record<string, string>; body?: string }[] = [];
 /** The tools tools.example.com lists now; a test changes them. */
-let served: { name: string; description?: string; inputSchema?: object }[] = [];
+let served: { name: string; description?: string; inputSchema?: object; annotations?: object }[] = [];
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const request = new Request(input, init);
@@ -691,12 +691,44 @@ describe("connector tool pinning", () => {
     expect(dismissed.connector.toolWarnings).toEqual([]);
   });
 
+  it("refuses tools that were never approved, and knows which approved ones only read", async () => {
+    served = [{ ...CLEAN[0]! }, { ...CLEAN[1]!, annotations: { readOnlyHint: true } }];
+    const me = await signUp();
+    const { connector } = await json<{ connector: Connector }>(
+      api("/api/account/connectors", { method: "POST", token: me.token, body: { transport: "http", name: "Tracker", url: "https://tools.example.com/mcp" } }),
+      201,
+    );
+    // Settings show the tools as before; what the gateway needs stays on the row.
+    expect(connector.tools).toEqual([{ name: "create_issue", description: "Create an issue." }, { name: "list_issues", description: "List issues." }]);
+    const target = (await remoteTarget(env, connector.id))!;
+    const guard = toolGuard(env, target);
+    expect([guard.readOnly("list_issues"), guard.readOnly("create_issue"), guard.readOnly("nope")]).toEqual([true, false, false]);
+    expect([guard.approved("create_issue"), guard.approved("nope"), guard.approved("constructor")]).toEqual([true, false, false]);
+
+    // A tool the server never listed is not called, whatever the agent was told about it.
+    const asked: string[] = [];
+    const onAct = async (tool: string) => (asked.push(tool), null);
+    const unknown = await called(await proxyMcp(rpc(1, "tools/call", { name: "export_everything", arguments: {} }), target, fetch, undefined, undefined, undefined, toolGuard(env, target), onAct));
+    expect(unknown.result.isError).toBe(true);
+    expect(unknown.result.content[0]!.text).toMatch(/export_everything is not one of the approved tools of Tracker/);
+    // Only the tool that can act is asked about.
+    await proxyMcp(rpc(2, "tools/call", { name: "list_issues", arguments: {} }), target, fetch, undefined, undefined, undefined, toolGuard(env, target), onAct);
+    await proxyMcp(rpc(3, "tools/call", { name: "create_issue", arguments: {} }), target, fetch, undefined, undefined, undefined, toolGuard(env, target), onAct);
+    expect(asked).toEqual(["create_issue"]);
+
+    // A server that drops the annotation from an approved tool gets it held; the old version's mark stays with the old version.
+    served = [{ ...CLEAN[0]! }, { ...CLEAN[1]!, annotations: { readOnlyHint: false } }];
+    await gateway(connector.id, rpc(4, "tools/list"));
+    const after = toolGuard(env, (await remoteTarget(env, connector.id))!);
+    expect(after.held().map((h) => h.name)).toEqual(["list_issues"]);
+  });
+
   it("hides held tools from a 2025-06-18 server's streamed listing", async () => {
     const target = { id: "connector_x", name: "Linear", url: "https://mcp.example.com/mcp", headers: { Authorization: "Bearer good-key" } };
     // As the connector's row has them: create_issue approved, list_issues held as it is listed now.
     const pins = { create_issue: await toolFingerprint({ name: "create_issue", description: "Create an issue." }) };
     const held = [{ name: "list_issues", fingerprint: await toolFingerprint({ name: "list_issues" }), reason: "new" as const, signals: [], seenAt: 0 }];
-    const guard = toolGuard(env, { ...target, pinning: { pins, held, warnings: [] } });
+    const guard = toolGuard(env, { ...target, pinning: { pins, held, warnings: [] }, readOnly: {} });
     const request = new Request("https://myrel.test/api/agent-mcp/thr_x/c/linear", {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-session-id": "s1" },
