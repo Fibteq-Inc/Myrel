@@ -173,6 +173,8 @@ import {
   unverifiedRefused,
 } from "./goal-check";
 import { projectBudgets } from "../projects/budgets";
+import { projectOrganization } from "../orgs/access";
+import { homeAgentName } from "../home/scope";
 
 /** Header the API Worker sets after authenticating a WebSocket upgrade. */
 export const USER_ID_HEADER = "x-myrel-user-id";
@@ -1350,9 +1352,12 @@ export class ProjectAgent extends Agent<Env> {
     if (due.length === 0) return;
     this.ctx.storage.kv.put(HOME_WAITS_KEY, waits.filter((w) => !due.includes(w)));
     const threadTitle = message.threadId ? (this.getThread(message.threadId)?.title ?? null) : null;
+    // The home coordinator of the project's scope: the person's own, or the one of its organization.
+    const organization = projectOrganization(this.env, this.name);
     for (const w of due) {
       this.ctx.waitUntil(
-        getAgentByName(this.env.HOME_AGENT, w.userId)
+        organization
+          .then((org) => getAgentByName(this.env.HOME_AGENT, homeAgentName(w.userId, org)))
           .then((home) =>
             home.relayFromProject({ projectId: this.name, threadId: message.threadId, threadTitle, messageId: message.id, text, ...(w.messageId && { sentId: w.messageId }) }),
           )

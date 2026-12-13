@@ -2,6 +2,7 @@ import { createDb, schema } from "@myrel/db";
 import { createId, type MessageStats, type Runtime, type TaskStats } from "@myrel/protocol";
 import type { TaskProgress } from "@myrel/runner-core";
 import { eq } from "drizzle-orm";
+import { parseHomeAgentName } from "./home/scope";
 import { type CallRecord, costMicros, DEFAULT_PRICES, type LlmEnv, metered, type ModelProvider, parsePrices, type Price, priceFor } from "./llm";
 
 /** Who a turn's model calls are billed to. */
@@ -13,9 +14,13 @@ export type UsageContext = {
   agent: "coordinator" | "thread" | "home";
 };
 
-/** The project id the home coordinator's usage rows carry: no project's, so they show in no project's usage. */
-export function homeUsageId(userId: string): string {
-  return `home:${userId}`;
+/**
+ * The project id the home coordinator's usage rows carry: no project's, so they show in no project's
+ * usage. `name` is the home coordinator's (home/scope.ts): the person's id, then `:<organizationId>`
+ * for an organization's.
+ */
+export function homeUsageId(name: string): string {
+  return `home:${name}`;
 }
 
 /**
@@ -98,7 +103,7 @@ export function callCostMicros(call: CallRecord, prices: Record<string, Price>):
  */
 async function billing(d1: D1Database, projectId: string): Promise<{ billedTo: string | null; serviceKey: boolean }> {
   // The home coordinator works on the server's key for its person, so it counts against their own plan.
-  if (projectId.startsWith("home:")) return { billedTo: projectId.slice("home:".length), serviceKey: true };
+  if (projectId.startsWith("home:")) return { billedTo: parseHomeAgentName(projectId.slice("home:".length)).userId, serviceKey: true };
   const row = await d1
     .prepare(
       `SELECT p.created_by AS owner, (p.llm_key_id IS NULL OR p.llm_key_id IN (SELECT id FROM api_keys WHERE owner_id IS NULL)) AS service

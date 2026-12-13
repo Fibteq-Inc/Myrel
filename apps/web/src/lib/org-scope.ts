@@ -1,7 +1,7 @@
 import type { Organization, Project } from "@myrel/protocol";
 import { useQuery } from "@tanstack/react-query";
-import { useCallback, useSyncExternalStore } from "react";
-import { orgsQuery, projectsQuery } from "./api";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { api, orgsQuery, projectsQuery, queryClient } from "./api";
 
 /**
  * The org switcher's choice: the person's own projects ("personal") or one organization's. The
@@ -12,6 +12,16 @@ export type OrgScope = "personal" | (string & {});
 
 const KEY = "myrel.orgScope";
 const listeners = new Set<() => void>();
+
+/**
+ * Points the API client's home chat at a scope (an organization's id, or null for the person's own),
+ * dropping the chat cached for the one before, so Home shows the picked scope's chat.
+ */
+export function setHomeScope(scope: string | null) {
+  if (api.homeScope === scope) return;
+  api.homeScope = scope;
+  void queryClient.resetQueries({ queryKey: ["home"] });
+}
 
 function read(): string | null {
   try {
@@ -72,9 +82,18 @@ export function useOrgScope(): OrgScopeState {
   else scope = projects?.some((p) => !p.organizationId) || !list[0] ? "personal" : list[0].id;
   const org = list.find((o) => o.id === scope) ?? null;
   const filtering = list.length > 0;
+  // The server keeps one home coordinator per scope; the home chat follows the switcher.
+  const homeScope = org?.id ?? (orgs ? null : saved && saved !== "personal" ? saved : null);
+  useEffect(() => setHomeScope(homeScope), [homeScope]);
   const inScope = useCallback(
     <P extends Pick<Project, "organizationId">>(ps: P[]) => (filtering ? ps.filter((p) => scopeOf(p) === scope) : ps),
     [filtering, scope],
   );
   return { scope, org, orgs: list, setScope: saveOrgScope, inScope };
+}
+
+// Until the organizations load, the home chat asks for the scope saved on this device.
+{
+  const saved = read();
+  api.homeScope = saved && saved !== "personal" ? saved : null;
 }

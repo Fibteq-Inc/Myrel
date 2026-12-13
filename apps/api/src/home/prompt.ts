@@ -57,11 +57,18 @@ export function homePrompt(input: {
   chat: HomeMessage[];
   /** Ids of the person's messages this turn answers. */
   fresh: Set<string>;
+  /** The organization whose projects this home chat covers; null or absent for the person's own. */
+  organization?: string | null;
 }): string {
   const out: string[] = [];
   out.push(`Person: ${input.personName}. Now: ${input.now.toISOString()}.`);
   out.push("");
-  out.push(`## Their projects (${input.projects.length})`);
+  // The org switcher in the apps picks whose projects this chat covers; the others have their own chat.
+  out.push(
+    input.organization
+      ? `## Their projects in the organization ${input.organization} (${input.projects.length}; this chat covers only these)`
+      : `## Their projects (${input.projects.length})`,
+  );
   if (input.projects.length === 0) out.push("(none yet)");
   for (const p of input.projects) {
     out.push(projectLine(p));

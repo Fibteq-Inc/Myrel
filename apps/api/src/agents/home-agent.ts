@@ -39,8 +39,12 @@ import { HOME_CLI_NOTE, HOME_HISTORY, HOME_NOTIFICATIONS, HOME_SYSTEM, type Home
 import { HOME_ANSWER_TOOLS, type HomeHost, homeTools } from "../home/tools";
 import { morningSummary } from "../home/summary";
 import { memberProjects, findMembership } from "../routes/projects";
+import { homeAgentName, inHomeScope, parseHomeAgentName } from "../home/scope";
 import { homeUsageId, meteredForTurn, TurnMeter } from "../usage";
 import { hashAgentToken, newAgentToken, sameHash } from "./harness-agent";
+
+/** What a home coordinator says to a project outside its scope (or one the person is not in). */
+const OUT_OF_SCOPE = "That project is not among the projects this home chat covers.";
 
 /** How long a CLI turn of the home coordinator may take before it counts as failed (as the project coordinator's). */
 const HOME_CLI_TURN_MS = 150_000;
@@ -84,7 +88,8 @@ const SERVER_ONCE_KEY = "server_once";
 const SUMMARY_DAY_KEY = "summary_day";
 
 /**
- * One instance per person (named by user id): their home coordinator. It keeps the home chat in its
+ * One instance per person and org switcher scope (named by home/scope.ts homeAgentName): their home
+ * coordinator over their own projects, or over one organization's. It keeps the home chat in its
  * own SQLite and runs one turn at a time, through the agents SDK's queue. A turn reads the person's
  * projects from D1 and, on the model's request, from each project's own object; it writes only to the
  * home chat. What reaches a project is what the person tapped: a forward card or a card's option, both
@@ -120,7 +125,23 @@ export class HomeAgent extends Agent<Env> {
   }
 
   private get userId(): string {
-    return this.name;
+    return parseHomeAgentName(this.name).userId;
+  }
+
+  /** The organization whose projects this one covers; null for the person's own projects. */
+  private get organizationId(): string | null {
+    return parseHomeAgentName(this.name).organizationId;
+  }
+
+  /** The person's projects in this one's scope. */
+  private async scopedProjects(): Promise<Project[]> {
+    return (await memberProjects(this.env, this.userId)).filter((p) => inHomeScope(p, this.organizationId));
+  }
+
+  /** The person's project, when it is in this one's scope. */
+  private async scopedProject(projectId: string): Promise<Project | null> {
+    const project = await findMembership(this.env, projectId, this.userId);
+    return project && inHomeScope(project, this.organizationId) ? project : null;
   }
 
   // ---- The chat --------------------------------------------------------------
@@ -234,8 +255,8 @@ export class HomeAgent extends Agent<Env> {
   async post(input: HomePost): Promise<{ ok: true; chat: HomeChat } | { ok: false; error: string }> {
     const { body, mention, attachments } = input;
     if (mention) {
-      const project = await findMembership(this.env, mention.projectId, this.userId);
-      if (!project) return { ok: false, error: "You are not a member of that project." };
+      const project = await this.scopedProject(mention.projectId);
+      if (!project) return { ok: false, error: OUT_OF_SCOPE };
       const agent = await getAgentByName(this.env.PROJECT_AGENT, mention.projectId);
       const sent = await agent.postFromHome(this.userId, body, mention.threadId ?? null, attachments);
       if ("error" in sent) return { ok: false, error: sent.error };
@@ -260,7 +281,7 @@ export class HomeAgent extends Agent<Env> {
    * chat, while they are still a member. No turn answers it. Callable over RPC (ProjectAgent.answerHome).
    */
   async relayFromProject(input: Omit<HomeRelay, "projectName"> & { text: string }): Promise<void> {
-    const project = await findMembership(this.env, input.projectId, this.userId);
+    const project = await this.scopedProject(input.projectId);
     if (!project) return;
     const { text, ...relay } = input;
     this.insert({ authorKind: "agent", body: text, relay: { ...relay, projectName: project.name } });
@@ -295,8 +316,8 @@ export class HomeAgent extends Agent<Env> {
     if (!forward) return { ok: false, error: "That card is gone." };
     if (forward.status !== "proposed") return { ok: false, error: forward.status === "sent" ? "It was sent already." : "It was dismissed." };
     const projectId = input.projectId ?? forward.projectId;
-    const project = await findMembership(this.env, projectId, this.userId);
-    if (!project) return { ok: false, error: "You are not a member of that project." };
+    const project = await this.scopedProject(projectId);
+    if (!project) return { ok: false, error: OUT_OF_SCOPE };
     const text = input.text ?? forward.text;
     // Marked first, so a second tap while the project writes cannot send it twice.
     this.setForward(messageId, { ...forward, projectId, projectName: project.name, text, status: "sent" });
@@ -415,10 +436,13 @@ export class HomeAgent extends Agent<Env> {
   private async turnContext(fresh: Set<string>) {
     const db = createDb(this.env.DB);
     const [person] = await db.select({ name: schema.user.name }).from(schema.user).where(eq(schema.user.id, this.userId));
-    const projects = await memberProjects(this.env, this.userId);
+    const projects = await this.scopedProjects();
     const notifications = await this.notifications(projects, null);
+    const organization = this.organizationId
+      ? await this.env.DB.prepare("SELECT name FROM organization WHERE id = ?").bind(this.organizationId).first<{ name: string }>()
+      : null;
     const chat = this.sql<MessageRow>`SELECT * FROM (SELECT * FROM messages ORDER BY seq DESC LIMIT ${HOME_HISTORY}) ORDER BY seq`.map(toMessage);
-    const prompt = homePrompt({ personName: person?.name ?? "The person", now: new Date(), projects, notifications, chat, fresh });
+    const prompt = homePrompt({ personName: person?.name ?? "The person", now: new Date(), projects, notifications, chat, fresh, organization: organization?.name ?? null });
     return { projects, prompt: prompt.length > MAX_TASK_TEXT ? prompt.slice(prompt.length - MAX_TASK_TEXT) : prompt };
   }
 
@@ -485,12 +509,12 @@ export class HomeAgent extends Agent<Env> {
     const meter = new TurnMeter(provider.provider.model);
     const answered = { n: 0 };
     const result = await runLoop({
-      provider: meteredForTurn(provider.provider, this.env, { projectId: homeUsageId(this.userId), threadId: null, userId: this.userId, agent: "home" }, meter),
+      provider: meteredForTurn(provider.provider, this.env, { projectId: homeUsageId(this.name), threadId: null, userId: this.userId, agent: "home" }, meter),
       system: HOME_SYSTEM,
       prompt,
       tools: homeTools(this.host(projects, meter, answered)),
       maxSteps: 8,
-      cacheKey: homeUsageId(this.userId),
+      cacheKey: homeUsageId(this.name),
     });
     // A model that wrote its answer as plain text instead of calling reply still answered.
     if (answered.n === 0 && result.finalText.trim()) {
@@ -521,13 +545,14 @@ export class HomeAgent extends Agent<Env> {
     try {
       const started = await runner.startTask({
         taskId,
-        projectId: homeUsageId(this.userId),
+        projectId: homeUsageId(this.name),
         // Required by the protocol; the runner keeps no worktree or session for a coordinator turn.
         threadId: createId("thread"),
         folder: target.folder,
         cli: target.cli,
         prompt,
-        agent: { mcpPath: `/api/home-mcp/${this.userId}`, token },
+        // The runner takes only letters, digits, - and / in the path (RunnerTaskStart's mcpPath).
+        agent: { mcpPath: `/api/home-mcp/${this.userId}${this.organizationId ? `/${this.organizationId}` : ""}`, token },
         coordinator: { system: `${HOME_SYSTEM}\n\n${HOME_CLI_NOTE}` },
         ...(target.model && { model: target.model }),
         ...(target.account && { account: target.account }),
@@ -548,7 +573,7 @@ export class HomeAgent extends Agent<Env> {
     }
   }
 
-  /** One MCP message from the home coordinator's CLI (POST /api/home-mcp/:userId), for a running turn's token only. Callable over RPC. */
+  /** One MCP message from the home coordinator's CLI (POST /api/home-mcp/:userId[/:orgId]), for a running turn's token only. Callable over RPC. */
   async homeMcp(token: string, body: unknown): Promise<{ ok: false } | { ok: true; answer: object | null }> {
     const hash = await hashAgentToken(token);
     for (const turn of this.cliTurns.values()) {
@@ -578,19 +603,38 @@ export class HomeAgent extends Agent<Env> {
     if (settings.enabled) await this.schedule("0 * * * *", "summaryCheck", null);
   }
 
-  /** Every hour while the summary is on: writes it once a day, at the person's hour in their time zone. */
+  /**
+   * Every hour while the summary is on: writes it once a day, at the person's hour in their time zone.
+   * Only the person's own home coordinator keeps the schedule; it has each of their organizations'
+   * write theirs too, in that one's chat, when the organization has projects.
+   */
   async summaryCheck(): Promise<void> {
     const settings = await homeSummarySettings(this.env, this.userId);
     if (!settings.enabled) return;
     const local = localTime(new Date(), settings.timezone);
     if (local.hour !== settings.hour || this.ctx.storage.kv.get<string>(SUMMARY_DAY_KEY) === local.day) return;
     this.ctx.storage.kv.put(SUMMARY_DAY_KEY, local.day);
-    await this.writeSummary();
+    if (this.organizationId) return;
+    const { results: orgs } = await this.env.DB.prepare(
+      `SELECT m.organization_id AS id FROM member m
+       WHERE m.user_id = ? AND EXISTS (SELECT 1 FROM projects p WHERE p.organization_id = m.organization_id)`,
+    )
+      .bind(this.userId)
+      .all<{ id: string }>();
+    // Someone whose work is all in organizations gets no empty summary of their own projects.
+    if (orgs.length === 0 || (await this.scopedProjects()).length > 0) await this.writeSummary();
+    for (const { id } of orgs) {
+      try {
+        await (await getAgentByName(this.env.HOME_AGENT, homeAgentName(this.userId, id))).writeSummary();
+      } catch (err) {
+        this.ctx.waitUntil(reportError(this.env, "agent", "home summary", err));
+      }
+    }
   }
 
   /** Writes the morning summary now (also when the person asks for it from Settings). Callable over RPC. */
   async writeSummary(): Promise<HomeChat> {
-    const projects = await memberProjects(this.env, this.userId);
+    const projects = await this.scopedProjects();
     const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
     const summary = morningSummary(projects, await this.notifications(projects, since));
     this.insert({ authorKind: "agent", body: "", summary });

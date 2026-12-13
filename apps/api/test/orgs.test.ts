@@ -1,7 +1,8 @@
-import type { Member, MyOrgInvitation, Organization, OrganizationDetail, OutsideOrg, Project } from "@myrel/protocol";
+import type { HomeChat, Member, MyOrgInvitation, Organization, OrganizationDetail, OutsideOrg, Project } from "@myrel/protocol";
 import { env } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
+import { homeAgentName, parseHomeAgentName } from "../src/home/scope";
 import { admitNewUser } from "../src/instance";
 
 const BASE = "http://myrel.test";
@@ -240,5 +241,31 @@ describe("organizations", () => {
     for (const q of ["", "?org=personal", `?org=${org}`]) {
       expect((await api(`/api/usage${q}`, { token: owner.token })).status).toBe(200);
     }
+  });
+
+  it("keeps one home chat per scope, each reaching only its own projects", async () => {
+    const owner = await signUp();
+    const outsider = await signUp();
+    const org = await createOrg(owner);
+    const { project: shared } = await createProject(owner.token, "Shared", org);
+    const { project: mine } = await createProject(owner.token, "Mine");
+    const tag = (projectId: string, scope?: string) =>
+      post(`/api/home/messages${scope ? `?org=${scope}` : ""}`, owner.token, { body: "Ne durumda?", mention: { projectId } });
+
+    // The person's own home chat reaches their own projects only, the organization's chat its projects only.
+    expect((await tag(shared!.id)).status).toBe(409);
+    expect((await tag(mine!.id, org)).status).toBe(409);
+    expect((await tag(mine!.id)).status).toBe(200);
+    expect((await tag(shared!.id, org)).status).toBe(200);
+    const chat = async (scope?: string) =>
+      ((await (await api(`/api/home${scope ? `?org=${scope}` : ""}`, { token: owner.token })).json()) as HomeChat).messages.map((m) => m.mention?.projectId);
+    expect(await chat()).toEqual([mine!.id]);
+    expect(await chat(org)).toEqual([shared!.id]);
+    expect(await chat("personal")).toEqual([mine!.id]);
+
+    // Someone outside the organization has no home chat of it.
+    expect((await api(`/api/home?org=${org}`, { token: outsider.token })).status).toBe(404);
+    expect(parseHomeAgentName(homeAgentName(owner.id, org))).toEqual({ userId: owner.id, organizationId: org });
+    expect(parseHomeAgentName(homeAgentName(owner.id, null))).toEqual({ userId: owner.id, organizationId: null });
   });
 });
