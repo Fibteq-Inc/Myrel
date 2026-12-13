@@ -26,6 +26,9 @@ async function setup(play: Play = () => {}, opts?: Parameters<typeof agentProjec
 const call = (name: string, input: unknown) => ({ id: crypto.randomUUID(), name, input });
 const isCoordinator = (r: FakeRequest) => r.system.includes("coordinator of a shared project chat");
 const newMessageId = (prompt: string) => /\[(cmsg_[0-9A-Z]{26})\][^\n]*· NEW/.exec(prompt)?.[1];
+/** The id of the NEW message whose text contains `text`, when several are new in one turn. */
+const newMessageIdWith = (prompt: string, text: string) =>
+  [...prompt.matchAll(/\[(cmsg_[0-9A-Z]{26})\][^\n]*· NEW\n((?: {4}[^\n]*(?:\n|$))*)/g)].find((m) => m[2]!.includes(text))?.[1];
 
 afterEach(() => {
   resetFakeModel();
@@ -1504,11 +1507,13 @@ describe("coordinator and thread agent", () => {
   it("lets only the person who set the goal approve its command, and only on the card that shows it", async () => {
     setFakeModel((req) => {
       if (!isCoordinator(req) || req.turns > 1) return { text: "", toolCalls: [] };
-      const id = newMessageId(req.prompt);
       // The second ask names another command: its card replaces the first one. Only the asks open a goal.
-      const second = req.prompt.includes("Actually keep going");
-      const first = req.prompt.includes("Keep going until pnpm test passes here");
-      if (!id || (!first && !second)) return { text: "", toolCalls: [] };
+      // On a busy machine the other member's "Run it" can still be new in the same turn as the second
+      // ask, so the goal goes on the ask itself, not on whichever message is new first.
+      const secondId = newMessageIdWith(req.prompt, "Actually keep going");
+      const id = secondId ?? newMessageIdWith(req.prompt, "Keep going until pnpm test passes here");
+      const second = secondId !== undefined;
+      if (!id) return { text: "", toolCalls: [] };
       return {
         text: "",
         toolCalls: [
