@@ -119,7 +119,7 @@ describe.skipIf(process.platform === "win32")("a goal's check command", { timeou
     await expect(readFile(join(home, "late.txt"), "utf8")).rejects.toThrow();
   });
 
-  it("fetches a fork's pull request from its pull ref", async () => {
+  it("never fetches a fork's pull request from its pull ref, and runs nothing then", async () => {
     // A fork's branch is not on origin; GitHub keeps its head at refs/pull/<n>/head.
     git(other, "checkout", "-q", "-B", "fork-work", "origin/main");
     await writeFile(join(other, "web", "fork.txt"), "fork\n");
@@ -127,8 +127,11 @@ describe.skipIf(process.platform === "win32")("a goal's check command", { timeou
     git(other, "commit", "-qm", "fork");
     const sha = git(other, "rev-parse", "HEAD");
     git(other, "push", "-q", "origin", "HEAD:refs/pull/7/head");
-    const out = await check({ branches: [{ name: "fork-work", sha, pull: 7 }], command: "test -f web/fork.txt" });
-    expect(out).toMatchObject({ ran: true, passed: true, branches: 1 });
+    const out = await check({ branches: [{ name: "fork-work", sha, pull: 7 }], command: "touch ran.txt" });
+    expect(out).toMatchObject({ ran: false, passed: false, branches: 0 });
+    expect(out.output).toContain("Pull requests from forks are not merged into goal checks.");
+    // The fork's commit never reached this computer.
+    expect(() => execFileSync("git", ["-C", repo, "cat-file", "-e", `${sha}^{commit}`], { stdio: "ignore" })).toThrow();
   });
 
   it("does not fetch a branch name git could read as an option", async () => {

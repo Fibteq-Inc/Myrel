@@ -1,6 +1,6 @@
 import type { Goal, GoalCheck } from "@myrel/protocol";
 import { describe, expect, it } from "vitest";
-import { checkedText, criterionCardMessage, failsCardMessage, goalOutcomeLine } from "../src/agents/goal-check";
+import { checkedText, criterionCardMessage, failsCardMessage, goalBranches, goalOutcomeLine } from "../src/agents/goal-check";
 
 const check = (over: Partial<GoalCheck> = {}): GoalCheck => ({
   at: "2026-12-07T07:40:00.000Z",
@@ -50,5 +50,42 @@ describe("a goal's check, in the reader's language", () => {
     const card = criterionCardMessage({ text: "Testler geçince", command: "pnpm test", approved: false }, "tr");
     expect(card).toContain("```sh\npnpm test\n```");
     expect(card).toContain("pnpm install && pnpm test");
+  });
+
+  it("says before approval that the agents' code runs on the computer and forks are left out", () => {
+    const en = criterionCardMessage({ text: "Tests pass", command: "pnpm test", approved: false }, "en");
+    expect(en).toContain("Whatever code the agents put on those branches runs on your computer with it; pull requests from forks are left out.");
+    const tr = criterionCardMessage({ text: "Testler geçince", command: "pnpm test", approved: false }, "tr");
+    expect(tr).toContain("fork'lardan gelen PR'lar dışarıda bırakılır");
+  });
+
+  it("names the pull requests from forks a check left out", () => {
+    expect(checkedText(check({ forks: 1 }), "en")).toBe("main@1a2b3c4 + 2 branches; 1 pull request from a fork left out");
+    expect(checkedText(check({ branches: 0, forks: 2 }), "tr")).toBe("main@1a2b3c4; fork'tan gelen 2 PR dışarıda bırakıldı");
+    expect(checkedText(check({ forks: 0 }), "en")).toBe("main@1a2b3c4 + 2 branches");
+  });
+});
+
+describe("the branches a goal's check merges", () => {
+  const pull = (threadId: string, branch: string, number: number, fork: boolean | null) => ({ threadId, branch, sha: `sha-${number}`, number, fork });
+
+  it("takes the goal's threads' pull requests and leaves out those from forks", () => {
+    const picked = goalBranches(
+      [
+        pull("t1", "myrel/a", 1, false),
+        pull("t1", "patch-1", 2, true),
+        // Followed before Myrel knew: still merged, and the runner never fetches a fork's head for it.
+        pull("t2", "myrel/b", 3, null),
+        pull("other", "myrel/c", 4, false),
+        pull("t2", "--upload-pack=x", 5, false),
+      ],
+      new Set(["t1", "t2"]),
+    );
+    expect(picked.branches).toEqual([
+      { name: "myrel/a", sha: "sha-1", pull: 1 },
+      { name: "myrel/b", sha: "sha-3", pull: 3 },
+    ]);
+    expect(picked.heads).toEqual(["sha-1", "sha-3"]);
+    expect(picked.forks).toBe(1);
   });
 });

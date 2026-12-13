@@ -481,6 +481,11 @@ export const pullRequests = sqliteTable(
     draft: integer("draft", { mode: "boolean" }).notNull().default(false),
     headSha: text("head_sha").notNull(),
     headRef: text("head_ref").notNull(),
+    /**
+     * Its branch is in another repository (a fork, or one GitHub no longer shows), not the connected
+     * one. Null for pull requests followed before Myrel kept this, until GitHub next reports on them.
+     */
+    headFork: integer("head_fork", { mode: "boolean" }),
     checks: text("checks", { enum: ["pending", "success", "failure"] }),
     review: text("review", { enum: ["approved", "changes_requested"] }),
     /** The branch no longer merges cleanly into its base. */

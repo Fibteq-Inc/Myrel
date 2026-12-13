@@ -516,6 +516,22 @@ describe("pull requests", () => {
     expect(woken[2]).toContain("was merged.");
   });
 
+  it("remembers whether a pull request's branch is in a fork", async () => {
+    const { project, thread } = await setup();
+    const headFork = async () =>
+      (await env.DB.prepare("SELECT head_fork FROM pull_requests WHERE repo_id = 7 AND number = ?").bind(number).first<{ head_fork: number | null }>())?.head_fork;
+    fakeGithub.pulls[`acme/app#${number}`] = pull({ head: { sha: "sha-f", ref: "patch-1", repo: { full_name: "someone/app" } } });
+    fakeGithub.checks["sha-f"] = { check_runs: [], statuses: [] };
+    await trackPullRequest(env, project.id, thread.id, url);
+    expect(await headFork()).toBe(1);
+    // GitHub's events keep it current; the connected repository's own branch is no fork, in any case.
+    await hook("pull_request", { action: "edited", pull_request: pull({ head: { sha: "sha-f", ref: "patch-1", repo: { full_name: "Acme/App" } } }) });
+    expect(await headFork()).toBe(0);
+    // A fork GitHub no longer shows (deleted) counts as one.
+    await hook("pull_request", { action: "edited", pull_request: pull({ head: { sha: "sha-f", ref: "patch-1", repo: null } }) });
+    expect(await headFork()).toBe(1);
+  });
+
   it("wakes the thread with what each failed check said", async () => {
     const { project, thread } = await setup();
     const sha = `sha-red-${number}`;
