@@ -1,3 +1,4 @@
+import { DOWNLOAD_TYPE } from "@myrel/client";
 import type { Artifact, ArtifactRef, Thread } from "@myrel/protocol";
 import { useT } from "@myrel/i18n/react";
 import { useQuery } from "@tanstack/react-query";
@@ -166,7 +167,8 @@ export function ArtifactViewer({
   async function download() {
     if (version === undefined || !artifact) return;
     const html = source.data ?? (await api.artifactSource(projectId, artifactId, version));
-    const url = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+    // Saved, never shown: a text/html blob opened in a tab would be a page on the app's origin.
+    const url = URL.createObjectURL(new Blob([html], { type: DOWNLOAD_TYPE }));
     const a = Object.assign(document.createElement("a"), { href: url, download: `${slug(artifact.title)}.html` });
     a.click();
     URL.revokeObjectURL(url);

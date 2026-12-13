@@ -46,6 +46,48 @@ export function mediaTypeFor(path: string): string | undefined {
   return TYPES[fileExtension(path)];
 }
 
+/** The type a download link's blob carries: opened in a tab, it is saved, never shown as a page. */
+export const DOWNLOAD_TYPE = "application/octet-stream";
+
+/** Picture types a browser shows as a plain image when the URL is opened in a tab of its own. */
+const INERT_IMAGES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+  "image/avif",
+  "image/bmp",
+  "image/x-icon",
+  "image/vnd.microsoft.icon",
+  "image/heic",
+  "image/heif",
+  "image/apng",
+  "image/tiff",
+]);
+
+/** The media type a file is shown with: its name's first, else the type it was stored with. */
+function shownType(path: string, contentType: string) {
+  return mediaTypeFor(path) ?? (contentType.split(";")[0] ?? "").trim().toLowerCase();
+}
+
+/** An SVG picture: it can carry script, so it is never put behind a same-origin blob: URL. */
+export function isSvgFile(path: string, contentType = ""): boolean {
+  return shownType(path, contentType) === "image/svg+xml";
+}
+
+/**
+ * The type a blob: URL of a file's bytes may carry when it feeds <img>, <video> or <audio>. Such a
+ * URL can be opened in a tab of its own (the browser's "open image in new tab"), where it is a page
+ * on the app's origin, so only types browsers show inertly keep theirs: pictures other than SVG,
+ * video and sound. Anything else gets DOWNLOAD_TYPE (a picture still draws: <img> reads its bytes).
+ */
+export function inertMediaType(path: string, contentType = ""): string {
+  const type = shownType(path, contentType);
+  if (INERT_IMAGES.has(type)) return type;
+  if (/^(video|audio)\/[a-z0-9.-]+$/.test(type)) return type;
+  return DOWNLOAD_TYPE;
+}
+
 const OFFICE = new Set(["doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "key", "pages", "numbers"]);
 const ARCHIVE = new Set(["zip"]);
 
