@@ -23,8 +23,11 @@ export type Extensions = {
   /**
    * Before a project's agent turn starts in a cloud sandbox, and again while it runs, with `running`:
    * what the turn has used so far (not yet in the usage tables). Local turns are never limited.
+   * `taskId` names the turn when its sandbox_active row is written already (see markSandboxActive):
+   * the other running turns are counted from their rows, this one only once. A starting turn's row
+   * holds its place among the turns that may run at once, behind the ones written before it.
    */
-  canUseSandbox?: (env: Env, projectId: string, running?: RunningTurn) => Promise<LimitCheck>;
+  canUseSandbox?: (env: Env, projectId: string, running?: RunningTurn, taskId?: string) => Promise<LimitCheck>;
   /** Before a coordinator turn. A project with its own model key is the extension's to exempt. */
   canUseCoordinator?: (env: Env, projectId: string) => Promise<LimitCheck>;
   /** Before a home coordinator turn on the server's model, which counts against the person's own plan. */
@@ -60,8 +63,8 @@ export async function canCreateProject(env: Env, userId: string): Promise<LimitC
   return current.canCreateProject ? current.canCreateProject(env, userId) : ALLOWED;
 }
 
-export async function canUseSandbox(env: Env, projectId: string, running?: RunningTurn): Promise<LimitCheck> {
-  return current.canUseSandbox ? current.canUseSandbox(env, projectId, running) : ALLOWED;
+export async function canUseSandbox(env: Env, projectId: string, running?: RunningTurn, taskId?: string): Promise<LimitCheck> {
+  return current.canUseSandbox ? current.canUseSandbox(env, projectId, running, taskId) : ALLOWED;
 }
 
 export async function canUseCoordinator(env: Env, projectId: string): Promise<LimitCheck> {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { modelCallAllowed, type Price, proxyModel, responsesRefusal, streamCostScanner } from "../src/llm";
+import { anthropicCost, modelCallAllowed, type Price, proxyModel, responsesRefusal, streamCostScanner } from "../src/llm";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -198,6 +198,86 @@ describe("proxyModel", () => {
     await Promise.all([settle(), empty.settle()]);
     expect(costs).toEqual([null]);
     expect(empty.costs).toEqual([]);
+  });
+});
+
+describe("proxyModel with a call cut short", () => {
+  /** A stream that sends `first` and then nothing more until it is dropped (or fails, with `fail`). */
+  const hanging = (first: string, fail = false) =>
+    new Response(
+      new ReadableStream({
+        start(c) {
+          c.enqueue(enc.encode(first));
+          if (fail) c.error(new Error("connection reset"));
+        },
+      }),
+      { headers: { "content-type": "text/event-stream" } },
+    );
+
+  it("charges an Anthropic stream the harness drops for what message_start and the deltas so far said", async () => {
+    const prices = { "claude-sonnet-x": { input: 3, output: 15 } };
+    const sse =
+      'event: message_start\ndata: {"type":"message_start","message":{"model":"claude-sonnet-x","usage":{"input_tokens":1000,"output_tokens":1}}}\n\n' +
+      'event: message_delta\ndata: {"type":"message_delta","usage":{"output_tokens":200}}\n\n';
+    const { res, costs, settle } = run(hanging(sse), { model: "claude", stream: true }, "anthropic", prices);
+    const reader = (await res).body!.getReader();
+    await reader.read();
+    await reader.cancel();
+    await settle();
+    // 1,000 input at $3/M + 200 output at $15/M
+    expect(costs).toEqual([0.006]);
+  });
+
+  it("charges an OpenAI-compatible stream cut off before its usage chunk for its prompt, or as unpriced", async () => {
+    const prices = { "kimi-k3": { input: 3, output: 15 } };
+    const body = { model: "auto", stream: true, messages: [{ role: "user", content: "x".repeat(3960) }] };
+    const chunk = 'data: {"model":"kimi-k3","choices":[{"delta":{"content":"hi"}}]}\n\n';
+    const dropped = run(hanging(chunk), body, "openai", prices);
+    const reader = (await dropped.res).body!.getReader();
+    await reader.read();
+    await reader.cancel();
+    await dropped.settle();
+    // Its request, at about four characters a token, as input at $3/M.
+    expect(dropped.costs).toEqual([(Math.ceil(JSON.stringify(body).length / 4) * 3) / 1_000_000]);
+
+    // The provider breaking off counts the same; with no price, as an unpriced call.
+    const broken = run(hanging('data: {"model":"unknown-model","choices":[]}\n\n', true), body, "openai", prices);
+    await expect((await broken.res).text()).rejects.toThrow("connection reset");
+    await broken.settle();
+    expect(broken.costs).toEqual([null]);
+  });
+
+  it("charges nothing extra for a stream that ends without usage", async () => {
+    const upstream = new Response('data: {"choices":[]}\n\ndata: [DONE]\n\n', { headers: { "content-type": "text/event-stream" } });
+    const { res, costs, settle } = run(upstream, { model: "m", stream: true, messages: [] });
+    await (await res).text();
+    await settle();
+    expect(costs).toEqual([]);
+  });
+});
+
+describe("anthropicCost", () => {
+  const prices = { "claude-sonnet-x": { input: 4, output: 20, cachedInput: 0.4 } };
+
+  it("prices prompt cache writes above input: 1.25 times for 5 minutes, twice for an hour", () => {
+    // 1,000 tokens written to the cache, no breakdown: the 5-minute rate, 1,000 * $4/M * 1.25.
+    expect(anthropicCost({ input_tokens: 0, cache_creation_input_tokens: 1000, output_tokens: 0 }, "claude-sonnet-x", prices)).toBe(0.005);
+    // 600 for 5 minutes, 400 for an hour: 600 * 5 + 400 * 8 micros.
+    expect(
+      anthropicCost(
+        { input_tokens: 0, cache_creation_input_tokens: 1000, cache_creation: { ephemeral_5m_input_tokens: 600, ephemeral_1h_input_tokens: 400 }, output_tokens: 0 },
+        "claude-sonnet-x",
+        prices,
+      ),
+    ).toBe(0.0062);
+    // With plain input, cache reads and output: 100 * 4 + 1,000 * 0.4 + 200 * 4 * 2 + 10 * 20 micros.
+    expect(
+      anthropicCost(
+        { input_tokens: 100, cache_read_input_tokens: 1000, cache_creation_input_tokens: 200, cache_creation: { ephemeral_1h_input_tokens: 200 }, output_tokens: 10 },
+        "claude-sonnet-x",
+        prices,
+      ),
+    ).toBe(0.0026);
   });
 });
 

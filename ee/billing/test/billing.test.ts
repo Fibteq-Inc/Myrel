@@ -210,6 +210,63 @@ describe("hosted billing", () => {
     expect(await billingExtensions.canUseSandbox!(workerEnv, project.id)).toEqual({ ok: true });
   });
 
+  it("counts what the account's other running cloud turns spent so far", async () => {
+    const { token, userId } = await signUp();
+    const project = ((await (await createProject(token)).json()) as { project: Project }).project;
+    const other = ((await (await createProject(token, "Other")).json()) as { project: Project }).project;
+    const now = Date.now();
+    const active = (id: string, projectId: string, startedAt: number, modelMicros: number, unpricedCalls = 0) =>
+      env.DB.prepare("INSERT INTO sandbox_active (id, project_id, started_at, billed_to, model_micros, unpriced_calls) VALUES (?, ?, ?, ?, ?, ?)")
+        .bind(id, projectId, startedAt, userId, modelMicros, unpricedCalls)
+        .run();
+    const mine = `task_${crypto.randomUUID()}`;
+    await active(mine, project.id, now, 0);
+    expect(await billingExtensions.canUseSandbox!(workerEnv, project.id, { modelMicros: 500_000, seconds: 60 }, mine)).toEqual({ ok: true });
+
+    // A turn in the owner's other project has spent $0.60 so far: together they are past Free's $1.
+    const theirs = `task_${crypto.randomUUID()}`;
+    await active(theirs, other.id, now - 60_000, 600_000);
+    const over = await billingExtensions.canUseSandbox!(workerEnv, project.id, { modelMicros: 500_000, seconds: 60 }, mine);
+    expect(over.ok || over.reason).toContain("model usage");
+    // Its own row is not counted twice.
+    await env.DB.prepare("UPDATE sandbox_active SET model_micros = 400000 WHERE id = ?").bind(mine).run();
+    expect(await billingExtensions.canUseSandbox!(workerEnv, project.id, { modelMicros: 300_000, seconds: 60 }, mine)).toEqual({ ok: true });
+    // Unpriced calls count at their fallback ($0.02 each): 20 more make $1.
+    await env.DB.prepare("UPDATE sandbox_active SET unpriced_calls = 20 WHERE id = ?").bind(theirs).run();
+    const unpriced = await billingExtensions.canUseSandbox!(workerEnv, project.id, { modelMicros: 0, seconds: 60 }, mine);
+    expect(unpriced.ok || unpriced.reason).toContain("model usage");
+    // Their sandbox time counts too.
+    await env.DB.prepare("UPDATE sandbox_active SET model_micros = 0, unpriced_calls = 0 WHERE id = ?").bind(theirs).run();
+    const time = await billingExtensions.canUseSandbox!(workerEnv, project.id, { modelMicros: 0, seconds: 7170 }, mine);
+    expect(time.ok || time.reason).toContain("2 hours");
+
+    // A turn on a project with its own model key spends none of the plan's model usage.
+    const keyId = `key_${crypto.randomUUID()}`;
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO api_keys (id, owner_id, provider, label, secret, hint) VALUES (?, ?, 'fireworks', 'Own', 'x', 'x')").bind(keyId, userId),
+      env.DB.prepare("UPDATE projects SET llm_key_id = ? WHERE id = ?").bind(keyId, other.id),
+      env.DB.prepare("UPDATE sandbox_active SET model_micros = 900000 WHERE id = ?").bind(theirs),
+    ]);
+    expect(await billingExtensions.canUseSandbox!(workerEnv, project.id, { modelMicros: 500_000, seconds: 60 }, mine)).toEqual({ ok: true });
+  });
+
+  it("lets only the first of cloud turns starting together hold Free's one place", async () => {
+    const { token, userId } = await signUp();
+    const project = ((await (await createProject(token)).json()) as { project: Project }).project;
+    const now = Date.now();
+    const [first, second] = [`task_a${crypto.randomUUID()}`, `task_b${crypto.randomUUID()}`];
+    // Both took their place before either was checked.
+    for (const id of [first, second]) {
+      await env.DB.prepare("INSERT INTO sandbox_active (id, project_id, started_at, billed_to) VALUES (?, ?, ?, ?)").bind(id, project.id, now, userId).run();
+    }
+    expect(await billingExtensions.canUseSandbox!(workerEnv, project.id, undefined, first)).toEqual({ ok: true });
+    const late = await billingExtensions.canUseSandbox!(workerEnv, project.id, undefined, second);
+    expect(late.ok || late.reason).toContain("at a time");
+    // Once the first gives its place back, the next fits.
+    await env.DB.prepare("DELETE FROM sandbox_active WHERE id = ?").bind(first).run();
+    expect(await billingExtensions.canUseSandbox!(workerEnv, project.id, undefined, second)).toEqual({ ok: true });
+  });
+
   it("runs a model with no known price only on the project's own key", async () => {
     const { token } = await signUp();
     const project = ((await (await createProject(token)).json()) as { project: Project }).project;

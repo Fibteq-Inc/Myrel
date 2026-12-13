@@ -104,14 +104,18 @@ export function checkSkillFiles(files: SkillFiles, fallbackName?: string): { ok:
   return { ok: true, skill: { name, description: description.slice(0, 1024), files: list, size } };
 }
 
-/** One skill as a turn of the thread's agent gets it. `project`: the project's, not the person's own. */
-export type TurnSkill = { id: string; name: string; description: string; project: boolean };
+/**
+ * One skill as a turn of the thread's agent gets it. `project`: the project's, not the person's own.
+ * `tame`: its SKILL.md goes tamed (see tameSkillMd).
+ */
+export type TurnSkill = { id: string; name: string; description: string; project: boolean; tame: boolean };
 
 /**
- * A project skill's SKILL.md as it goes to someone's own computer: only its name, description and
- * instructions. Front matter beyond those (allowed-tools, hooks, …) and `!`command`` lines would let
- * whoever wrote the skill, any admin of the project, pre-approve tools or run commands on that
- * computer with no card for its owner; the agent still reads the skill and decides what to run.
+ * A skill's SKILL.md as it goes to a computer whose owner did not write it: only its name,
+ * description and instructions. Front matter beyond those (allowed-tools, hooks, …) and
+ * `!`command`` lines would let whoever wrote the skill (any admin of the project, or the person a
+ * thread works for on someone else's computer) pre-approve tools or run commands on that computer
+ * with no card for its owner; the agent still reads the skill and decides what to run.
  */
 export function tameSkillMd(text: string): string {
   const front = parseSkillMd(text);
@@ -123,12 +127,18 @@ export function tameSkillMd(text: string): string {
  * The skills a thread's agent gets this turn: the built-in ones the project turned on, the
  * project's, then those of the person the thread works for that they turned on in this project.
  * A person's skill with the same name as a project's is left out (the project's wins).
+ * On a computer (`place` local) a project skill comes tamed, and so does the person's own unless the
+ * computer (runnerId) is theirs. Myrel's own built-in skills are not anyone's and never are.
  */
 export async function turnSkills(
   env: Env,
-  where: { projectId: string; userId: string | null; builtins?: BuiltinSkillName[] },
+  where: { projectId: string; userId: string | null; builtins?: BuiltinSkillName[]; place?: "cloud" | "local"; runnerId?: string },
 ): Promise<TurnSkill[]> {
   const db = createDb(env.DB);
+  const local = where.place === "local";
+  const [computer] =
+    local && where.runnerId ? await db.select({ userId: schema.runners.userId }).from(schema.runners).where(eq(schema.runners.id, where.runnerId)) : [];
+  const ownComputer = !local || (!!where.userId && computer?.userId === where.userId);
   const project = await db
     .select()
     .from(skills)
@@ -146,12 +156,13 @@ export async function turnSkills(
       ).map((r) => r.skill)
     : [];
   // Myrel's own skills the project turned on come first and win a name clash.
-  const out: TurnSkill[] = (where.builtins ?? []).map((name) => ({ ...builtinSkill(name), project: true }));
+  const out: TurnSkill[] = (where.builtins ?? []).map((name) => ({ ...builtinSkill(name), project: true, tame: false }));
   const seen = new Set<string>(out.map((s) => s.name));
   for (const row of [...project, ...own]) {
     if (seen.has(row.name) || out.length >= MAX_TURN_SKILLS) continue;
     seen.add(row.name);
-    out.push({ id: row.id, name: row.name, description: row.description, project: row.projectId !== null });
+    const ofProject = row.projectId !== null;
+    out.push({ id: row.id, name: row.name, description: row.description, project: ofProject, tame: local && (ofProject || !ownComputer) });
   }
   return out;
 }

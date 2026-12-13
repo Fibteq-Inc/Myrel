@@ -46,6 +46,7 @@ import {
   type InputField,
   type InputValue,
   parseConnectorInput,
+  normalizeFilePath,
 } from "@myrel/protocol";
 import {
   emptyProgress,
@@ -115,7 +116,7 @@ import {
   reviewTitle,
 } from "../checks/review";
 import { CheckReport, CheckVerdict, judgeCheck } from "../checks/verdict";
-import { canUseSandbox } from "../extensions";
+import { canUseSandbox, type RunningTurn } from "../extensions";
 import { revokeInstallationToken } from "../github/app";
 import { listRepoFiles, readRepoFile } from "../github/files";
 import {
@@ -161,7 +162,19 @@ import { projectCloudNetwork } from "../sandbox/egress";
 import { projectPermissionRules, RULES_OUTDATED } from "../permission-rules";
 import { cloudHarness, localBackend, localCanceller, localGithubToken, ownsComputer, projectCloudCli, projectGithubSecrets, sandboxBackend, type TaskPlace, taskGithubTokens, taskPlace } from "../sandbox/backend";
 import { readWorkspace, threadWorkspace, type WorkspaceView } from "../sandbox/workspace";
-import { markSandboxActive, recordSandboxRun, recordTaskUsage, recordTurn, taskCostMicros, taskRuntime, turnFigures, type TurnRow } from "../usage";
+import {
+  markSandboxActive,
+  recordLateModelCall,
+  recordSandboxRun,
+  recordTaskUsage,
+  recordTurn,
+  releaseSandboxActive,
+  taskCostMicros,
+  taskRuntime,
+  turnFigures,
+  type TurnRow,
+  updateSandboxSpend,
+} from "../usage";
 import { personReviewModels, projectCliModels, resolveReviewModel, resolveTaskModel } from "../task-model";
 import { UNVERIFIED_MESSAGE, userVerified } from "../verification";
 import {
@@ -780,6 +793,7 @@ export class ThreadAgent extends Agent<Env> {
     const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
     const ctx = await project.getThreadContext(threadId);
     if (!ctx) return;
+    await this.tellMarked().catch((err) => console.warn("marking the thread for the project failed", err));
 
     // The person the thread works for: their own connectors are on for it, and only their own computer.
     // A routine's run works for the routine's author instead, unless someone wrote since the last turn.
@@ -1101,6 +1115,8 @@ export class ThreadAgent extends Agent<Env> {
     // People's messages up to here are this turn's; any after it show as waiting for the agent.
     await project.updateThread(threadId, { status: "working", seenSeq: Number(this.getMeta("last_seen_seq") ?? 0) });
     await project.setActivity(threadId, true);
+    // Whether a cloud turn holds its place in sandbox_active (see markSandboxActive).
+    let reserved = false;
     try {
       const mcpPath = `/api/agent-mcp/${threadId}`;
       const connectors = await this.turnConnectors(place, input.requester);
@@ -1202,7 +1218,11 @@ export class ThreadAgent extends Agent<Env> {
       } else {
         // The sandbox costs the service and holds the project's tokens: not for an address nobody has shown is theirs.
         if (input.requester && !(await userVerified(this.env, input.requester))) throw new Error(UNVERIFIED_MESSAGE);
-        const allowed = await canUseSandbox(this.env, projectId);
+        // Its place among the turns running at once is taken before the check, so turns starting
+        // together see each other; every way out before the turn is recorded gives it back.
+        await markSandboxActive(this.env.DB, { taskId, projectId, startedAt: new Date() });
+        reserved = true;
+        const allowed = await canUseSandbox(this.env, projectId, undefined, taskId);
         if (!allowed.ok) throw new Error(allowed.reason);
         const origin = publicOrigin;
         if (!origin) throw new Error("This server does not know its own address yet, so the sandbox cannot reach it. Its admin needs to set BETTER_AUTH_URL.");
@@ -1253,9 +1273,6 @@ export class ThreadAgent extends Agent<Env> {
         }
         await this.launch(stored(spec), backend.id, () => backend.start(spec, secrets), language);
         if (harness.note) await this.taskEvents(taskId, [{ type: "log", stream: "system", text: harness.note }]);
-        if (this.runningTask()?.id === taskId) {
-          await markSandboxActive(this.env.DB, { taskId, projectId, startedAt: new Date() }).catch((err) => console.error("sandbox active", err));
-        }
         if (!workspace && (this.env as Partial<Env>).WORKSPACES) {
           await this.taskEvents(taskId, [
             { type: "log", stream: "system", text: "This thread's workspace could not be opened, so this turn's work will not be saved for the next one." },
@@ -1267,6 +1284,7 @@ export class ThreadAgent extends Agent<Env> {
     } catch (err) {
       // Once recorded, launch() finished the run as failed and finishAgentTurn reported it.
       if (!this.sql<TaskRow>`SELECT * FROM tasks WHERE id = ${taskId}`[0]) {
+        if (reserved) await releaseSandboxActive(this.env.DB, taskId).catch((err) => console.error("sandbox active", err));
         await this.revokeGithub(taskId);
         if (place.kind === "local" && input.shared) await this.releaseFolder(place.workspace.runnerId);
         this.deleteMeta("agent_token");
@@ -1504,8 +1522,23 @@ export class ThreadAgent extends Agent<Env> {
    * a call that used tokens but has no price, counted so plan limits charge each such call). Callable over RPC.
    */
   async modelCall(taskId: string, call: ModelCallReport): Promise<void> {
-    if (call.costUsd === null && this.runningTask()?.id === taskId) this.setMeta(`unpriced_calls:${taskId}`, String(this.unpricedCalls(taskId) + 1));
+    const [row] = this.sql<TaskRow>`SELECT * FROM tasks WHERE id = ${taskId}`;
+    if (row?.status !== "running") {
+      // The turn's usage is recorded already (a stream that ended after it, say): this call gets its own row.
+      const model = row ? (JSON.parse(row.spec) as StoredSpec).model : undefined;
+      const { projectId, threadId } = this.ids();
+      const ctx = { projectId, threadId, taskId, provider: model?.provider ?? "unknown", model: model?.id ?? "unknown" };
+      const cost = call.costUsd === null ? null : Math.round(call.costUsd * 1_000_000);
+      await recordLateModelCall(this.env.DB, ctx, cost, call.ms).catch((err) => console.error("late model call", err));
+      return;
+    }
+    if (call.costUsd === null) this.setMeta(`unpriced_calls:${taskId}`, String(this.unpricedCalls(taskId) + 1));
     await this.taskEvents(taskId, [{ type: "usage", inputTokens: 0, outputTokens: 0, modelMs: call.ms, ...(call.costUsd !== null && { costUsd: call.costUsd }) }]);
+    // The account's other cloud turns count what this one spent so far (see canUseSandbox).
+    const running = this.runningTaskById(taskId);
+    if (running?.backend === "sandbox") {
+      await updateSandboxSpend(this.env.DB, taskId, this.turnUse(running)).catch((err) => console.error("sandbox spend", err));
+    }
   }
 
   /** Model calls of a cloud turn that could not be priced (see modelCall). */
@@ -1544,16 +1577,15 @@ export class ThreadAgent extends Agent<Env> {
     const { projectId } = this.ids();
     if (place.kind === "local" && !(await runnerHasFeature(this.env, place.workspace.runnerId, "skills"))) return [];
     const builtins: BuiltinSkillName[] = (await visualCheckOn(this.env, projectId).catch(() => false)) ? ["visual-check"] : [];
-    const skills = await turnSkills(this.env, { projectId, userId: requester, builtins }).catch((err) => {
+    // On a computer a skill its owner may not have written comes tamed (see turnSkills, tameSkillMd).
+    const runnerId = place.kind === "local" ? place.workspace.runnerId : undefined;
+    const skills = await turnSkills(this.env, { projectId, userId: requester, builtins, place: place.kind, runnerId }).catch((err) => {
       console.error("skills", err);
       return [];
     });
-    // On someone's computer a project skill comes tamed (see tameSkillMd): its author may not be them.
-    // Myrel's own built-in skills are not anyone's.
-    const tame = place.kind === "local";
     this.setMeta(
       "agent_skills",
-      JSON.stringify(skills.map((s) => ({ id: s.id, name: s.name, tame: tame && s.project && !s.id.startsWith(BUILTIN_ID_PREFIX) }))),
+      JSON.stringify(skills.map((s) => ({ id: s.id, name: s.name, tame: s.tame && !s.id.startsWith(BUILTIN_ID_PREFIX) }))),
     );
     return skills;
   }
@@ -2985,8 +3017,21 @@ export class ThreadAgent extends Agent<Env> {
     if (seen.length || !this.getMeta("thread_id")) return;
     const { projectId, threadId } = this.ids();
     const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+    await this.tellMarked();
     const m = await project.sendMessage({ threadId, authorKind: "system", authorId: SYSTEM_ID, body: markedMessage(source, this.language()) });
     if (m.seq === Number(this.getMeta("last_seen_seq") ?? 0) + 1) this.setMeta("last_seen_seq", String(m.seq));
+  }
+
+  /**
+   * Tells the project once that this thread is marked (ProjectAgent.markThread), so what it passes on
+   * to the coordinator shows as outside text. Also for threads marked before the project kept track.
+   */
+  private async tellMarked(): Promise<void> {
+    const [first] = this.externalSources();
+    if (!first || this.getMeta("marked_told") === "1" || !this.getMeta("thread_id")) return;
+    const { projectId, threadId } = this.ids();
+    await (await getAgentByName(this.env.PROJECT_AGENT, projectId)).markThread(threadId, first);
+    this.setMeta("marked_told", "1");
   }
 
   /** The issues this thread opened, by repository and title (see openRepoIssues). */
@@ -3324,11 +3369,13 @@ export class ThreadAgent extends Agent<Env> {
         memoryNames: async () => (await project.listMemory()).map((m) => m.name),
         listFiles: (prefix?: string) => project.listFiles(prefix),
         readText: (path: string) => project.readFileText(path),
-        writeText: (path: string, content: string) => project.writeFileText(path, content, BY),
+        // What a marked thread writes is marked too, so other agents read it as outside text (read_file below).
+        writeText: (path: string, content: string) => project.writeFileText(path, content, BY, this.externalSources().length ? threadId : null),
         // The harness has a shell: binary files move with curl over a signed link.
         fileLink: async (path: string, mode: "get" | "put") => {
           const origin = await project.publicOrigin();
-          return origin ? signFileLink(this.env, origin, { projectId, path, mode, by: THREAD_AGENT_ID }) : null;
+          const marked = mode === "put" && this.externalSources().length ? { marked: threadId } : {};
+          return origin ? signFileLink(this.env, origin, { projectId, path, mode, by: THREAD_AGENT_ID, ...marked }) : null;
         },
       }),
       ...routineTools({
@@ -3399,8 +3446,16 @@ export class ThreadAgent extends Agent<Env> {
           ...t,
           run: async (input) => {
             const out = await t.run(input);
-            const path = String((input as { path?: unknown }).path ?? "").replace(/^\/+/, "");
-            if (typeof out !== "string" || !path.startsWith("uploads/") || out.includes(" is a binary file (")) return out;
+            const path = normalizeFilePath(String((input as { path?: unknown }).path ?? ""));
+            if (typeof out !== "string" || out.includes(" is a binary file (")) return out;
+            // A file a marked thread wrote may carry what that thread read: outside text, and it marks this one.
+            const marked = await project.fileMarked(path);
+            if (marked) {
+              const wrapped = wrapExternal({ source: "marked-thread-file", ref: path, trust: "untrusted" }, out);
+              await this.markExternal(`marked-thread-file:${path}`);
+              return wrapped.text;
+            }
+            if (!path.startsWith("uploads/")) return out;
             const wrapped = wrapExternal({ source: "project-upload", ref: path, trust: "member" }, out);
             if (wrapped.taints) await this.markExternal(`project-upload:${path}`);
             return wrapped.text;
@@ -4366,16 +4421,22 @@ export class ThreadAgent extends Agent<Env> {
 
   /** Why a running cloud turn must stop now (its plan's limits, counting the turn so far), or null. */
   private async overLimit(row: TaskRow): Promise<string | null> {
-    const spec = JSON.parse(row.spec) as StoredSpec;
-    const progress = JSON.parse(row.progress) as TaskProgress;
-    const modelMicros = (spec.model && taskCostMicros(this.env, spec.model.id, progress.usage)) || 0;
-    const seconds = Math.max(0, Math.round((Date.now() - Date.parse(row.created_at)) / 1000));
-    const unpricedCalls = this.unpricedCalls(row.id);
-    const check = await canUseSandbox(this.env, this.ids().projectId, { modelMicros, seconds, unpricedCalls }).catch((err) => {
+    const check = await canUseSandbox(this.env, this.ids().projectId, this.turnUse(row), row.id).catch((err) => {
       console.error("sandbox limit check", err);
       return { ok: true } as const;
     });
     return check.ok ? null : check.reason;
+  }
+
+  /** What a running cloud turn used so far (see RunningTurn). */
+  private turnUse(row: TaskRow): RunningTurn {
+    const spec = JSON.parse(row.spec) as StoredSpec;
+    const progress = JSON.parse(row.progress) as TaskProgress;
+    return {
+      modelMicros: (spec.model && taskCostMicros(this.env, spec.model.id, progress.usage)) || 0,
+      seconds: Math.max(0, Math.round((Date.now() - Date.parse(row.created_at)) / 1000)),
+      unpricedCalls: this.unpricedCalls(row.id),
+    };
   }
 
   private runningTask(): TaskRow | null {

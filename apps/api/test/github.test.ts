@@ -224,6 +224,7 @@ describe("project repositories", () => {
     expect((await add()).status).toBe(201);
     // A sign-in from before Myrel kept the person's own repositories counts as old too.
     await testEnv.DB.prepare("DELETE FROM github_user_repos WHERE user_id = ?").bind(me).run();
+    await testEnv.DB.prepare("DELETE FROM github_user_repo_checks WHERE user_id = ?").bind(me).run();
     expect((await api("/api/github/repos", { token })).status).toBe(409);
   });
 
@@ -353,6 +354,30 @@ describe("project repositories", () => {
       await expect(projectRepoToken(env, project.id, "acme/docs", { contents: "write", metadata: "read" })).resolves.toMatchObject({ token: INSTALLATION_TOKEN });
     } finally {
       fakeGithub.userPush = [7, 8];
+    }
+  });
+
+  it("stops writing to connected repositories once GitHub reports the person can reach none", async () => {
+    try {
+      const token = await signUp();
+      await connect(token);
+      const project = await createProject(token);
+      expect((await api(`/api/projects/${project.id}/repos`, { method: "POST", token, body: JSON.stringify({ installationId: 42, repoId: 7 }) })).status).toBe(201);
+      await expect(projectRepoToken(env, project.id, "acme/app", { contents: "write", metadata: "read" })).resolves.toMatchObject({ token: INSTALLATION_TOKEN });
+
+      // They lose access to every repository; the next sign-in records none.
+      fakeGithub.userRepos = [];
+      await connect(token);
+      await expect(projectRepoToken(env, project.id, "acme/app", { contents: "write", metadata: "read" })).rejects.toThrow("cannot push");
+      // Not an old sign-in to ask again for: GitHub answered, with nothing.
+      expect((await api("/api/github/repos", { token })).status).toBe(200);
+
+      // A connection from before push rights were recorded at all is still trusted.
+      const me = ((await (await api("/api/auth/get-session", { token })).json()) as { user: { id: string } }).user.id;
+      await testEnv.DB.prepare("DELETE FROM github_user_repo_checks WHERE user_id = ?").bind(me).run();
+      await expect(projectRepoToken(env, project.id, "acme/app", { contents: "write", metadata: "read" })).resolves.toMatchObject({ token: INSTALLATION_TOKEN });
+    } finally {
+      fakeGithub.userRepos = [7, 8];
     }
   });
 

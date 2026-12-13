@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "121e589c-701a-4bba-8d85-d2a8c4bf7b13",
+  "id": "f74123d2-6764-4edb-b943-150ad9736b5c",
   "prevId": "849212b9-ebac-4c05-9684-76e7972ab551",
   "tables": {
     "account": {
@@ -1331,6 +1331,44 @@
       },
       "indexes": {},
       "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "github_user_repo_checks": {
+      "name": "github_user_repo_checks",
+      "columns": {
+        "user_id": {
+          "name": "user_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "checked_at": {
+          "name": "checked_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "github_user_repo_checks_user_id_user_id_fk": {
+          "name": "github_user_repo_checks_user_id_user_id_fk",
+          "tableFrom": "github_user_repo_checks",
+          "tableTo": "user",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "checkConstraints": {}
@@ -2909,13 +2947,6 @@
           "notNull": true,
           "autoincrement": false
         },
-        "head_fork": {
-          "name": "head_fork",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
         "checks": {
           "name": "checks",
           "type": "text",
@@ -3282,6 +3313,22 @@
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
+        },
+        "model_micros": {
+          "name": "model_micros",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "unpriced_calls": {
+          "name": "unpriced_calls",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
         }
       },
       "indexes": {
