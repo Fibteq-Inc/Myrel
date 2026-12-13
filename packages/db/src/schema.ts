@@ -403,6 +403,18 @@ export const githubUserRepos = sqliteTable(
   (t) => [primaryKey({ columns: [t.userId, t.installationId, t.repoId] })],
 );
 
+/**
+ * When githubUserRepos was last written for a person from what GitHub reported. Tells a person whose
+ * push rights were never recorded (connections from before Myrel kept them) apart from one GitHub
+ * last reported with no repositories at all, who must not be trusted with write tokens (see repoWritable).
+ */
+export const githubUserRepoChecks = sqliteTable("github_user_repo_checks", {
+  userId: text("user_id")
+    .primaryKey()
+    .references(() => user.id, { onDelete: "cascade" }),
+  checkedAt: integer("checked_at", { mode: "timestamp_ms" }).notNull(),
+});
+
 /** The GitHub account a Myrel user signed in with when connecting GitHub, so pull requests can credit and assign them. */
 export const githubAccounts = sqliteTable("github_accounts", {
   userId: text("user_id")
