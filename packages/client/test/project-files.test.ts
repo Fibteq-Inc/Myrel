@@ -2,11 +2,14 @@ import type { ProjectFile } from "@myrel/protocol";
 import { describe, expect, it } from "vitest";
 import {
   buildFileTree,
+  DOWNLOAD_TYPE,
   displayName,
   fileKind,
   filterFileTree,
   findFolder,
   freePath,
+  inertMediaType,
+  isSvgFile,
   listZip,
   parentFolders,
   parseCsv,
@@ -40,6 +43,30 @@ describe("fileKind", () => {
     expect(fileKind("pics.zip")).toBe("archive");
     expect(fileKind("deck.pptx")).toBe("office");
     expect(fileKind("blob.bin", "application/octet-stream")).toBe("other");
+  });
+});
+
+describe("blob URL types", () => {
+  it("keeps the type of pictures, video and sound that open inertly in a tab", () => {
+    expect(inertMediaType("a/shot.png", "application/x-www-form-urlencoded")).toBe("image/png");
+    expect(inertMediaType("photo", "image/jpeg; charset=binary")).toBe("image/jpeg");
+    expect(inertMediaType("clip.webm")).toBe("video/webm");
+    expect(inertMediaType("voice", "audio/mpeg")).toBe("audio/mpeg");
+  });
+  it("gives anything that could run script the download type", () => {
+    expect(inertMediaType("logo.svg", "image/svg+xml")).toBe(DOWNLOAD_TYPE);
+    expect(inertMediaType("page.html", "text/html")).toBe(DOWNLOAD_TYPE);
+    expect(inertMediaType("page", "application/xhtml+xml")).toBe(DOWNLOAD_TYPE);
+    expect(inertMediaType("data.xml", "text/xml")).toBe(DOWNLOAD_TYPE);
+    expect(inertMediaType("odd", "image/svg+xml")).toBe(DOWNLOAD_TYPE);
+    expect(inertMediaType("odd", "video/x-thing+xml")).toBe(DOWNLOAD_TYPE);
+    expect(inertMediaType("odd", "")).toBe(DOWNLOAD_TYPE);
+  });
+  it("tells SVG by its name first, then by its type", () => {
+    expect(isSvgFile("logo.SVG", "application/octet-stream")).toBe(true);
+    expect(isSvgFile("logo", "image/svg+xml; charset=utf-8")).toBe(true);
+    expect(isSvgFile("shot.png", "image/svg+xml")).toBe(false);
+    expect(isSvgFile("shot.png")).toBe(false);
   });
 });
 

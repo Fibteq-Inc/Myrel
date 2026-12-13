@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { idPattern } from "./ids";
 import { LineAgent, LineCompaction, ProjectId, TaskId, ThreadId, Timestamp } from "./models";
+import { PermissionRules } from "./permissions";
 import { SshHostKey, SshHostName, SshKeyRef, SshLocalKey, SshResult, SshTarget } from "./ssh";
 
 /**
@@ -228,6 +229,8 @@ export type RunnerCli = z.infer<typeof RunnerCli>;
  * running tasks finish (RunnerCli.updatable, RunnerCli.update).
  * "checkpoints": saves the thread's worktree before each agent turn under a hidden git ref and reports it
  * ("task.checkpoint"), and puts the worktree's files back to one when asked ("checkpoint.restore").
+ * "permission-rules": applies task.start's `rules` (ProjectSettings.permissionRules) to the CLI's own
+ * permission settings, and says in a "task.note" which of them the CLI cannot apply.
  */
 export const RunnerFeature = z.enum([
   "folders",
@@ -256,6 +259,7 @@ export const RunnerFeature = z.enum([
   "goal-check",
   "cli-update",
   "checkpoints",
+  "permission-rules",
 ]);
 
 /**
@@ -597,6 +601,11 @@ export const RunnerToServer = z.discriminatedUnion("type", [
   z.object({ type: z.literal("task.checkpoint"), taskId: TaskId, commit: GitCommit }),
   /** Answers "checkpoint.restore": how many files it wrote or removed, and the checkpoint that undoes it. */
   z.object({ type: z.literal("checkpoint.restored"), requestId: RunnerRequestId, files: z.number().int().nonnegative(), undo: GitCommit }),
+  /**
+   * A line about the run for its thread's log, from Myrel rather than the CLI: the project's permission
+   * rules the CLI cannot apply (feature "permission-rules").
+   */
+  z.object({ type: z.literal("task.note"), taskId: TaskId, text: z.string().min(1).max(2000) }),
   /** The folders a task's CLI can work in without asking: where it runs first (feature "project-folders"). */
   z.object({ type: z.literal("task.folders"), taskId: TaskId, folders: z.array(z.string().min(1).max(1024)).max(60) }),
   // Answers to the server's folder requests (feature "folders").
@@ -729,6 +738,12 @@ export const ServerToRunner = z.discriminatedUnion("type", [
      * does nothing with. A CLI that cannot run like that fails the task.
      */
     coordinator: z.object({ system: z.string().min(1).max(MAX_TASK_TEXT) }).optional(),
+    /**
+     * The project's permission rules, in order (feature "permission-rules"; only when there are some):
+     * the runner puts them in the CLI's own permission settings for this run, over the computer's
+     * access level, and never lets one loosen Myrel's own denies. Older runners ignore them.
+     */
+    rules: PermissionRules.min(1).optional(),
   }),
   /** A new GitHub token for a running task, before its last one expires (feature "git-token"). */
   z.object({ type: z.literal("task.github"), taskId: TaskId, github: TaskGithub }),

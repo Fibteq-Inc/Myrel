@@ -2,6 +2,7 @@ import {
   ApiError,
   buildFileTree,
   displayName,
+  DOWNLOAD_TYPE,
   type FileFolder,
   fileKind,
   type FileTreeNode,
@@ -37,7 +38,7 @@ import { type DragEvent, type KeyboardEvent, type ReactNode, useCallback, useEff
 import { api, filesQuery } from "../lib/api";
 import { Button, cn, errorMessage, GhostButton, IconButton, Input, useRelativeTime } from "../lib/ui";
 import { FileIcon } from "./file-previews/file-icon";
-import { useObjectUrl } from "./file-previews/views";
+import { useMediaUrl } from "./file-previews/views";
 import { FilePreview } from "./files";
 import { useConfirm } from "./ui/confirm";
 import { Menu, MenuItem, MenuSeparator } from "./ui/menu";
@@ -238,7 +239,8 @@ export function ProjectFiles({ projectId, file, onOpen }: { projectId: string; f
   async function download(path: string) {
     try {
       const blob = await queryClient.fetchQuery({ queryKey: ["projects", projectId, "file", path], queryFn: () => api.getFile(projectId, path), staleTime: 5_000 });
-      const url = URL.createObjectURL(blob);
+      // Typed so the URL only ever saves the bytes, whatever the file is (see useDownloadUrl).
+      const url = URL.createObjectURL(new Blob([blob], { type: DOWNLOAD_TYPE }));
       const a = Object.assign(document.createElement("a"), { href: url, download: displayName(path) });
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 10_000);
@@ -808,8 +810,7 @@ function Thumb({ projectId, file, className }: { projectId: string; file: Projec
     queryFn: () => api.getFile(projectId, file.path),
     staleTime: 60_000,
   });
-  const data = useMemo(() => (blob.data && !blob.data.type.startsWith("image/") ? new Blob([blob.data], { type: "image/png" }) : blob.data), [blob.data]);
-  const url = useObjectUrl(data);
+  const url = useMediaUrl(blob.data, file.path);
   return url ? (
     <img src={url} alt="" loading="lazy" className={cn("block object-cover object-top", className)} />
   ) : (

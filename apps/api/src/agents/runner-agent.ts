@@ -11,6 +11,7 @@ import {
   type ClaudeSettingsFile,
   type ClaudeSettingsInput,
   type CliUsage,
+  type PermissionRule,
   RUNNER_PROTOCOL_VERSION,
   type RunnerDirListing,
   type RunnerFeature,
@@ -72,6 +73,8 @@ export type TaskStart = {
    * what it reports goes to the project, not to a thread (`threadId` is a fresh id nothing uses).
    */
   coordinator?: { system: string };
+  /** The project's permission rules, in order (only runners with feature "permission-rules"). */
+  rules?: PermissionRule[];
 };
 export type TaskStartResult = { ok: true } | { ok: false; reason: string };
 /** A thread's turn may work in the project's shared folder now, or waits for `busy`, the thread working there. */
@@ -259,6 +262,12 @@ export class RunnerAgent extends Agent<Env> {
         await thread.taskEvents(task.id, [{ ...step, ...(frame.agent && { agent: frame.agent }), ...(frame.ms !== undefined && { ms: frame.ms }) }]);
         return;
       }
+      case "task.note": {
+        const [task] = this.sql<TaskRow>`SELECT * FROM tasks WHERE id = ${frame.taskId}`;
+        if (task?.status !== "running" || task.coordinator) return;
+        await (await getAgentByName(this.env.THREAD_AGENT, task.thread_id)).taskEvents(task.id, [{ type: "log", stream: "system", text: frame.text }]);
+        return;
+      }
       case "task.folders": {
         const [task] = this.sql<TaskRow>`SELECT * FROM tasks WHERE id = ${frame.taskId}`;
         if (task?.status !== "running" || task.coordinator) return;
@@ -390,6 +399,7 @@ export class RunnerAgent extends Agent<Env> {
       ...(input.account && { account: input.account }),
       ...(input.reviewModel && { reviewModel: input.reviewModel }),
       ...(input.coordinator && { coordinator: input.coordinator }),
+      ...(input.rules?.length && { rules: input.rules }),
     };
     // A runner drops a frame it cannot read, and the task would then wait for output forever.
     const checked = ServerToRunner.safeParse(frame);
