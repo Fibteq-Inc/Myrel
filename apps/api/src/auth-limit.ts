@@ -13,6 +13,8 @@ const LIMITED = [
   "/request-password-reset",
   "/forget-password",
   "/change-password",
+  "/two-factor/",
+  "/passkey/verify-authentication",
   "/runner/pair",
 ];
 

@@ -8,6 +8,7 @@ import { createAuth } from "./auth";
 import { BOOKMARK_HEADER, withD1Session } from "./d1-session";
 import { authLimit } from "./auth-limit";
 import { CAPTCHA_HEADER, captchaConfig } from "./captcha";
+import { needsVerifiedAddress, TWO_FACTOR_HEADERS } from "./two-factor";
 import { legalLinks, sellsPlans } from "./extensions";
 import { signUpEnabled } from "./instance";
 import { verificationRequired } from "./verification";
@@ -57,8 +58,16 @@ const app = new Hono<AppEnv>()
     cors({
       origin: trustedOrigins(c.env),
       credentials: true,
-      allowHeaders: ["authorization", "content-type", BOOKMARK_HEADER, CAPTCHA_HEADER],
-      exposeHeaders: ["set-auth-token", BOOKMARK_HEADER],
+      allowHeaders: [
+        "authorization",
+        "content-type",
+        BOOKMARK_HEADER,
+        CAPTCHA_HEADER,
+        TWO_FACTOR_HEADERS.cookieless,
+        TWO_FACTOR_HEADERS.challenge,
+        TWO_FACTOR_HEADERS.trustDevice,
+      ],
+      exposeHeaders: ["set-auth-token", BOOKMARK_HEADER, TWO_FACTOR_HEADERS.setChallenge, TWO_FACTOR_HEADERS.setTrustDevice],
     })(c, next),
   )
   .get("/health", (c) => c.json({ ok: true }))
@@ -74,13 +83,16 @@ const app = new Hono<AppEnv>()
         emailVerification: verificationRequired(c.env),
         captcha: captchaConfig(c.env),
         passwordReset: verificationRequired(c.env),
+        twoFactor: true,
+        passkey: true,
       },
       billing: sellsPlans(),
       legal: legalLinks(c.env, new URL(c.req.url).origin),
     } satisfies ServerInfo),
   )
   .use("/auth/*", authLimit)
-  .on(["GET", "POST"], "/auth/*", (c) => createAuth(c.env).handler(c.req.raw))
+  .use("/auth/*", needsVerifiedAddress)
+  .on(["GET", "POST"], "/auth/*", (c) => createAuth(c.env, new URL(c.req.url).origin).handler(c.req.raw))
   // MCP endpoint of a thread whose agent is the person's Claude Code (thread engine "harness"). No user
   // session: the bearer token is the one the thread gave that agent turn. Stateless JSON, so no SSE stream.
   .on(["GET", "DELETE"], "/agent-mcp/:threadId", (c) => c.body(null, 405))
@@ -147,6 +159,8 @@ const app = new Hono<AppEnv>()
       (params) => thread.connectorInput(token, name, params),
       // Tools new or changed since approval, or that look like prompt injection, wait for a person (connectors/pins.ts).
       toolGuard(c.env, target),
+      // In a thread that read outside text, a tool that can act waits for a person's OK on a card.
+      (tool, args) => thread.connectorApproval(token, name, tool, args),
     );
   })
   // The model of a cloud turn's harness, through Myrel: the turn's token in, the project's key added

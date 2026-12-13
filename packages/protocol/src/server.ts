@@ -26,6 +26,10 @@ export const ServerInfo = z.object({
     captcha: z.object({ provider: z.literal("turnstile"), siteKey: z.string() }).nullable().default(null),
     /** Whether a forgotten password can be reset from a link sent by email (the server sends email). */
     passwordReset: z.boolean().default(false),
+    /** Whether people can turn on two-factor sign-in (authenticator app and recovery codes). Older servers cannot. */
+    twoFactor: z.boolean().default(false),
+    /** Whether people can sign in with a passkey (in a browser on this server's own address). */
+    passkey: z.boolean().default(false),
   }),
   /** Whether this server sells plans (the hosted service); self-hosted servers have none. */
   billing: z.boolean().default(false),

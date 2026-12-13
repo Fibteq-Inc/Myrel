@@ -7,6 +7,7 @@ import {
   type SessionUser,
   saveServer,
   tokenStoreFor,
+  trustedDeviceStoreFor,
 } from "@myrel/client";
 import type { ServerInfo } from "@myrel/protocol";
 import { createContext, type ReactNode, use, useCallback, useEffect, useMemo, useState } from "react";
@@ -20,6 +21,7 @@ export function createApi(server: string) {
   return new ApiClient({
     baseUrl: server,
     tokens: tokenStoreFor(platform, server),
+    trustedDevice: trustedDeviceStoreFor(platform, server),
     headers: { origin: "myrel://" },
     credentials: "omit",
   });
@@ -37,7 +39,11 @@ type SessionValue = {
   offline: boolean;
   retry(): void;
   chooseServer(input: string): Promise<void>;
-  signIn(input: { email: string; password: string }): Promise<void>;
+  /** "twoFactor": the password was right and the account asks for a code too (verifyTwoFactor). */
+  signIn(input: { email: string; password: string }): Promise<"signedIn" | "twoFactor">;
+  verifyTwoFactor(input: { code: string; recovery?: boolean; trustDevice?: boolean }): Promise<void>;
+  /** Reads the session again, e.g. after two-step sign-in was turned on or off. */
+  refresh(): Promise<void>;
   signUp(input: { email: string; password: string; name: string; acceptTerms?: boolean }): Promise<void>;
   signOut(): Promise<void>;
   deleteAccount(): Promise<void>;
@@ -122,9 +128,16 @@ export function SessionProvider({ children, onSignOut }: { children: ReactNode; 
     },
     chooseServer,
     async signIn(input) {
-      await api.signIn(input);
+      const result = await api.signIn(input);
+      if ("twoFactorRedirect" in result) return "twoFactor";
+      await loadSession();
+      return "signedIn";
+    },
+    async verifyTwoFactor(input) {
+      await api.verifyTwoFactor(input);
       await loadSession();
     },
+    refresh: loadSession,
     async signUp(input) {
       await api.signUp(input);
       await loadSession();

@@ -23,3 +23,4 @@ export * from "./error-report";
 export * from "./cli-marks";
 export * from "./cli-accounts";
 export * from "./usage";
+export * from "./two-factor";

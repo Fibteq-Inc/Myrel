@@ -6,6 +6,7 @@ import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
 import { type FormEvent, useState } from "react";
 import { AppUpdateSection } from "../../../components/app-update";
 import { Field, Notice, Section, Select } from "../../../components/settings";
+import { TwoFactorSettings } from "../../../components/two-factor-settings";
 import { ConfirmDialog } from "../../../components/ui/confirm-dialog";
 import { api, billingQuery, meQuery, platform, serverInfoQuery, sessionQuery } from "../../../lib/api";
 import { drafts } from "../../../lib/drafts";
@@ -41,7 +42,7 @@ export const Route = createFileRoute("/_app/settings/")({
 });
 
 /**
- * The account: profile (name, and the password behind its button), language and theme, the desktop
+ * The account: profile (name, and the password behind its button), two-step sign-in and passkeys, language and theme, the desktop
  * app's version and deleting the account. What agents do across projects is under Agents.
  */
 function AccountSettings() {
@@ -133,6 +134,8 @@ function AccountSettings() {
           </div>
         )}
       </Section>
+
+      <TwoFactorSettings email={me.email} />
 
       <LanguageAndTheme />
 

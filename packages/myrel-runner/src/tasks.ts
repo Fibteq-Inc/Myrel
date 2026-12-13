@@ -446,8 +446,10 @@ export class TaskRunner {
     if (adapter.acp) {
       // An ACP agent gets the prompt in a session; the turn ends its stdin once the prompt is answered.
       const io = { write: (line: string) => void child.stdin!.write(line), end: () => child.stdin!.end() };
-      // An agent whose session takes no other folders may still read them and the skills, and change the other folders.
-      const folders = adapter.acpFolders ? { read: skills ? [skills.skills] : [], write: dirs } : undefined;
+      // An agent whose session takes no other folders may still read them and the skills, and change the
+      // other folders when the run may change files at all.
+      const writable = config.access === "read" ? [] : dirs;
+      const folders = adapter.acpFolders ? { read: [...(skills ? [skills.skills] : []), ...(config.access === "read" ? dirs : [])], write: writable } : undefined;
       const session = {
         cwd,
         prompt: input,

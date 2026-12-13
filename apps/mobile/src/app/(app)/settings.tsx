@@ -14,6 +14,7 @@ import { cliName, Option, Sheet } from "../../components/cli-picker";
 import { EvaluatorList, mergeClis } from "../../components/evaluator-picker";
 import { ReviewModelRow, ReviewModelSheet } from "../../components/review-model";
 import { Notice, Section, ValueRow } from "../../components/settings-section";
+import { TwoFactorSettings } from "../../components/two-factor-settings";
 import { Button, errorMessage } from "../../components/ui";
 import { appPage } from "../../lib/app-page";
 import * as purchases from "../../lib/purchases";
@@ -28,7 +29,7 @@ const LEGAL_SITE = "https://myrel.fibteq.io";
 const THEME_LABELS = { system: "settings.themeSystem", light: "settings.themeLight", dark: "settings.themeDark" } as const;
 
 /**
- * The person's settings as one grouped list: profile, plan, language and theme (each a row with its
+ * The person's settings as one grouped list: profile, two-step sign-in and passkeys, plan, language and theme (each a row with its
  * value, a sheet to change it), the agent defaults folded under Advanced, then about (server, version,
  * legal), signing out and deleting the account. Like the web's Account and Agents pages.
  */
@@ -66,6 +67,8 @@ export default function SettingsScreen() {
         <Text style={styles.value}>{user?.name}</Text>
         <Text style={styles.hint}>{user?.email}</Text>
       </Section>
+
+      <TwoFactorSettings />
 
       {/* Only once this build can sell in the stores: until then the app says nothing about plans. */}
       {info?.billing && purchases.canSell && <PlanSection />}
