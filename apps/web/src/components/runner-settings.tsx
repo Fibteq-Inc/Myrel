@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import { api, runnersQuery } from "../lib/api";
 import { Button, cn, errorMessage, GhostButton, Input } from "../lib/ui";
 import { Command } from "./runners";
+import { useStepUp } from "./step-up";
 import { Switch } from "./ui/controls";
 
 const ACCESS: { value: RunnerAccess; title: MessageKey; body: MessageKey }[] = [
@@ -124,8 +125,10 @@ export function RunnerSettingsPanel({ runner }: { runner: Runner }) {
   const [name, setName] = useState(runner.name);
   useEffect(() => setName(runner.name), [runner.name]);
 
+  // Full access asks the person to confirm it is them (step-up.tsx).
+  const stepUp = useStepUp();
   const save = useMutation({
-    mutationFn: (input: { name?: string; settings?: RunnerSettingsInput }) => api.updateRunner(runner.id, input),
+    mutationFn: (input: { name?: string; settings?: RunnerSettingsInput }) => stepUp.guard(() => api.updateRunner(runner.id, input)),
     onSuccess: () => {
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
@@ -153,6 +156,7 @@ export function RunnerSettingsPanel({ runner }: { runner: Runner }) {
 
   return (
     <div className="flex flex-col gap-5">
+      {stepUp.dialog}
       <form
         className="flex flex-col gap-1.5"
         onSubmit={(e) => {

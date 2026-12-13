@@ -5,6 +5,7 @@ import { Check, ExternalLink, FileCog, LoaderCircle, Plus, X } from "lucide-reac
 import { useEffect, useRef, useState } from "react";
 import { api, platform, runnersQuery } from "../lib/api";
 import { Button, cn, errorMessage, GhostButton, Input } from "../lib/ui";
+import { useStepUp } from "./step-up";
 import { useConfirm } from "./ui/confirm";
 
 /** Claude Code's logins on one computer: add one through its own sign-in, or edit its settings.json. */
@@ -285,8 +286,10 @@ function ClaudeSettingsEditor({
     setValidation(null);
   }, [query.data]);
 
+  // Writing settings.json (hooks run commands) asks the person to confirm it is them (step-up.tsx).
+  const stepUp = useStepUp();
   const save = useMutation({
-    mutationFn: () => api.writeClaudeSettings(runnerId, { account, editorId: file!.editorId, content }),
+    mutationFn: () => stepUp.guard(() => api.writeClaudeSettings(runnerId, { account, editorId: file!.editorId, content })),
     onSuccess: (next) => {
       queryClient.setQueryData(queryKey, next);
       setFile(next);
@@ -332,6 +335,7 @@ function ClaudeSettingsEditor({
         if (validate()) save.mutate();
       }}
     >
+      {stepUp.dialog}
       <div className="flex items-center gap-2">
         <FileCog size={16} className="text-muted" aria-hidden="true" />
         <h4 className="min-w-0 flex-1 truncate text-[13px] font-medium">{t("claudeAccounts.editorTitle", { name })}</h4>

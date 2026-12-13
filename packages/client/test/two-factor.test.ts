@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "../src/api";
-import { qrPath, totpSecret, twoFactorProblem } from "../src/two-factor";
+import { qrPath, stepUpRequired, totpSecret, twoFactorProblem } from "../src/two-factor";
 
 describe("two-factor helpers", () => {
   it("draws a QR code as one path in a square with a quiet zone", () => {
@@ -22,5 +22,15 @@ describe("two-factor helpers", () => {
     expect(twoFactorProblem(new ApiError(401, { code: "INVALID_TWO_FACTOR_COOKIE" }))).toBe("expired");
     expect(twoFactorProblem(new ApiError(403, { code: "SESSION_NOT_FRESH" }))).toBe("notFresh");
     expect(twoFactorProblem(new Error("network"))).toBeNull();
+  });
+});
+
+describe("stepUpRequired", () => {
+  it("reads what a step asks for and ignores other refusals", () => {
+    expect(stepUpRequired(new ApiError(403, { error: "step_up_required", method: "code" }))).toBe("code");
+    expect(stepUpRequired(new ApiError(403, { error: "step_up_required", method: "password" }))).toBe("password");
+    expect(stepUpRequired(new ApiError(403, { error: "forbidden" }))).toBeNull();
+    expect(stepUpRequired(new ApiError(401, { error: "step_up_required", method: "code" }))).toBeNull();
+    expect(stepUpRequired(new Error("offline"))).toBeNull();
   });
 });
