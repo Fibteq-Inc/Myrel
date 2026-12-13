@@ -19,7 +19,7 @@ import type { CliId, PermissionAction, PermissionRule } from "@myrel/protocol";
 /** How far a CLI applies a rule: fully, only to the steps it asks about, or not at all. */
 export type RuleSupport = "full" | "asked" | "none";
 
-const ACP_CLIS = new Set<CliId>(["hermes", "kimi", "qwen", "minimax"]);
+const ACP_CLIS = new Set<CliId>(["hermes", "kimi", "qwen", "minimax", "dsh"]);
 
 export function ruleSupport(cli: CliId, rule: PermissionRule): RuleSupport {
   if (cli === "claude") {

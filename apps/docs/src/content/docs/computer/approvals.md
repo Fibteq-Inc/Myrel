@@ -39,7 +39,7 @@ Not every CLI can apply every rule:
 |---|---|
 | Claude Code | Every rule; **Ask** rules come to you as a card. A deny always wins over an allow there, whatever their order. |
 | OpenCode | Command, file and connector rules. **Ask** declines, since it can't ask mid-task. |
-| Hermes Agent, Kimi Code, Qwen Code, MiniMax Code | Rules for the steps the CLI asks permission for. What it does without asking, at your access level, they can't stop. **Ask** declines. |
+| Hermes Agent, Kimi Code, Qwen Code, MiniMax Code, DeepSeek Harness | Rules for the steps the CLI asks permission for. What it does without asking, at your access level, they can't stop. **Ask** declines. |
 | Codex, Cursor CLI, Antigravity CLI, Muse Code | None. |
 
 When a CLI can't apply some of the rules, the turn's terminal says which. The rules need an up-to-date myrel-runner; with an older one, turns run with the access level only and say so.

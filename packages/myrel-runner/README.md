@@ -2,7 +2,8 @@
 
 Connects your computer to a Myrel server, so a project can work in one of your
 local folders with the coding CLI you already use: Claude Code, Codex CLI,
-Antigravity CLI, OpenCode, Hermes Agent, Cursor CLI, Muse Code, Kimi Code, Qwen Code or MiniMax Code.
+Antigravity CLI, OpenCode, Hermes Agent, Cursor CLI, Muse Code, Kimi Code, Qwen Code, MiniMax Code or DeepSeek Harness
+(experimental).
 
 - It opens an **outbound** WebSocket to the server. No port is opened, and it works behind NAT.
 - The server sends a task (a folder, a CLI and a prompt). The runner starts the CLI in that folder, streams its
@@ -19,7 +20,7 @@ Antigravity CLI, OpenCode, Hermes Agent, Cursor CLI, Muse Code, Kimi Code, Qwen 
 
 ## Use
 
-Requires Node 22+ and at least one of `claude`, `codex`, `agy` (Antigravity CLI), `opencode`, `hermes` (Hermes Agent), `cursor-agent` (Cursor CLI), `muse` (Muse Code), `kimi` (Kimi Code), `qwen` (Qwen Code) or `mcode` (MiniMax Code) on your `PATH`, already signed in. The runner looks for them again every few minutes, so one you install later shows up without a restart; on Windows it also reads the PATH saved in your user settings and the usual npm, pnpm, Scoop and winget folders, and on macOS and Linux the usual install folders (`~/.local/bin`, `~/.opencode/bin`, `~/.minimax-code/bin`, `~/.bun/bin`, `~/.npm-global/bin`, pnpm's and Volta's). `myrel-runner status` lists the CLIs it could not find and why.
+Requires Node 22+ and at least one of `claude`, `codex`, `agy` (Antigravity CLI), `opencode`, `hermes` (Hermes Agent), `cursor-agent` (Cursor CLI), `muse` (Muse Code), `kimi` (Kimi Code), `qwen` (Qwen Code), `mcode` (MiniMax Code) or `dsh` (DeepSeek Harness) on your `PATH`, already signed in. The runner looks for them again every few minutes, so one you install later shows up without a restart; on Windows it also reads the PATH saved in your user settings and the usual npm, pnpm, Scoop and winget folders, and on macOS and Linux the usual install folders (`~/.local/bin`, `~/.opencode/bin`, `~/.minimax-code/bin`, `~/.bun/bin`, `~/.npm-global/bin`, pnpm's and Volta's). `myrel-runner status` lists the CLIs it could not find and why.
 
 On macOS and Linux one command does it all: it uses the Node.js on your `PATH` or downloads Node.js 24 into
 `~/.myrel-runner/node` (no sudo), pairs the computer, installs the background service below and adds a
@@ -258,6 +259,13 @@ folder, network and commands it does not know to be safe; what it asks about is 
 run's own MCP tools and files in the project's other folders and the skills folder. It has no sandbox, so a shell
 command it takes for safe also runs outside the folder.
 
+DeepSeek Harness runs as an ACP server too (`dsh --profile acp`), and is experimental in Myrel: its makers call it a
+developer preview with breaking changes to come, and it has had no security audit. So it never runs with more than
+`edit`: `auto` and `full` run as `edit`. Its ACP session has no modes, so the runner sets its sandbox in its
+environment for every run, over yours: `DSH_PERMISSION_MODE=read-only` with `read`, `workspace-write` (commands and
+edits write only in the folder) otherwise. Its sandbox is about files only: it does not keep commands off the
+network. What it asks permission for (a step its sandbox does not allow) is declined, except the run's own MCP tools.
+
 With `edit`, the CLI can change files in the folder but cannot run commands that would need your approval. Use
 `full` only for folders and projects you trust: it lets the CLI run any command without asking.
 
@@ -274,9 +282,9 @@ Allow commands this turn, Don't run), so there is no need to restart the runner 
 file change inside the folders with `read` is declined as before. With `full`, Claude Code then runs with
 `acceptEdits` and commands and web tools pre-allowed instead of `bypassPermissions`, so only files outside the folders
 are asked about. Codex asks the same way for what its sandbox does not allow, when it runs as its app server (see
-above). Antigravity CLI, OpenCode, Hermes Agent, Cursor CLI, Muse Code, Kimi Code, Qwen Code and MiniMax Code cannot ask mid-run, so they stay inside the folders (OpenCode gets them as
+above). Antigravity CLI, OpenCode, Hermes Agent, Cursor CLI, Muse Code, Kimi Code, Qwen Code, MiniMax Code and DeepSeek Harness cannot ask mid-run, so they stay inside the folders (OpenCode gets them as
 `external_directory` allow rules, Kimi Code as the session's `additionalDirectories`, Qwen Code as both and `--add-dir`, MiniMax Code by allowing its
-file requests inside them).
+file requests inside them; DeepSeek Harness writes only in the main folder).
 
 Tasks in the same Myrel thread continue the same Claude Code session (`--resume`), so follow-ups keep context.
 
@@ -315,6 +323,7 @@ decisions, artifacts, memory, routines) added over MCP:
 | Kimi Code | `mcpServers` of ACP's `session/new` (or `session/resume`), the token in its `Authorization` header, its tools allowed when it asks |
 | Qwen Code | `mcpServers` of ACP's `session/new` (or `session/resume`), the token in its `Authorization` header, its tools allowed when it asks |
 | MiniMax Code | `mcpServers` of ACP's `session/new` (or `session/resume`), the token in its `Authorization` header, its tools allowed when it asks |
+| DeepSeek Harness | `mcpServers` of ACP's `session/new` (or `session/resume`), the token in its `Authorization` header, its tools allowed when it asks |
 
 The MCP endpoint is `<server>/api/agent-mcp/<thread>` and its token is valid only for that turn. Config files holding
 it are readable only by you and deleted when the run ends; Codex gets it in its environment instead. The whole turn
@@ -398,6 +407,20 @@ default runs. Its tools show up as `mcp__<server>__<tool>`. Detection checks tha
 version. Sign in once with `mcode login` (`mcode login --region global` outside mainland China), or set up a MiniMax
 API key or another provider with `mcode provider`. Its `config.yaml` in `~/.minimax` holds provider API keys: the
 runner never reads it.
+
+DeepSeek Harness (`dsh`, the npm package `@deepseek-ai/dsh`) runs its ACP profile (`dsh --profile acp`): its headless
+profile reads MCP servers only from its own config, while ACP takes the run's per session. A run is `session/new` (or
+`session/resume`) with the run's servers, its `model` and `reasoning_effort` as session config options, then
+`session/prompt`. Its session takes no other folders. A connector that runs as a command must be given by its full
+path, so the runner looks the command up on the `PATH` and leaves the connector out of the run when it is not found
+(one that fails to start fails the session). Its permission requests name only the tool call, so the runner matches
+them to the tool call it reported (`mcp__<server>__<tool>`). The model list comes from a new ACP session that is closed
+before any prompt, so nothing is spent: each model's value there is a JSON pair of provider and model, listed as
+`provider/model`; reasoning efforts show only for its current (default) model. It reports no token usage over ACP, and
+its subagents work unseen: the step that starts one shows. Detection checks that `dsh --version` prints a bare version
+(the distributed shell also called `dsh` prints a banner). Set up its DeepSeek sign-in or API key once yourself (for
+example in `dsh web`); it keeps credentials under its own home (`$DSH_HOME`, `.credentials.yaml`) and reads `.env`
+files: the runner never reads or forwards any of them.
 
 Projects without a local folder are worked in the cloud by OpenCode, in the thread's own sandbox.
 

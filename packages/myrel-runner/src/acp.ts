@@ -79,6 +79,11 @@ export type AcpTurnOptions = {
    * Myrel tools stay allowed.
    */
   rules?: PermissionRule[];
+  /**
+   * The run's model as Myrel names it, from the value of the session's model option, for an agent
+   * whose values are not plain model names (DeepSeek Harness: a JSON pair of provider and model).
+   */
+  modelName?: (value: string) => string | undefined;
 };
 
 type Message = { jsonrpc?: string; id?: number | string; method?: string; params?: unknown; result?: unknown; error?: { code?: number; message?: string } };
@@ -222,7 +227,9 @@ export class AcpTurn {
     const options = (result as { configOptions?: unknown } | undefined)?.configOptions;
     if (!Array.isArray(options)) return;
     const model = (options as Array<{ category?: unknown; currentValue?: unknown }>).find((o) => o.category === "model");
-    if (typeof model?.currentValue === "string" && model.currentValue) this.state.model = model.currentValue;
+    if (typeof model?.currentValue !== "string" || !model.currentValue) return;
+    const name = this.opts.modelName ? this.opts.modelName(model.currentValue) : model.currentValue;
+    if (name) this.state.model = name;
   }
 
   private update(u: Record<string, unknown>) {
@@ -390,9 +397,13 @@ export class AcpTurn {
   /** The agent's own requests: permissions are decided by the run's access; nothing else is offered. */
   private answer(m: Message) {
     if (m.method === "session/request_permission") {
-      const params = (m.params ?? {}) as { options?: unknown; toolCall?: AcpPermissionCall };
+      const params = (m.params ?? {}) as { options?: unknown; toolCall?: AcpPermissionCall & { toolCallId?: unknown } };
       const options = (params.options ?? []) as Array<{ optionId?: unknown; kind?: unknown }>;
-      const allow = this.decide(params.toolCall);
+      // A request may name only the tool call it is about (DeepSeek Harness): its title is the one the call was reported with.
+      const id = params.toolCall?.toolCallId;
+      const known = typeof id === "string" ? this.calls.get(id) : undefined;
+      const toolCall = known && !params.toolCall?.title ? { ...known, ...params.toolCall } : params.toolCall;
+      const allow = this.decide(toolCall);
       const pick = options.find((o) => o.kind === (allow ? "allow_once" : "reject_once"));
       const outcome = pick ? { outcome: "selected", optionId: pick.optionId } : { outcome: "cancelled" };
       return this.send({ jsonrpc: "2.0", id: m.id, result: { outcome } });
@@ -511,7 +522,13 @@ function inside(dir: string, path: string): boolean {
 }
 
 /** A session config option as session/new lists it, with the choices it offers. */
-export type AcpConfigOption = { id?: unknown; category?: unknown; options?: Array<{ value?: unknown; name?: unknown; _meta?: unknown }> };
+export type AcpConfigOption = {
+  id?: unknown;
+  category?: unknown;
+  currentValue?: unknown;
+  /** Its choices, or groups of them (each with a name and its own `options`). */
+  options?: Array<{ value?: unknown; name?: unknown; _meta?: unknown; group?: unknown; options?: unknown }>;
+};
 
 /**
  * The config options an ACP agent offers a new session (its models, among others), read by opening a

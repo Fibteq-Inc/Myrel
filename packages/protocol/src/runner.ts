@@ -7,7 +7,7 @@ import { SshHostKey, SshHostName, SshKeyRef, SshLocalKey, SshResult, SshTarget }
 /**
  * myrel-runner: a small daemon on the user's own computer. It opens an
  * outbound WebSocket to the server and runs tasks with the user's own CLI
- * (Claude Code, Codex, Antigravity CLI, OpenCode, Hermes, Cursor CLI, Muse Code, Kimi Code, Qwen Code, MiniMax Code) in folders the user shared on that
+ * (Claude Code, Codex, Antigravity CLI, OpenCode, Hermes, Cursor CLI, Muse Code, Kimi Code, Qwen Code, MiniMax Code, DeepSeek Harness) in folders the user shared on that
  * computer. The CLI keeps its own login; no subscription token ever reaches
  * the server.
  */
@@ -17,7 +17,7 @@ export const RUNNER_PROTOCOL_VERSION = 2;
 
 export const RunnerId = z.string().regex(idPattern("runner"));
 
-export const CliId = z.enum(["claude", "codex", "antigravity", "opencode", "hermes", "cursor", "muse", "kimi", "qwen", "minimax"]);
+export const CliId = z.enum(["claude", "codex", "antigravity", "opencode", "hermes", "cursor", "muse", "kimi", "qwen", "minimax", "dsh"]);
 export type CliId = z.infer<typeof CliId>;
 
 export const CLI_NAMES: Record<CliId, string> = {
@@ -31,7 +31,20 @@ export const CLI_NAMES: Record<CliId, string> = {
   kimi: "Kimi Code",
   qwen: "Qwen Code",
   minimax: "MiniMax Code",
+  dsh: "DeepSeek Harness",
 };
+
+/**
+ * CLIs Myrel runs as an experiment: DeepSeek Harness is a developer preview whose makers warn of
+ * breaking changes and which has had no security audit. Pickers label them, and the runner caps
+ * their access at edit.
+ */
+export const EXPERIMENTAL_CLIS: readonly CliId[] = ["dsh"];
+
+/** Whether a CLI (or a cloud harness id) is one of EXPERIMENTAL_CLIS. */
+export function isExperimentalCli(id: string | null | undefined): boolean {
+  return EXPERIMENTAL_CLIS.includes(id as CliId);
+}
 
 /** A folder the user shared from their computer with `myrel-runner share`. */
 export const RunnerFolder = z.object({ path: z.string().min(1).max(1024), name: z.string().max(255) });
@@ -180,7 +193,7 @@ export type RunnerCli = z.infer<typeof RunnerCli>;
  * Optional abilities a runner announces in hello, so the server only asks
  * what that version can do. "folders": browse and share folders from the web app.
  * "agent": run Claude Code as the thread's agent, with Myrel's tools over MCP (task.start's `agent`).
- * "agent-clis": the same for Codex CLI, Antigravity CLI, OpenCode, Hermes Agent, Cursor CLI, Muse Code, Kimi Code, Qwen Code and MiniMax Code.
+ * "agent-clis": the same for Codex CLI, Antigravity CLI, OpenCode, Hermes Agent, Cursor CLI, Muse Code, Kimi Code, Qwen Code, MiniMax Code and DeepSeek Harness.
  * "connectors": the agent also gets the thread's connectors (task.start's `agent.connectors`).
  * "skills": the runner downloads the turn's skills (task.start's `agent.skills`) into a folder of the run.
  * "files": reads a file in the project's folders for the web app to show ("file.read").

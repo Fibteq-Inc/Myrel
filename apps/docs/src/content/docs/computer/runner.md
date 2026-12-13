@@ -18,7 +18,7 @@ The **Update** button works for a runner installed with `npx myrel-runner servic
 
 ## Update a CLI
 
-The **CLIs** tab lists the coding CLIs on the computer with their versions. Each one that has an update command of its own (Claude Code, Codex, OpenCode, Cursor CLI, Hermes Agent, Kimi Code, Qwen Code, MiniMax Code, Antigravity CLI) has an **Update** button; Muse Code has none, so update it the way you installed it.
+The **CLIs** tab lists the coding CLIs on the computer with their versions. Each one that has an update command of its own (Claude Code, Codex, OpenCode, Cursor CLI, Hermes Agent, Kimi Code, Qwen Code, MiniMax Code, Antigravity CLI) has an **Update** button; Muse Code and DeepSeek Harness have none, so update them the way you installed them (DeepSeek Harness: `npm install -g @deepseek-ai/dsh@latest`).
 
 - The button runs the CLI's own update command on the computer, which updates it the way it was installed. Only you, the computer's owner, see it.
 - If the CLI is working on a task for Myrel, the update waits for it to finish, for up to 10 minutes. New tasks for that CLI wait while it updates.
