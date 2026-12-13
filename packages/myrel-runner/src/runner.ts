@@ -55,6 +55,18 @@ export async function pair(input: { server: string; code: string; name?: string 
 }
 
 /**
+ * Shares a folder Myrel asked for and returns its real path, or undefined when it was shared already.
+ * Sharing gives projects a folder, so like the settings it is refused when the person turned changes
+ * from Myrel off on this computer (stopping to share stays allowed); folders holding keys or sign-ins,
+ * other Claude Code logins' folders among them, are refused too (shareableFolder).
+ */
+export async function shareFromMyrel(config: RunnerConfig, folder: string): Promise<string | undefined> {
+  assertRemote(config);
+  const path = await shareableFolder(folder, (config.claudeAccounts ?? []).map((a) => a.dir));
+  return shareFolder(config, path) ? path : undefined;
+}
+
+/**
  * Asks the server whether this computer's pairing is still valid. "unknown"
  * when the server cannot be reached or is too old to say.
  */
@@ -489,8 +501,8 @@ export async function startRunner(opts: StartOptions = {}): Promise<RunnerHandle
       return send({ type: "settings", requestId, settings: settingsOf(config) });
     }
     if (frame.type === "folder.share") {
-      const path = await shareableFolder(frame.path);
-      if (shareFolder(config, path)) log(`Shared ${path} (from Myrel)`);
+      const path = await shareFromMyrel(config, frame.path);
+      if (path) log(`Shared ${path} (from Myrel)`);
     } else if (unshareFolder(config, frame.path)) {
       log(`Stopped sharing ${frame.path} (from Myrel)`);
     }

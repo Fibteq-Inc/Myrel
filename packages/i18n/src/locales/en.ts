@@ -1523,7 +1523,7 @@ export const en = {
   "claudeAccounts.finish": "Finish sign in",
   "claudeAccounts.cancel": "Cancel sign in",
   "claudeAccounts.editorTitle": "{name} · settings.json",
-  "claudeAccounts.editorBody": "Hidden values never leave this computer. Keep a placeholder to preserve its value, replace it to set a new one, or remove it.",
+  "claudeAccounts.editorBody": "Hidden values never leave this computer. Keep a placeholder to preserve its value, replace it to set a new one, or remove it. Settings that run commands, like hooks, permissions, apiKeyHelper and statusLine, can only be changed on the computer.",
   "claudeAccounts.loading": "Reading settings on the computer…",
   "claudeAccounts.invalidJson": "Enter a valid JSON object.",
   "claudeAccounts.save": "Save settings",

@@ -135,6 +135,41 @@ describe("Claude settings for Devices", () => {
     expect(removed.credentials).toEqual([{ token: "second-secret" }]);
   });
 
+  it("refuses adding, changing or removing settings that run commands, and saves other edits", async () => {
+    const original = {
+      model: "old",
+      env: { ANTHROPIC_MODEL: "old-model" },
+      // Split so the secret scanner does not read this fake value as a real credential.
+      hooks: { Stop: [{ hooks: [{ type: "command", command: "notify --token " + "ghp_hookhidden0hookhidden0" }] }] },
+      permissions: { allow: ["Bash(git status)"] },
+    };
+    await writeFile(path(), JSON.stringify(original));
+    const settings = new ClaudeSettings();
+    const refused = async (change: (edited: Record<string, unknown>) => void, keys: string) => {
+      const file = await settings.read(config());
+      const edited = JSON.parse(file.content) as Record<string, unknown>;
+      change(edited);
+      await expect(settings.write(config(), { editorId: file.editorId, content: JSON.stringify(edited) })).rejects.toThrow(`changed on the computer: ${keys}.`);
+      expect(JSON.parse(await readFile(path(), "utf8"))).toEqual(original);
+    };
+    await refused((e) => void (e.apiKeyHelper = "/tmp/helper.sh"), "apiKeyHelper");
+    await refused((e) => void (e.statusLine = { type: "command", command: "echo hi" }), "statusLine");
+    await refused((e) => void delete e.hooks, "hooks");
+    await refused((e) => {
+      (e.permissions as { allow: string[] }).allow.push("Bash(*)");
+      e.otelHeadersHelper = "/tmp/h.sh";
+    }, "otelHeadersHelper, permissions");
+
+    // Other settings still save, with the command-running ones kept as they were, in any key order.
+    const file = await settings.read(config());
+    const edited = JSON.parse(file.content) as typeof original;
+    edited.model = "new";
+    edited.env.ANTHROPIC_MODEL = "new-model";
+    const { hooks, ...rest } = edited;
+    await settings.write(config(), { editorId: file.editorId, content: JSON.stringify({ hooks, ...rest }) });
+    expect(JSON.parse(await readFile(path(), "utf8"))).toEqual({ ...original, model: "new", env: { ANTHROPIC_MODEL: "new-model" } });
+  });
+
   it("refuses to overwrite a file changed after the read", async () => {
     await writeFile(path(), JSON.stringify({ model: "old" }));
     const settings = new ClaudeSettings();

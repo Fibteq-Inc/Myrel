@@ -1515,7 +1515,7 @@ export const tr: Catalog = {
   "claudeAccounts.finish": "Girişi tamamla",
   "claudeAccounts.cancel": "Girişi iptal et",
   "claudeAccounts.editorTitle": "{name} · settings.json",
-  "claudeAccounts.editorBody": "Gizli değerler bu bilgisayardan hiç çıkmaz. Değeri korumak için yer tutucuyu olduğu gibi bırakın, yeni değer için üzerine yazın ya da kaldırın.",
+  "claudeAccounts.editorBody": "Gizli değerler bu bilgisayardan hiç çıkmaz. Değeri korumak için yer tutucuyu olduğu gibi bırakın, yeni değer için üzerine yazın ya da kaldırın. hooks, permissions, apiKeyHelper ve statusLine gibi komut çalıştıran ayarlar yalnızca bilgisayarın kendisinde değiştirilebilir.",
   "claudeAccounts.loading": "Ayarlar bilgisayardan okunuyor…",
   "claudeAccounts.invalidJson": "Geçerli bir JSON nesnesi yazın.",
   "claudeAccounts.save": "Ayarları kaydet",
