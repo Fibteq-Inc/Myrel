@@ -11,6 +11,8 @@ const AWAY = 400;
  * It follows what is at the end (the last message, and whether someone is thinking), not how much there is:
  * a reply and the end of "Thinking" often arrive in the same batch, and a count would stay the same.
  * A message the reader just sent (`mine`) brings them to the end even when they had scrolled up.
+ * What grows after it is drawn (cards, previews, pull requests that arrive a moment later, the area
+ * coming back from a hidden tab) keeps a reader at the bottom there too.
  * Far from the end, a button takes the reader back down in one tap; a card waiting for people out
  * of view gets one of its own (WaitingCards).
  * After a jump to an older message only a stretch around it is drawn (`detached`): a pill takes the
@@ -60,6 +62,31 @@ export function ScrollToEnd({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [last, busy]);
   const isDetached = !!detached;
+  const detachedNow = useRef(isDetached);
+  detachedNow.current = isDetached;
+  // The newest message often grows once drawn, and the area itself changes size (a tab shown again,
+  // the composer growing); without this a reader at the bottom is left above the conversation's end.
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const follow = () => {
+      if (pinned.current && !detachedNow.current) el.scrollTop = el.scrollHeight;
+    };
+    const sizes = new ResizeObserver(follow);
+    const watch = () => {
+      sizes.disconnect();
+      sizes.observe(el);
+      for (const child of el.children) sizes.observe(child);
+    };
+    watch();
+    // What is drawn inside changes element (the skeleton, then the messages): watch the new one.
+    const children = new MutationObserver(watch);
+    children.observe(el, { childList: true });
+    return () => {
+      sizes.disconnect();
+      children.disconnect();
+    };
+  }, []);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!isDetached && toEnd.current && el) {
