@@ -204,8 +204,12 @@ export function listsTools(body: string): boolean {
   return requests(body).some((m) => m.method === "tools/list");
 }
 
-/** Requests whose answer holds nothing but the server's handshake, its tool listing (scanned, see pins.ts) or a pong. */
-const READS_NOTHING = new Set(["initialize", "server/discover", "tools/list", "ping"]);
+/**
+ * Requests whose answer holds nothing but the server's handshake, its listings or a pong. Tool
+ * listings are scanned (see pins.ts); CLIs list resources and prompts at startup, so counting those
+ * would mark every thread that has such a connector before anything is read.
+ */
+const READS_NOTHING = new Set(["initialize", "server/discover", "tools/list", "resources/list", "resources/templates/list", "prompts/list", "ping"]);
 
 /**
  * Whether a request's answer is the server's own text for the agent to read (a tool's result, a
