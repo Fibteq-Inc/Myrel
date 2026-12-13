@@ -112,11 +112,21 @@ async function startApproved(host: ResearchHost, draft: ResearchState, messageId
   const { projectId, threadId } = host.ids();
   const project = await getAgentByName(host.env.PROJECT_AGENT, projectId);
   const used = JSON.parse(host.getMeta("research_approvals") ?? "[]") as string[];
-  const check = approvedStart(await project.getMessage(messageId), { threadId, requester: host.getMeta("requester") || null, used, budgetCents: draft.budgetCents });
+  const requester = host.getMeta("requester") || null;
+  const check = approvedStart(await project.getMessage(messageId), {
+    threadId,
+    requester,
+    used,
+    budgetCents: draft.budgetCents,
+    external: JSON.parse(host.getMeta("external_seen") ?? "[]").length > 0,
+    latest: requester ? await project.lastMessageBy(threadId, requester) : null,
+  });
   if ("refused" in check) return { ok: false, text: `It did not start without asking: ${check.refused}. ` };
   // A second call while the first one is still starting it starts nothing more.
   const starting = Number(host.getMeta("research_starting") ?? 0);
   if (Date.now() - starting < 2 * 60_000) return { ok: true, text: `The research is already starting. End your turn: its report wakes you.` };
+  // One message starts one research in the whole project, not one in each thread it reaches.
+  if (!(await project.claimResearchApproval(messageId))) return { ok: false, text: "It did not start without asking: that message already started a research. " };
   host.setMeta("research_starting", String(Date.now()));
   let failed: string | null;
   try {

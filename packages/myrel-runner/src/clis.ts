@@ -365,6 +365,8 @@ const claude: CliAdapter = {
     // SSH reaches other computers, so even full access asks about it, and bypassing permissions (no
     // way to ask) refuses it. Ask rules win over --allowedTools. The keys themselves are never read.
     // The project's rules come after; Claude Code lets any deny win over an allow, so none loosens Myrel's.
+    // Below full access no hook runs: a hook is a command no permission covers, and the folder's own
+    // .claude/settings.json can bring one.
     const project = claudePermissions(rules, !!asks);
     const settings = await privateFile(dir, "settings.json", {
       permissions: {
@@ -372,6 +374,7 @@ const claude: CliAdapter = {
         ...((asks || project.ask.length) && { ask: [...(asks ? SSH_COMMANDS : []), ...project.ask] }),
         deny: [...SSH_KEY_READS, ...project.deny],
       },
+      ...(access !== "full" && { disableAllHooks: true }),
     });
     // The skills come as a plugin (myrel:<name>); their folder may be read without asking.
     const skillArgs = skills ? ["--plugin-dir", quotePath(skills.plugin), "--add-dir", quotePath(skills.dir)] : [];

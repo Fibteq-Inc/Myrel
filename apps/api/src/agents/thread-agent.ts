@@ -228,9 +228,17 @@ import {
 import { projectBudgets } from "../projects/budgets";
 import type { NewMessage, ThreadWake } from "./project-agent";
 import {
+  answeredConnectorApprovalMessage,
   approvalAnswer,
   approvalMessage,
   approvalResultMessage,
+  type ConnectorApproval,
+  connectorApprovalAnswer,
+  connectorApprovalMessage,
+  connectorApprovalNotice,
+  connectorCallPreview,
+  connectorRefusedResult,
+  expiredConnectorApprovalMessage,
   type ExternalApproval,
   GUARDED_TOOLS,
   ISSUE_WRITE_TOOLS,
@@ -566,6 +574,8 @@ export class ThreadAgent extends Agent<Env> {
     if (reason.kind !== "github" && reason.reopened) this.startPlanRound();
     // An answer to a folder card the running turn waits on goes to that turn, not to a new one.
     if (reason.kind === "message" && reason.body !== undefined && (await this.answerAccess(reason))) return;
+    // So does an answer to a connector call's card.
+    if (reason.kind === "message" && reason.body !== undefined && (await this.answerConnectorApproval(reason))) return;
     // A tap on the repository card connects it first, so the turn it starts has it.
     if (reason.kind === "message" && reason.body !== undefined && (await this.answerRepoRequest(reason))) return;
     // A tap on the branch card deletes it (or keeps it) without a turn.
@@ -1244,11 +1254,13 @@ export class ThreadAgent extends Agent<Env> {
         // The sandbox's disk does not outlive it; the thread's workspace keeps the work outside the
         // repositories between turns (the repositories' own work goes to GitHub, see saveRepos).
         const [github, files, workspace] = await Promise.all([
-          projectGithubSecrets(this.env, projectId, spec.timeoutSec),
+          projectGithubSecrets(this.env, projectId),
           this.attachmentLinks(origin, input.attachments),
           threadWorkspace(this.env, threadId, spec.timeoutSec + WATCHDOG_GRACE_SEC),
         ]);
-        Object.assign(secrets, github);
+        Object.assign(secrets, github.secrets);
+        // Revoked when the turn ends or is cancelled (revokeGithub), not left valid for the hour.
+        if (github.tokens.length) this.githubTokens.set(taskId, github.tokens);
         if (files.length) secrets.MYREL_FILES = JSON.stringify(files);
         const backend = sandboxBackend(this.env, threadId, input.requester ?? "", await projectCloudNetwork(this.env, projectId));
         const unavailable = backend.unavailable(spec);
@@ -1779,6 +1791,9 @@ export class ThreadAgent extends Agent<Env> {
     for (const r of this.connectorInputs()) {
       if (!r.answer) await this.expireConnectorInput(r.id).catch((err) => console.warn("connector question not closed", err));
     }
+    for (const r of this.connectorApprovals()) {
+      if (!r.answer) await this.expireConnectorApproval(r.id).catch((err) => console.warn("connector call card not closed", err));
+    }
   }
 
   // ---- Connectors' questions (MCP 2026-07-28 elicitation, connectors/input.ts) ----
@@ -1891,6 +1906,97 @@ export class ThreadAgent extends Agent<Env> {
     const card = message ? parseConnectorInput(message.body) : null;
     if (card) await project.editMessage(request.messageId, formatConnectorInput({ ...card, answer: { ...answer, by: input.by.name } }));
     return null;
+  }
+
+  // ---- Connector calls that need a person's OK (a marked thread, a tool not annotated read-only) ----
+
+  private connectorApprovals(): ConnectorApproval[] {
+    return JSON.parse(this.getMeta("connector_approvals") ?? "[]") as ConnectorApproval[];
+  }
+
+  private saveConnectorApproval(id: string, patch: Partial<ConnectorApproval>) {
+    this.setMeta("connector_approvals", JSON.stringify(this.connectorApprovals().map((r) => (r.id === id ? { ...r, ...patch } : r))));
+  }
+
+  /**
+   * A remote connector's tool that is not annotated read-only, called by the running turn (see
+   * proxyMcp's onAct). In a thread that read outside text, the call may come from that text rather
+   * than the person, so it goes in the thread as a card and the gateway holds it up to ACCESS_WAIT_MS
+   * for the person the thread works for, or an owner or admin. Null when it may go; else what the
+   * agent is told. An unmarked thread's calls go directly. Callable over RPC.
+   */
+  async connectorApproval(token: string, name: string, tool: string, args: unknown): Promise<string | null> {
+    const hash = this.getMeta("agent_token");
+    if (!hash || !this.runningTask() || !sameHash(hash, await hashAgentToken(token))) return "This turn has ended.";
+    const sources = this.externalSources();
+    if (!sources.length) return null;
+    const taskId = this.runningTask()?.id;
+    const running = () => !!taskId && this.runningTask()?.id === taskId;
+    const { projectId, threadId } = this.ids();
+    const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+    const language = this.language();
+    const request: ConnectorApproval = {
+      id: `ca_${crypto.randomUUID()}`,
+      connector: name,
+      tool,
+      preview: connectorCallPreview(args),
+      requester: this.getMeta("requester") || this.getMeta("start_actor") || null,
+    };
+    const id = request.id;
+    this.setMeta("connector_approvals", JSON.stringify([...this.connectorApprovals(), request]));
+    return this.whileWaiting(async () => {
+      const m = await project.sendMessage({ threadId, authorKind: "agent", authorId: THREAD_AGENT_ID, body: connectorApprovalMessage(request, sources, language) });
+      // Not news for the next turn, unless someone wrote in between.
+      if (m.seq === Number(this.getMeta("last_seen_seq") ?? 0) + 1) this.setMeta("last_seen_seq", String(m.seq));
+      this.saveConnectorApproval(id, { messageId: m.id });
+      await project.updateThread(threadId, { status: "blocked" });
+      await project.notifyThread(threadId, "decision", connectorApprovalNotice(request, language));
+      const until = Date.now() + ACCESS_WAIT_MS;
+      while (Date.now() < until && running()) {
+        const answer = this.connectorApprovals().find((r) => r.id === id)?.answer;
+        if (answer) {
+          await project.updateThread(threadId, { status: "working" });
+          return answer === "allow" ? null : connectorRefusedResult(request, false);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+      await this.expireConnectorApproval(id).catch((err) => console.warn("connector call card not closed", err));
+      return connectorRefusedResult(request, true);
+    });
+  }
+
+  /** A connector call's card nobody answered in time, or whose turn ended: it says so, and the call does not run. */
+  private async expireConnectorApproval(id: string): Promise<void> {
+    const request = this.connectorApprovals().find((r) => r.id === id);
+    if (!request || request.answer) return;
+    this.saveConnectorApproval(id, { answer: "deny", expired: true });
+    const { projectId, threadId } = this.ids();
+    const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+    if (request.messageId) await project.editMessage(request.messageId, expiredConnectorApprovalMessage(request, this.language()));
+    if (this.runningTask()) await project.updateThread(threadId, { status: "working" });
+  }
+
+  /**
+   * A person answered a connector call's card: the person the thread works for, or a project owner or
+   * admin. Anyone else's tap is an ordinary message. Returns false when the message is not such an answer.
+   */
+  private async answerConnectorApproval(reason: Extract<ThreadWake, { kind: "message" }>): Promise<boolean> {
+    const answer = connectorApprovalAnswer(reason.body ?? "");
+    const open = this.connectorApprovals().filter((r) => !r.answer && r.messageId);
+    if (!answer || !open.length || !this.runningTask()) return false;
+    // A tap answers its own card; words typed in answer the oldest one.
+    const request = reason.pick ? open.find((r) => r.messageId === reason.pick!.messageId) : open[0];
+    if (!request || !(await this.mayAnswerFor(reason.authorId, request.requester))) return false;
+    this.saveConnectorApproval(request.id, { answer });
+    const { projectId, threadId } = this.ids();
+    const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+    await project.editMessage(request.messageId!, answeredConnectorApprovalMessage(request, this.language())).catch((err) => console.warn("connector call card not shortened", err));
+    // The answer was for this turn: it is not news for the next one.
+    if (reason.seq !== undefined && reason.seq === Number(this.getMeta("last_seen_seq") ?? 0) + 1) {
+      this.setMeta("last_seen_seq", String(reason.seq));
+      await project.updateThread(threadId, { seenSeq: reason.seq });
+    }
+    return true;
   }
 
   /**
@@ -2747,6 +2853,7 @@ export class ThreadAgent extends Agent<Env> {
     this.deleteMeta("access_grants");
     this.deleteMeta("access_requests");
     this.deleteMeta("connector_inputs");
+    this.deleteMeta("connector_approvals");
     this.deleteMeta("access_commands");
     this.deleteMeta("ssh_grants");
   }

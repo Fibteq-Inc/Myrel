@@ -29,7 +29,7 @@ export function toConnector(row: ConnectorRow, canEdit: boolean, official: Offic
     enabled: row.enabled,
     status: row.status,
     lastError: row.lastError,
-    tools: row.tools,
+    tools: row.tools.map((t) => ({ name: t.name, ...(t.description !== undefined && { description: t.description }) })),
     canEdit,
     createdAt: row.createdAt.toISOString(),
     official,
@@ -193,15 +193,20 @@ export async function connectorHeaders(env: Env, row: ConnectorRow): Promise<Rec
   return token ? { Authorization: `Bearer ${token}` } : null;
 }
 
-/** A remote connector as the gateway calls it: where, with which headers, and which of its tools are approved. */
-export type RemoteTarget = { id: string; name: string; url: string; headers: Record<string, string>; pinning: ToolState };
+/**
+ * A remote connector as the gateway calls it: where, with which headers, and which of its tools are
+ * approved. readOnly: tool name → fingerprint of the version its last check saw annotated read-only.
+ */
+export type RemoteTarget = { id: string; name: string; url: string; headers: Record<string, string>; pinning: ToolState; readOnly: Record<string, string> };
 
 /** Where the gateway sends a remote connector's calls, with its headers. Null once it is gone, off or signed out. */
 export async function remoteTarget(env: Env, id: string): Promise<RemoteTarget | null> {
   const [row] = await createDb(env.DB).select().from(connectors).where(eq(connectors.id, id));
   if (!row || !row.enabled || row.transport !== "http" || !row.url) return null;
   const headers = await connectorHeaders(env, row);
-  return headers ? { id: row.id, name: row.name, url: row.url, headers, pinning: toolState(row) } : null;
+  if (!headers) return null;
+  const readOnly = Object.fromEntries(row.tools.filter((t) => t.readOnly).map((t) => [t.name, t.readOnly!]));
+  return { id: row.id, name: row.name, url: row.url, headers, pinning: toolState(row), readOnly };
 }
 
 export function toolState(row: Pick<ConnectorRow, "toolPins" | "heldTools" | "toolWarnings">): ToolState {
@@ -214,11 +219,15 @@ export function toolState(row: Pick<ConnectorRow, "toolPins" | "heldTools" | "to
  * server, approved with a warning) before the agent sees the list. Before the connector's first
  * complete listing (checkConnector, which a turn starts for it) its suspicious tools are hidden.
  */
-export function toolGuard(env: Env, target: Pick<RemoteTarget, "id" | "name" | "pinning">): ToolGuard {
+export function toolGuard(env: Env, target: Pick<RemoteTarget, "id" | "name" | "pinning"> & Partial<Pick<RemoteTarget, "readOnly">>): ToolGuard {
   let state = target.pinning;
   return {
     connector: target.name,
     held: () => state.held,
+    // Before the first complete listing nothing is pinned yet, and only held tools are refused.
+    approved: (name) => state.pins === null || Object.hasOwn(state.pins, name),
+    // Only while the version annotated read-only is the approved one: a change since is held anyway.
+    readOnly: (name) => !!state.pins && Object.hasOwn(state.pins, name) && target.readOnly?.[name] === state.pins[name],
     async listed(tools) {
       if (state.pins === null) {
         const suspicious = reconcileTools(state, tools.filter((t) => t.signals.length), { official: false, complete: false });

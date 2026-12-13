@@ -1061,10 +1061,9 @@ describe("GitHub on the person's computer", () => {
 
   it("gives a cloud turn a token per installation", { timeout: 30_000 }, async () => {
     await twoInstallations(async (_user, projectId) => {
-      expect(await projectGithubSecrets(env, projectId, 600)).toEqual({
-        GITHUB_TOKEN: INSTALLATION_TOKEN,
-        GITHUB_TOKEN_1: OTHER_INSTALLATION_TOKEN,
-        GITHUB_REPOS_1: "zeta/site",
+      expect(await projectGithubSecrets(env, projectId)).toEqual({
+        secrets: { GITHUB_TOKEN: INSTALLATION_TOKEN, GITHUB_TOKEN_1: OTHER_INSTALLATION_TOKEN, GITHUB_REPOS_1: "zeta/site" },
+        tokens: [INSTALLATION_TOKEN, OTHER_INSTALLATION_TOKEN],
       });
     });
   });

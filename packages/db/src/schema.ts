@@ -37,6 +37,8 @@ export const user = sqliteTable("user", {
   homeAgent: text("home_agent"),
   /** The home coordinator's morning summary, JSON HomeSummarySettings in @myrel/protocol; null: off. */
   homeSummary: text("home_summary"),
+  /** Sign-in asks for a code from an authenticator app (or a recovery code) after the password. */
+  twoFactorEnabled: integer("two_factor_enabled", { mode: "boolean" }).notNull().default(false),
   ...timestamps,
 });
 
@@ -87,6 +89,49 @@ export const verification = sqliteTable(
     ...timestamps,
   },
   (t) => [index("verification_identifier_idx").on(t.identifier)],
+);
+
+/**
+ * Better Auth two-factor plugin: the person's authenticator app secret (sealed with the server's
+ * secret by the plugin) and recovery codes (kept only as keyed hashes, see apps/api/src/two-factor.ts).
+ * `verified` is false between turning it on and entering the first code.
+ */
+export const twoFactor = sqliteTable(
+  "two_factor",
+  {
+    id: text("id").primaryKey(),
+    secret: text("secret").notNull(),
+    backupCodes: text("backup_codes").notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    verified: integer("verified", { mode: "boolean" }).notNull().default(true),
+    /** Wrong codes in a row; reaching the limit locks code sign-in until `lockedUntil`. */
+    failedVerificationCount: integer("failed_verification_count").notNull().default(0),
+    lockedUntil: integer("locked_until", { mode: "timestamp_ms" }),
+  },
+  (t) => [uniqueIndex("two_factor_user_id_idx").on(t.userId)],
+);
+
+/** Better Auth passkey plugin: WebAuthn credentials a person signs in with instead of a password. */
+export const passkey = sqliteTable(
+  "passkey",
+  {
+    id: text("id").primaryKey(),
+    name: text("name"),
+    publicKey: text("public_key").notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    credentialID: text("credential_id").notNull(),
+    counter: integer("counter").notNull(),
+    deviceType: text("device_type").notNull(),
+    backedUp: integer("backed_up", { mode: "boolean" }).notNull(),
+    transports: text("transports"),
+    aaguid: text("aaguid"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).default(sql`(unixepoch('subsec') * 1000)`),
+  },
+  (t) => [index("passkey_user_id_idx").on(t.userId), uniqueIndex("passkey_credential_id_idx").on(t.credentialID)],
 );
 
 // --- Myrel ---
@@ -815,7 +860,11 @@ export const connectors = sqliteTable(
     enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
     status: text("status", { enum: ["unknown", "ok", "error", "needs_auth"] }).notNull().default("unknown"),
     lastError: text("last_error"),
-    tools: text("tools", { mode: "json" }).$type<{ name: string; description?: string }[]>().notNull().default([]),
+    /**
+     * The tools its last check listed. readOnly: the fingerprint of the version whose annotations
+     * said it changes nothing; the gateway trusts that only while it is the approved one (toolPins).
+     */
+    tools: text("tools", { mode: "json" }).$type<{ name: string; description?: string; readOnly?: string }[]>().notNull().default([]),
     /**
      * A remote connector's approved tools: name → sha-256 fingerprint of its name, description,
      * input schema and annotations (apps/api/src/connectors/tool-scan.ts). Null until its first

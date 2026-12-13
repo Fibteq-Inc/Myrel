@@ -127,7 +127,20 @@ describe("research", () => {
     expect(approvedStart(null, ctx)).toHaveProperty("refused");
     expect(namesAmount("bütçe 12,50 USD", 1250)).toBe(true);
     expect(namesAmount("$20 is fine", 2000)).toBe(true);
+    expect(namesAmount("20 dolar", 2000)).toBe(true);
     expect(namesAmount("200 USD olmaz", 2000)).toBe(false);
+    // A number that is not a dollar amount does not raise the budget.
+    expect(namesAmount("#50'ye bak, araştır", 5000)).toBe(false);
+    expect(approvedStart(m, { ...ctx, budgetCents: 5000 })).toHaveProperty("refused");
+    // Only the person's latest word: their newest message in the thread, or the project chat ask
+    // that started it while they wrote nothing in the thread yet.
+    const inThread = { ...m, threadId: "thr_1" };
+    expect(approvedStart(inThread, { ...ctx, latest: "cmsg_1" })).toEqual({ approver: "u1" });
+    expect(approvedStart(inThread, { ...ctx, latest: "cmsg_9" })).toHaveProperty("refused");
+    expect(approvedStart(m, { ...ctx, latest: null })).toEqual({ approver: "u1" });
+    expect(approvedStart(m, { ...ctx, latest: "cmsg_9" })).toHaveProperty("refused");
+    // A thread that read text from outside the project always asks on the card.
+    expect(approvedStart(m, { ...ctx, external: true })).toHaveProperty("refused");
   });
 
   it("asks first, runs on the approver's own key with a budget, and wakes the thread with the report", { timeout: 60_000 }, async () => {
