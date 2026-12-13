@@ -3,7 +3,7 @@ import { copyFile, mkdtemp, rm, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
-import { childEnv } from "./config";
+import { childEnv, GIT_SAFE } from "./config";
 
 const run = promisify(execFile);
 
@@ -29,7 +29,7 @@ const IDENTITY = {
 };
 
 function git(cwd: string, args: string[], env: Record<string, string> = {}, input?: string) {
-  const child = run("git", ["-C", cwd, "-c", "commit.gpgSign=false", "-c", "core.hooksPath=/dev/null", ...args], {
+  const child = run("git", ["-C", cwd, ...GIT_SAFE, "-c", "commit.gpgSign=false", ...args], {
     maxBuffer: 64 * 1024 * 1024,
     timeout: TIMEOUT_MS,
     env: { ...childEnv(), ...env },

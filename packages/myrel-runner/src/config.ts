@@ -79,6 +79,12 @@ export function childEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
   return env;
 }
 
+/**
+ * Options for every git command the runner runs on its own in a folder an agent works in: settings
+ * in that folder's git config must not make git start a program (an fsmonitor command or a hook).
+ */
+export const GIT_SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"];
+
 export async function saveConfig(config: RunnerConfig): Promise<void> {
   // Never persist a token that only came from the environment.
   const saved = { ...config };

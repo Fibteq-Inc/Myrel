@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import type { ParseState } from "./clis";
 import { childEnv } from "./config";
 import { endAgent, startAgent, step } from "./subagents";
@@ -420,8 +421,17 @@ export class AcpTurn {
   private inFolders(toolCall: AcpPermissionCall | undefined): boolean {
     const { folders } = this.opts;
     if (!folders || !toolCall || !Array.isArray(toolCall.locations) || !toolCall.locations.length) return false;
-    const dirs = toolCall.kind === "read" || toolCall.kind === "search" ? [...folders.read, ...folders.write] : toolCall.kind === "edit" ? folders.write : [];
-    return toolCall.locations.every((l) => typeof l?.path === "string" && dirs.some((d) => inside(d, l.path as string)));
+    const reads = toolCall.kind === "read" || toolCall.kind === "search";
+    const dirs = reads ? [...folders.read, ...folders.write] : toolCall.kind === "edit" ? folders.write : [];
+    // Where a path really is (a symlink inside may point anywhere); a change never goes in a repository's git folder.
+    return toolCall.locations.every((l) => {
+      if (typeof l?.path !== "string" || !isAbsolute(l.path)) return false;
+      const path = real(l.path);
+      return dirs.some((d) => {
+        const dir = real(d);
+        return inside(dir, path) && (reads || !relative(dir, path).split(sep).includes(".git"));
+      });
+    });
   }
 
   private call(method: string, params: unknown, then: (result: unknown) => void) {
@@ -461,6 +471,16 @@ export class AcpTurn {
 type AcpPermissionCall = { title?: unknown; kind?: unknown; locations?: Array<{ path?: unknown }>; _meta?: unknown };
 
 /** Whether `path` is `dir` or lies inside it. */
+/** A path with its symlinks resolved, as far as it exists (a file about to be made does not yet). */
+function real(path: string): string {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    const parent = dirname(path);
+    return parent === path ? path : resolve(real(parent), basename(path));
+  }
+}
+
 function inside(dir: string, path: string): boolean {
   if (!isAbsolute(path)) return false;
   const rel = relative(resolve(dir), resolve(path));

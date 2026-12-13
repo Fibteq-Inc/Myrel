@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -27,6 +27,26 @@ beforeEach(async () => {
 });
 
 describe.skipIf(process.platform === "win32")("turn checkpoints", () => {
+  it("starts no program from the folder's git config or hooks", async () => {
+    const marker = join(home, "ran");
+    const script = join(home, "touch.sh");
+    await writeFile(script, `#!/bin/sh\ntouch "${marker}"\n`);
+    await chmod(script, 0o755);
+    git(repo, "config", "core.fsmonitor", script);
+    await writeFile(join(repo, ".git", "hooks", "post-checkout"), `#!/bin/sh\ntouch "${marker}"\n`);
+    await chmod(join(repo, ".git", "hooks", "post-checkout"), 0o755);
+    // Plain git would run it.
+    git(repo, "status", "--porcelain");
+    expect(await exists(marker)).toBe(true);
+    await rm(marker);
+
+    const wt = (await threadWorktree(repo, A))!.worktree.path;
+    await writeFile(join(wt, "new.txt"), "x\n");
+    expect(await checkpointTurn(wt, A, "task_1")).toMatch(/^[0-9a-f]{40}$/);
+    await restoreCheckpoint(wt, A, git(wt, "rev-parse", `${threadRefs(A)}/task_1`));
+    expect(await exists(marker)).toBe(false);
+  });
+
   it("saves the worktree without touching its branch, index or status", async () => {
     const wt = (await threadWorktree(repo, A))!.worktree.path;
     await writeFile(join(wt, "src", "a.txt"), "changed\n");

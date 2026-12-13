@@ -2,7 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import { mkdir, readdir, realpath, rm } from "node:fs/promises";
 import { basename, join, relative } from "node:path";
 import { promisify } from "node:util";
-import { childEnv, runnerHome } from "./config";
+import { childEnv, GIT_SAFE, runnerHome } from "./config";
 
 const run = promisify(execFile);
 
@@ -30,7 +30,7 @@ export type GoalCheckOutcome = { ran: boolean; passed: boolean; code: number | n
 // Never ask for a password: a fetch that needs one fails and the local commits are used.
 const gitEnv = () => childEnv({ GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" });
 const git = (cwd: string, args: string[], timeout = 60_000) =>
-  run("git", ["-C", cwd, ...args], { maxBuffer: 4 * 1024 * 1024, env: gitEnv(), timeout }).then((r) => r.stdout.trim());
+  run("git", ["-C", cwd, ...GIT_SAFE, ...args], { maxBuffer: 4 * 1024 * 1024, env: gitEnv(), timeout }).then((r) => r.stdout.trim());
 const commitOf = (cwd: string, ref: string) => git(cwd, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]).catch(() => null);
 const ident = ["-c", "user.name=myrel-runner", "-c", "user.email=runner@localhost", "-c", "commit.gpgSign=false"];
 
@@ -190,14 +190,14 @@ export async function cleanGoalChecks(): Promise<void> {
     const path = join(parent, name);
     // The repository the worktree belongs to, so its record of the worktree goes too.
     // Only the folder itself: a leftover that is no worktree must not find a repository above it.
-    const common = await run("git", ["-C", path, "rev-parse", "--path-format=absolute", "--git-common-dir"], {
+    const common = await run("git", ["-C", path, ...GIT_SAFE, "rev-parse", "--path-format=absolute", "--git-common-dir"], {
       env: { ...gitEnv(), GIT_CEILING_DIRECTORIES: parent },
       timeout: 60_000,
     })
       .then((r) => r.stdout.trim())
       .catch(() => null);
     await rm(path, { recursive: true, force: true }).catch(() => {});
-    if (common) await run("git", ["--git-dir", common, "worktree", "prune"], { env: gitEnv(), timeout: 60_000 }).catch(() => {});
+    if (common) await run("git", ["--git-dir", common, ...GIT_SAFE, "worktree", "prune"], { env: gitEnv(), timeout: 60_000 }).catch(() => {});
   }
 }
 
