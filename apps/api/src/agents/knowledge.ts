@@ -426,12 +426,14 @@ export function renderKnowledge(k: KnowledgeSnapshot): string {
   const indexAt = k.memoryIndexAt ? `; updated ${day(k.memoryIndexAt)}` : "";
   const memory = [
     k.memoryIndex.trim() ? `${MEMORY_INDEX} (index, shown in full${indexAt}):\n${k.memoryIndex.trim()}` : "(MEMORY is empty)",
-    ...(k.memory.length ? ["", "Notes (when each was last written or checked):"] : []),
+    ...(k.memory.length ? ["", "Notes (when each was last written):"] : []),
     ...k.memory.map(memoryLine),
   ];
   parts.push(`## Project memory (notes kept across threads; read a file with memory_read)\n${memory.join("\n")}`);
   const files = k.files.map((f) => `- ${f.path} (${formatSize(f.size)})`);
-  if (k.moreFiles) files.push(`- …and ${k.moreFiles} more (use list_files)`);
+  // No count: it changed with every upload anywhere in the project, and with it this whole section
+  // (a resumed session got it again, and the provider's prompt cache missed from here on).
+  if (k.moreFiles) files.push("- …and more (use list_files)");
   parts.push(`## Project files (shared folder; read_file / write_file)\n${files.join("\n") || "(no files yet)"}`);
   return parts.join("\n\n");
 }
@@ -439,13 +441,15 @@ export function renderKnowledge(k: KnowledgeSnapshot): string {
 /** One note in the prompt: name, age, a stale mark if someone doubted it, and when to read it. */
 export function memoryLine(m: MemoryLine): string {
   const stale = m.status === "stale" ? ` [MAY BE STALE: ${m.staleReason || "no reason given"}]` : "";
-  return `- ${m.name}${stale}${noteAge(m)}: ${m.description || "(no description)"}`;
+  // Without the day it was last checked: upkeep marks many notes at once, which changed the list
+  // (and so every prompt after it) without changing what a note says. memory_read still shows it.
+  return `- ${m.name}${stale}${noteAge(m, { checked: false })}: ${m.description || "(no description)"}`;
 }
 
-function noteAge(m: Pick<MemoryLine, "updatedAt" | "updatedByKind" | "verifiedAt">): string {
+function noteAge(m: Pick<MemoryLine, "updatedAt" | "updatedByKind" | "verifiedAt">, opts: { checked?: boolean } = {}): string {
   if (!m.updatedAt) return "";
   const by = m.updatedByKind === "user" ? "a member" : "Myrel";
-  const checked = m.verifiedAt && m.verifiedAt > m.updatedAt ? `, checked ${day(m.verifiedAt)}` : "";
+  const checked = opts.checked !== false && m.verifiedAt && m.verifiedAt > m.updatedAt ? `, checked ${day(m.verifiedAt)}` : "";
   return ` (${day(m.updatedAt)}, ${by}${checked})`;
 }
 

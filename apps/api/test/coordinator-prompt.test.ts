@@ -1,6 +1,6 @@
 import type { Message, Thread } from "@myrel/protocol";
 import { describe, expect, it } from "vitest";
-import { type CoordinatorHost, coordinatorPrompt, coordinatorTools, promptSections, type ThreadCandidate } from "../src/agents/coordinator";
+import { type CoordinatorHost, coordinatorPrompt, coordinatorTools, OBSERVING_REFUSAL, promptSections, type ThreadCandidate } from "../src/agents/coordinator";
 import { listedSince } from "../src/agents/project-agent";
 import { overlap, stems, ThreadIndex } from "../src/agents/thread-search";
 
@@ -133,7 +133,7 @@ describe("finding earlier threads", () => {
 
 describe("start_thread and earlier work", () => {
   const earlier: ThreadCandidate = { thread: thread("thr_CALC", "Calculator"), ask: "Build a calculator" };
-  const host = (similar: ThreadCandidate[]) => {
+  const host = (similar: ThreadCandidate[], opts: Parameters<typeof coordinatorTools>[2] = {}) => {
     const started: string[] = [];
     const h = {
       getMessage: (id: string) => ({ id, threadId: null, authorKind: "user", authorId: "u1", body: "calculator again", createdAt: "", seq: 1 }) as Message,
@@ -148,8 +148,8 @@ describe("start_thread and earlier work", () => {
         return thread("thr_NEW", input.title, { resolved: false });
       },
     } as unknown as CoordinatorHost;
-    const tools = coordinatorTools(h, {} as never);
-    return { started, run: (name: string, input: unknown) => tools.find((t) => t.name === name)!.run(input as never) };
+    const tools = coordinatorTools(h, {} as never, opts);
+    return { started, tools, run: (name: string, input: unknown) => tools.find((t) => t.name === name)!.run(input as never) };
   };
   const args = { message_id: "cmsg_N", title: "Calculator", instructions: "Make the calculator", project_ack: "On it." };
 
@@ -179,5 +179,28 @@ describe("prompt sections", () => {
     const sizes = promptSections(coordinatorPrompt({ ...base, threads: [thread("thr_A", "Done")], listedSince: "2026-11-29T00:00:00.000Z" }));
     expect(Object.keys(sizes)).toEqual(expect.arrayContaining(["head", "Project memory", "Finished threads", "Project chat", "Open threads", "tail"]));
     expect(Object.values(sizes).every((n) => n > 0)).toBe(true);
+  });
+});
+
+describe("the coordinator's tools", () => {
+  it("are the same, in the same order, in every kind of turn, so the prompt cache holds across them", () => {
+    const names = (opts: Parameters<typeof coordinatorTools>[2]) => coordinatorTools({} as CoordinatorHost, {} as never, opts).map((t) => t.name);
+    const all = names({});
+    expect(all).toEqual(expect.arrayContaining(["relay_to_thread", "message_thread", "post_message", "start_thread", "search_threads"]));
+    expect(names({ onlyThreadUpdates: true })).toEqual(all);
+    expect(names({ onlyThreadUpdates: true, stalled: true })).toEqual(all);
+  });
+
+  it("refuse what a turn that only looks at thread updates may not do", async () => {
+    const started: string[] = [];
+    const h = { startThread: async () => started.push("x"), post: () => started.push("post") } as unknown as CoordinatorHost;
+    const run = (opts: Parameters<typeof coordinatorTools>[2], name: string, input: unknown) =>
+      coordinatorTools(h, {} as never, opts).find((t) => t.name === name)!.run(input as never);
+    expect(await run({ onlyThreadUpdates: true }, "post_message", { text: "hi" })).toBe(OBSERVING_REFUSAL);
+    expect(await run({ onlyThreadUpdates: true }, "start_thread", { message_id: "cmsg_N", title: "T", instructions: "I" })).toBe(OBSERVING_REFUSAL);
+    expect(await run({ onlyThreadUpdates: true }, "message_thread", { thread_id: "thr_1", note: "n" })).toBe(OBSERVING_REFUSAL);
+    // A look at idle threads may still answer one that waits on the coordinator.
+    await expect(Promise.resolve().then(() => run({ stalled: true }, "message_thread", { thread_id: "thr_1", note: "n" }))).rejects.toThrow();
+    expect(started).toEqual([]);
   });
 });

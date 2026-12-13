@@ -404,7 +404,7 @@ describe("memory upkeep in prompts and tools", () => {
     return { store, run };
   }
 
-  it("shows each note's date, who wrote it and a stale mark", () => {
+  it("shows each note's date, who wrote it and a stale mark, but not when it was checked", () => {
     const text = renderKnowledge({
       instructions: "",
       memoryIndex: "Reply in Turkish.",
@@ -417,7 +417,9 @@ describe("memory upkeep in prompts and tools", () => {
       moreFiles: 0,
     });
     expect(text).toContain("MEMORY (index, shown in full; updated 2026-10-20)");
-    expect(text).toContain("- deploy (2026-10-22, Myrel, checked 2026-10-23): How deploys work");
+    // A check changes nothing a note says, so it leaves the list (and the prompt cache) alone.
+    expect(text).toContain("- deploy (2026-10-22, Myrel): How deploys work");
+    expect(text).not.toContain("checked");
     expect(text).toContain("- pricing [MAY BE STALE: Prices changed in October] (2026-10-22, a member): How deploys work");
   });
 
