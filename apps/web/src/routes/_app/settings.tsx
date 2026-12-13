@@ -1,9 +1,9 @@
 import { useT } from "@myrel/i18n/react";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link, Outlet, useRouterState } from "@tanstack/react-router";
-import { BookMarked, ChevronLeft, CreditCard, KeyRound, Mail, Plug, Server, Sparkles, UserRound } from "lucide-react";
+import { BookMarked, Building2, ChevronLeft, CreditCard, KeyRound, Mail, Plug, Server, Sparkles, UserRound } from "lucide-react";
 import type { ReactNode } from "react";
-import { meQuery, myInvitesQuery, serverInfoQuery } from "../../lib/api";
+import { meQuery, myInvitesQuery, myOrgInvitesQuery, serverInfoQuery } from "../../lib/api";
 import { openedFromApp } from "../../lib/app-tab";
 import { cn } from "../../lib/ui";
 
@@ -19,7 +19,9 @@ export const Route = createFileRoute("/_app/settings")({
 function SettingsLayout() {
   const t = useT();
   const { data: me } = useQuery(meQuery);
-  const { data: invites = [] } = useQuery(myInvitesQuery);
+  const { data: projectInvites = [] } = useQuery(myInvitesQuery);
+  const { data: orgInvites = [] } = useQuery(myOrgInvitesQuery);
+  const invites = [...projectInvites, ...orgInvites];
   const { data: info } = useQuery(serverInfoQuery);
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   // The connector catalog is a grid of cards; it gets more room than the forms.
@@ -50,6 +52,9 @@ function SettingsLayout() {
           </NavItem>
           <NavItem to="/settings/skills" icon={<BookMarked size={15} />}>
             {t("settings.skills")}
+          </NavItem>
+          <NavItem to="/settings/orgs" icon={<Building2 size={15} />}>
+            {t("settings.orgs")}
           </NavItem>
           {/* A tab an app opened sells nothing: the store apps sell plans in the app. */}
           {info?.billing && !openedFromApp() && (
@@ -90,7 +95,7 @@ function NavItem({
   exact,
   children,
 }: {
-  to: "/settings" | "/settings/agents" | "/settings/billing" | "/settings/keys" | "/settings/connectors" | "/settings/skills" | "/settings/invites" | "/settings/server";
+  to: "/settings" | "/settings/agents" | "/settings/billing" | "/settings/keys" | "/settings/connectors" | "/settings/skills" | "/settings/orgs" | "/settings/invites" | "/settings/server";
   icon: ReactNode;
   exact?: boolean;
   children: ReactNode;

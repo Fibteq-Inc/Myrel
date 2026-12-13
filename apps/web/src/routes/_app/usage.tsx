@@ -7,6 +7,7 @@ import { NavToggle } from "../../components/shell/shell";
 import { Skeleton, UsageDashboard, useUsage } from "../../components/usage-dashboard";
 import { UsageFilters } from "../../components/usage-filters";
 import { projectsQuery } from "../../lib/api";
+import { useOrgScope } from "../../lib/org-scope";
 import { errorMessage } from "../../lib/ui";
 
 /** The filter in the address, so a view can be linked and survives a reload. `days` is what older links carry. */
@@ -36,7 +37,9 @@ function UsagePage() {
   const t = useT();
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
-  const { data: projects = [] } = useQuery(projectsQuery);
+  const { data: all = [] } = useQuery(projectsQuery);
+  const { scope, orgs, inScope } = useOrgScope();
+  const projects = inScope(all);
   const filter: UsageFilter = {
     range: search.range ?? DEFAULT_USAGE_FILTER.range,
     from: search.from,
@@ -46,7 +49,7 @@ function UsagePage() {
     runtime: search.where,
     scope: search.mine ? "mine" : "all",
   };
-  const { data, error, isPending, isFetching } = useUsage(filter);
+  const { data, error, isPending, isFetching } = useUsage(filter, orgs.length > 0 ? scope : null);
   const change = (next: Partial<UsageFilter>) => {
     const f = { ...filter, ...next };
     void navigate({

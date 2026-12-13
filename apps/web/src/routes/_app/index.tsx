@@ -6,6 +6,7 @@ import { type FormEvent, useState } from "react";
 import { HomeCoordinator } from "../../components/home-coordinator";
 import { NavToggle, PaneHeader } from "../../components/shell/shell";
 import { api, homeChatQuery, projectsQuery } from "../../lib/api";
+import { useOrgScope } from "../../lib/org-scope";
 import { MyrelMark, Button, errorMessage, Input } from "../../lib/ui";
 
 /** A thread open in the home page's main area, in place of the home chat. */
@@ -22,8 +23,8 @@ export const Route = createFileRoute("/_app/")({
 });
 
 /**
- * The home page: the home coordinator's chat over all of the person's projects (which the app sidebar
- * lists). A thread picked in the ongoing list takes the chat's place, with its address in the URL so
+ * The home page: the home coordinator's chat over the person's projects in the org switcher's scope
+ * (which the app sidebar lists). A thread picked in the ongoing list takes the chat's place, with its address in the URL so
  * the browser's back returns to the chat. Someone without projects yet starts their first one here.
  */
 function HomePage() {
@@ -33,12 +34,15 @@ function HomePage() {
   const navigate = Route.useNavigate();
   const open = search.project && search.thread ? { projectId: search.project, threadId: search.thread } : null;
   // Polled so live work and waiting cards stay current; the sidebar shares the same query.
-  const { data: projects } = useSuspenseQuery({ ...projectsQuery, refetchInterval: 15_000 });
+  const { data: all } = useSuspenseQuery({ ...projectsQuery, refetchInterval: 15_000 });
+  // The org switcher's scope: the person's own projects or one organization's.
+  const { inScope, org } = useOrgScope();
+  const projects = inScope(all);
   const header = (
     <PaneHeader>
       <NavToggle />
       <h1 className="text-[15px] font-semibold">{t("nav.home")}</h1>
-      {projects.length > 0 && <span className="truncate text-[13px] text-subtle max-sm:hidden">{t("home.subtitle")}</span>}
+      {projects.length > 0 && <span className="truncate text-[13px] text-subtle max-sm:hidden">{org ? t("orgs.homeSubtitle", { name: org.name }) : t("home.subtitle")}</span>}
     </PaneHeader>
   );
   return (
@@ -65,11 +69,12 @@ function HomePage() {
 
 function FirstProject() {
   const t = useT();
+  const { org } = useOrgScope();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [name, setName] = useState("");
   const create = useMutation({
-    mutationFn: (name: string) => api.createProject({ name }),
+    mutationFn: (name: string) => api.createProject({ name, ...(org && { organizationId: org.id }) }),
     onSuccess: async (project) => {
       setName("");
       await queryClient.invalidateQueries({ queryKey: projectsQuery.queryKey });

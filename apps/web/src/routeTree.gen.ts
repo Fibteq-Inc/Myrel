@@ -29,6 +29,8 @@ import { Route as AppSettingsServerRouteImport } from './routes/_app/settings/se
 import { Route as AppSettingsSkillsRouteImport } from './routes/_app/settings/skills'
 import { Route as AppProjectsProjectIdIndexRouteImport } from './routes/_app/projects/$projectId/index'
 import { Route as AppProjectsProjectIdFilesRouteImport } from './routes/_app/projects/$projectId/files'
+import { Route as AppSettingsOrgsIndexRouteImport } from './routes/_app/settings/orgs/index'
+import { Route as AppSettingsOrgsOrgIdRouteImport } from './routes/_app/settings/orgs/$orgId'
 import { Route as AppSettingsProjectsProjectIdRouteImport } from './routes/_app/settings/projects/$projectId'
 import { Route as AppProjectsProjectIdArtifactsIndexRouteImport } from './routes/_app/projects/$projectId/artifacts/index'
 import { Route as AppProjectsProjectIdArtifactsArtifactIdRouteImport } from './routes/_app/projects/$projectId/artifacts/$artifactId'
@@ -135,6 +137,16 @@ const AppProjectsProjectIdFilesRoute =
     path: '/files',
     getParentRoute: () => AppProjectsProjectIdRoute,
   } as any)
+const AppSettingsOrgsIndexRoute = AppSettingsOrgsIndexRouteImport.update({
+  id: '/orgs/',
+  path: '/orgs/',
+  getParentRoute: () => AppSettingsRoute,
+} as any)
+const AppSettingsOrgsOrgIdRoute = AppSettingsOrgsOrgIdRouteImport.update({
+  id: '/orgs/$orgId',
+  path: '/orgs/$orgId',
+  getParentRoute: () => AppSettingsRoute,
+} as any)
 const AppSettingsProjectsProjectIdRoute =
   AppSettingsProjectsProjectIdRouteImport.update({
     id: '/projects/$projectId',
@@ -179,8 +191,10 @@ export interface FileRoutesByFullPath {
   '/settings/skills': typeof AppSettingsSkillsRoute
   '/settings/': typeof AppSettingsIndexRoute
   '/projects/$projectId/files': typeof AppProjectsProjectIdFilesRoute
+  '/settings/orgs/$orgId': typeof AppSettingsOrgsOrgIdRoute
   '/settings/projects/$projectId': typeof AppSettingsProjectsProjectIdRoute
   '/projects/$projectId/': typeof AppProjectsProjectIdIndexRoute
+  '/settings/orgs/': typeof AppSettingsOrgsIndexRoute
   '/projects/$projectId/artifacts/$artifactId': typeof AppProjectsProjectIdArtifactsArtifactIdRoute
   '/projects/$projectId/threads/$threadId': typeof AppProjectsProjectIdThreadsThreadIdRoute
   '/projects/$projectId/artifacts/': typeof AppProjectsProjectIdArtifactsIndexRoute
@@ -202,8 +216,10 @@ export interface FileRoutesByTo {
   '/settings/skills': typeof AppSettingsSkillsRoute
   '/settings': typeof AppSettingsIndexRoute
   '/projects/$projectId/files': typeof AppProjectsProjectIdFilesRoute
+  '/settings/orgs/$orgId': typeof AppSettingsOrgsOrgIdRoute
   '/settings/projects/$projectId': typeof AppSettingsProjectsProjectIdRoute
   '/projects/$projectId': typeof AppProjectsProjectIdIndexRoute
+  '/settings/orgs': typeof AppSettingsOrgsIndexRoute
   '/projects/$projectId/artifacts/$artifactId': typeof AppProjectsProjectIdArtifactsArtifactIdRoute
   '/projects/$projectId/threads/$threadId': typeof AppProjectsProjectIdThreadsThreadIdRoute
   '/projects/$projectId/artifacts': typeof AppProjectsProjectIdArtifactsIndexRoute
@@ -229,8 +245,10 @@ export interface FileRoutesById {
   '/_app/settings/skills': typeof AppSettingsSkillsRoute
   '/_app/settings/': typeof AppSettingsIndexRoute
   '/_app/projects/$projectId/files': typeof AppProjectsProjectIdFilesRoute
+  '/_app/settings/orgs/$orgId': typeof AppSettingsOrgsOrgIdRoute
   '/_app/settings/projects/$projectId': typeof AppSettingsProjectsProjectIdRoute
   '/_app/projects/$projectId/': typeof AppProjectsProjectIdIndexRoute
+  '/_app/settings/orgs/': typeof AppSettingsOrgsIndexRoute
   '/_app/projects/$projectId/artifacts/$artifactId': typeof AppProjectsProjectIdArtifactsArtifactIdRoute
   '/_app/projects/$projectId/threads/$threadId': typeof AppProjectsProjectIdThreadsThreadIdRoute
   '/_app/projects/$projectId/artifacts/': typeof AppProjectsProjectIdArtifactsIndexRoute
@@ -256,8 +274,10 @@ export interface FileRouteTypes {
     | '/settings/skills'
     | '/settings/'
     | '/projects/$projectId/files'
+    | '/settings/orgs/$orgId'
     | '/settings/projects/$projectId'
     | '/projects/$projectId/'
+    | '/settings/orgs/'
     | '/projects/$projectId/artifacts/$artifactId'
     | '/projects/$projectId/threads/$threadId'
     | '/projects/$projectId/artifacts/'
@@ -279,8 +299,10 @@ export interface FileRouteTypes {
     | '/settings/skills'
     | '/settings'
     | '/projects/$projectId/files'
+    | '/settings/orgs/$orgId'
     | '/settings/projects/$projectId'
     | '/projects/$projectId'
+    | '/settings/orgs'
     | '/projects/$projectId/artifacts/$artifactId'
     | '/projects/$projectId/threads/$threadId'
     | '/projects/$projectId/artifacts'
@@ -305,8 +327,10 @@ export interface FileRouteTypes {
     | '/_app/settings/skills'
     | '/_app/settings/'
     | '/_app/projects/$projectId/files'
+    | '/_app/settings/orgs/$orgId'
     | '/_app/settings/projects/$projectId'
     | '/_app/projects/$projectId/'
+    | '/_app/settings/orgs/'
     | '/_app/projects/$projectId/artifacts/$artifactId'
     | '/_app/projects/$projectId/threads/$threadId'
     | '/_app/projects/$projectId/artifacts/'
@@ -461,6 +485,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppProjectsProjectIdFilesRouteImport
       parentRoute: typeof AppProjectsProjectIdRoute
     }
+    '/_app/settings/orgs/': {
+      id: '/_app/settings/orgs/'
+      path: '/orgs'
+      fullPath: '/settings/orgs/'
+      preLoaderRoute: typeof AppSettingsOrgsIndexRouteImport
+      parentRoute: typeof AppSettingsRoute
+    }
+    '/_app/settings/orgs/$orgId': {
+      id: '/_app/settings/orgs/$orgId'
+      path: '/orgs/$orgId'
+      fullPath: '/settings/orgs/$orgId'
+      preLoaderRoute: typeof AppSettingsOrgsOrgIdRouteImport
+      parentRoute: typeof AppSettingsRoute
+    }
     '/_app/settings/projects/$projectId': {
       id: '/_app/settings/projects/$projectId'
       path: '/projects/$projectId'
@@ -501,7 +539,9 @@ interface AppSettingsRouteChildren {
   AppSettingsServerRoute: typeof AppSettingsServerRoute
   AppSettingsSkillsRoute: typeof AppSettingsSkillsRoute
   AppSettingsIndexRoute: typeof AppSettingsIndexRoute
+  AppSettingsOrgsOrgIdRoute: typeof AppSettingsOrgsOrgIdRoute
   AppSettingsProjectsProjectIdRoute: typeof AppSettingsProjectsProjectIdRoute
+  AppSettingsOrgsIndexRoute: typeof AppSettingsOrgsIndexRoute
 }
 
 const AppSettingsRouteChildren: AppSettingsRouteChildren = {
@@ -513,7 +553,9 @@ const AppSettingsRouteChildren: AppSettingsRouteChildren = {
   AppSettingsServerRoute: AppSettingsServerRoute,
   AppSettingsSkillsRoute: AppSettingsSkillsRoute,
   AppSettingsIndexRoute: AppSettingsIndexRoute,
+  AppSettingsOrgsOrgIdRoute: AppSettingsOrgsOrgIdRoute,
   AppSettingsProjectsProjectIdRoute: AppSettingsProjectsProjectIdRoute,
+  AppSettingsOrgsIndexRoute: AppSettingsOrgsIndexRoute,
 }
 
 const AppSettingsRouteWithChildren = AppSettingsRoute._addFileChildren(

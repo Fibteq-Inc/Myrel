@@ -5,15 +5,18 @@ import { Blocks, LoaderCircle } from "lucide-react";
 import { ArtifactList, type ArtifactListItem, Empty } from "../../components/artifacts";
 import { NavToggle } from "../../components/shell/shell";
 import { api, projectsQuery } from "../../lib/api";
+import { useOrgScope } from "../../lib/org-scope";
 
 export const Route = createFileRoute("/_app/artifacts")({
   component: AllArtifacts,
 });
 
-/** Artifacts across every project the person is in, newest first. */
+/** Artifacts across the projects in the org switcher's scope, newest first. */
 function AllArtifacts() {
   const t = useT();
-  const { data: projects = [], isPending } = useQuery(projectsQuery);
+  const { data: all = [], isPending } = useQuery(projectsQuery);
+  // The org switcher's scope: the person's own projects or one organization's.
+  const projects = useOrgScope().inScope(all);
   const lists = useQueries({
     queries: projects.map((p) => ({
       queryKey: ["projects", p.id, "artifacts"],

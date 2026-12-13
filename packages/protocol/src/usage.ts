@@ -66,6 +66,8 @@ export type UsageQuery = {
   cli?: string | null;
   runtime?: "local" | "cloud" | null;
   scope?: UsageScope;
+  /** The org switcher's scope: "personal" or an organization's id; absent, every project. */
+  org?: string | null;
   tzOffset?: number;
 };
 
