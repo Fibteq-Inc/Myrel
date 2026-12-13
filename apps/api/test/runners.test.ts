@@ -268,6 +268,32 @@ describe("local workspace", () => {
     sideB.ws.close();
   });
 
+  it("gives the project's permission rules to a runner that applies them, and says so on one that cannot", { timeout: 30_000 }, async () => {
+    const rules = [{ action: "deny", tool: "bash", pattern: "rm *" }];
+    for (const features of [["cancel", "agent", "permission-rules"], ["cancel", "agent"]]) {
+      const user = await signUp();
+      const { runner, token } = await pair(user);
+      const side = await connectRunner(token, features);
+      await until(async () => (await listRunners(user))[0]?.online, "hello");
+      const project = await createProject(user);
+      await api(`/api/projects/${project.id}/workspace`, {
+        method: "PUT",
+        token: user,
+        body: JSON.stringify({ runnerId: runner.id, path: "/Users/ismail/code/myrel", cli: "claude" }),
+      });
+      await api(`/api/projects/${project.id}/settings`, { method: "PATCH", token: user, body: JSON.stringify({ permissionRules: rules }) });
+      const { threadAgent } = await startThread(project.id, user);
+      const start = await until(() => side.frames.find((f): f is Extract<ServerToRunner, { type: "task.start" }> => f.type === "task.start"), "task.start");
+      if (features.includes("permission-rules")) {
+        expect(start.rules).toEqual(rules);
+      } else {
+        expect(start.rules).toBeUndefined();
+        await until(async () => (await threadAgent.getTasks())[0]?.log.some((l) => l.text.includes("too old to apply them")), "the outdated note");
+      }
+      side.ws.close();
+    }
+  });
+
   it("sends a thread to the cloud when anyone in the project picks it, with the owner's computer online", { timeout: 30_000 }, async () => {
     const user = await signUp();
     const { runner, token } = await pair(user);

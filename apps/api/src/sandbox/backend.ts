@@ -1,5 +1,5 @@
 import { createDb, schema } from "@myrel/db";
-import { type AgentStart, CLI_NAMES, CLOUD_RUNNER, CliId, CloudCli, type CloudNetwork, type ProjectWorkspace, type TaskGithub, type TaskModel, TaskTarget, type ThreadRunner } from "@myrel/protocol";
+import { type AgentStart, CLI_NAMES, CLOUD_RUNNER, CliId, CloudCli, type CloudNetwork, type PermissionRule, type ProjectWorkspace, type TaskGithub, type TaskModel, TaskTarget, type ThreadRunner } from "@myrel/protocol";
 import { claudeModel, type ModelConfig, type RunnerBackend, type TaskSpec } from "@myrel/runner-core";
 import { getAgentByName } from "agents";
 import { eq } from "drizzle-orm";
@@ -47,9 +47,11 @@ export function localBackend(
     shared?: boolean;
     /** With `shared`: side by side with the project's other turns there, without the queue (TaskStart.parallel). */
     parallel?: boolean;
+    /** The project's permission rules, for a runner with feature "permission-rules". */
+    rules?: PermissionRule[];
   },
 ): RunnerBackend {
-  const { projectId, threadId, workspace, agent, model, github, account, reviewModel, shared, parallel } = where;
+  const { projectId, threadId, workspace, agent, model, github, account, reviewModel, shared, parallel, rules } = where;
   return {
     id: "local",
     unavailable: () =>
@@ -72,6 +74,7 @@ export function localBackend(
         ...(reviewModel && { reviewModel }),
         ...(shared && { shared }),
         ...(shared && parallel && { parallel }),
+        ...(rules?.length && { rules }),
       });
       if (!started.ok) throw new Error(started.reason);
     },
