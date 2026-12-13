@@ -145,14 +145,18 @@ export function authorizedKeysCommand(publicKey: string): string {
   return `mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '${line}' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys`;
 }
 
+/** A command at the start of a command line, run as itself: also by its path, quoted, escaped or under sudo. */
+const at = (names: string) =>
+  new RegExp(String.raw`(?:^|[\s;&|(\`$])(?:sudo\s+(?:-\S+\s+)*)?(?:env\s+)?(?:[\\'"]|[\w.~-]*\/)*(?:${names})['"]?(?![\w.-])`);
+
 /**
  * Commands that delete, stop, overwrite or reboot: their card is red, "Don't run" is the suggested
  * answer, and allowing a server for the turn does not cover them. A guess on the command's text, so
  * it errs on the side of asking.
  */
 const DESTRUCTIVE = [
-  /(?:^|[\s;&|(`$])(?:sudo\s+)?(?:rm|rmdir|shred|unlink|mkfs(?:\.\w+)?|wipefs|fdisk|parted|dd|truncate)\b/,
-  /(?:^|[\s;&|(`$])(?:sudo\s+)?(?:reboot|shutdown|halt|poweroff|init\s+[06])\b/,
+  at(String.raw`rm|rmdir|shred|unlink|mkfs(?:\.\w+)?|wipefs|fdisk|parted|dd|truncate`),
+  at(String.raw`reboot|shutdown|halt|poweroff|init\s+[06]`),
   /\bsystemctl\s+(?:stop|disable|mask|kill|reboot|poweroff|halt)\b/,
   /\bservice\s+\S+\s+stop\b/,
   /\b(?:kill|pkill|killall)\b/,
@@ -163,10 +167,18 @@ const DESTRUCTIVE = [
   /\bdelete\s+from\b/i,
   /\b(?:chmod|chown)\s+-R\b/,
   /\bmv\s+\S+\s+\/dev\/null\b/,
-  /(?:^|[^>&0-9])>\s*\/(?:etc|boot|usr|var|bin|sbin|lib)\//,
+  /\bfind\b[^;&|]*\s-(?:delete|exec|execdir|ok)\b/,
   /\bcrontab\s+-r\b/,
   /\biptables\s+-F\b/,
   /\bufw\s+(?:disable|reset)\b/,
+  // What runs code the command's text does not show: a shell fed through a pipe, an interpreter's
+  // inline program, decoded text, eval.
+  /\|\s*(?:sudo\s+)?(?:[\w.~-]*\/)*(?:ba|z|da|k|fi)?sh\b/,
+  at(String.raw`(?:python[\d.]*|perl|ruby|node|php|bash|sh|zsh|dash|ksh)\s+(?:-\S+\s+)*-\w*[cer]`),
+  at("eval|source|xargs"),
+  /\bbase64\s+(?:-\w*d|--decode)\b/,
+  // Writing over a file (appending is left alone).
+  /(?:^|[^>&0-9=<-])>\|?\s*(?!\/dev\/null\b)[^\s>&=]/,
 ];
 
 export function destructiveCommand(command: string): boolean {

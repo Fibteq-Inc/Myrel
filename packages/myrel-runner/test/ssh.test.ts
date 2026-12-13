@@ -41,6 +41,10 @@ describe("parseSsh", () => {
     expect(parseSsh(["-o", "SendEnv=GIT_PROTOCOL", "git@github.com", "git-upload-pack 'a/b.git'"])).toEqual({ kind: "passthrough" });
     expect(parseSsh(["git@github.com", "git-upload-pack 'a/b.git'"])).toEqual({ kind: "passthrough" });
     expect(parseSsh(["evil", "git-upload-pack 'a'; rm -rf ~"]).kind).toBe("run");
+    expect(parseSsh(["-p", "2222", "-4", "git@example.com", "git-receive-pack 'a/b.git'"])).toEqual({ kind: "passthrough" });
+    for (const flags of [["-o", "ProxyCommand=sh -c x"], ["-i", "/tmp/key"], ["-L", "8080:localhost:80"], ["-D", "1080"], ["-oProxyCommand=x"], ["-p", "x"]]) {
+      expect(parseSsh([...flags, "git@github.com", "git-upload-pack 'a/b.git'"]).kind, flags.join(" ")).toBe("refuse");
+    }
   });
 });
 
