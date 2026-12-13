@@ -396,6 +396,18 @@ export const LineAgent = z.object({
 });
 export type LineAgent = z.infer<typeof LineAgent>;
 
+/**
+ * The CLI compacted its context: it summarized the conversation so far to make room, which may
+ * leave out what only the session's first prompt held (Myrel's instructions, memory, the brief).
+ * `trigger`: whether the CLI did it by itself (auto) or was asked to (manual); `tokens`: the
+ * context's size before, both when the CLI says.
+ */
+export const LineCompaction = z.object({
+  trigger: z.enum(["auto", "manual"]).optional(),
+  tokens: z.number().int().nonnegative().optional(),
+});
+export type LineCompaction = z.infer<typeof LineCompaction>;
+
 export const TerminalLine = z.object({
   stream: z.enum(["stdout", "stderr", "system"]),
   text: z.string(),
@@ -406,6 +418,11 @@ export const TerminalLine = z.object({
   /** The line is a tool call (a command, a file edit). */
   tool: z.boolean().optional(),
   agent: LineAgent.optional(),
+  /**
+   * The line reports the CLI compacting its context: clients show it in their own words, and older
+   * ones `text`, which says the same in English.
+   */
+  compacted: LineCompaction.optional(),
 });
 export type TerminalLine = z.infer<typeof TerminalLine>;
 

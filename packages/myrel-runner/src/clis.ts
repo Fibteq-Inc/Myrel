@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { type CliId, type CliLimits, type CliModel, type LineAgent, type RunnerCli, type TaskModel, unwrapShell } from "@myrel/protocol";
+import { type CliId, type CliLimits, type CliModel, type LineAgent, type LineCompaction, type RunnerCli, type TaskModel, unwrapShell } from "@myrel/protocol";
 import { type AcpConfigOption, type AcpMcpServer, type AcpSubagent, type AcpToolCall, type AcpTurn, type AcpTurnOptions, type AcpUsage, acpSessionOptions } from "./acp";
 import type { AppServerTurn, AppServerTurnOptions } from "./app-server";
 import { BRIDGE_VAR, type BridgeRun, ensureBridge } from "./bridge";
@@ -29,6 +29,8 @@ export type ParseState = {
   agents?: Map<string, SubAgent>;
   /** Subagents that started or ended since the last report. */
   agentNotes?: AgentNote[];
+  /** Times the CLI compacted its context since the last report, each a line of its own. */
+  compactions?: LineCompaction[];
   /** Session id to resume this conversation later, when the CLI supports it. */
   sessionId?: string;
   /** Final answer, once the CLI printed it. */
@@ -439,6 +441,8 @@ const claude: CliAdapter = {
     if (event.type === "assistant") state.turnOver = false;
     // A subagent's messages name the Agent tool use that started it.
     const parent = typeof event.parent_tool_use_id === "string" && event.parent_tool_use_id ? event.parent_tool_use_id : undefined;
+    // Claude Code summarized the session to make room (by itself, or on /compact); a subagent's context is its own.
+    if (event.type === "system" && event.subtype === "compact_boundary" && !parent) (state.compactions ??= []).push(claudeCompaction(event.compact_metadata));
     if (event.type === "assistant") {
       const message = (event.message ?? {}) as { id?: unknown; model?: unknown; usage?: unknown; content?: unknown[] };
       // A subagent may run on a smaller model; the turn's model is the agent's own.
@@ -1532,6 +1536,13 @@ function claudeModelMs(event: Record<string, unknown>, state: ParseState) {
   const carried = !before.fresh && output !== undefined && ms >= before.apiMs && output >= before.output + (state.claudeOutput ?? 0);
   if (!before.fresh && output === undefined) return;
   state.usage.modelMs = Math.round(carried ? ms - before.apiMs : ms);
+}
+
+/** Claude Code's compact_metadata: how it compacted (auto or manual) and the tokens before (pre_tokens). */
+export function claudeCompaction(metadata: unknown): LineCompaction {
+  const m = (metadata ?? {}) as { trigger?: unknown; pre_tokens?: unknown };
+  const tokens = count(m.pre_tokens);
+  return { ...((m.trigger === "auto" || m.trigger === "manual") && { trigger: m.trigger }), ...(tokens > 0 && { tokens }) };
 }
 
 /** The cached part of the input, when the CLI says what it was. */
