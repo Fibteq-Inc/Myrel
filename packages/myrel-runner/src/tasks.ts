@@ -19,7 +19,7 @@ type TaskStart = Extract<ServerToRunner, { type: "task.start" }>;
 type Send = (frame: RunnerToServer) => void;
 
 /** The CLIs whose sessions a thread's next turn continues. */
-const RESUMES = new Set<CliId>(["claude", "codex", "antigravity", "opencode", "hermes", "cursor", "muse", "kimi", "qwen", "minimax"]);
+const RESUMES = new Set<CliId>(["claude", "codex", "antigravity", "opencode", "hermes", "cursor", "muse", "kimi", "qwen", "minimax", "dsh"]);
 /** Results are cut to fit the protocol's limit. */
 const MAX_RESULT = 90_000;
 /** How long a CLI may write nothing before its task is stopped as stuck. */
@@ -184,7 +184,7 @@ export class TaskRunner {
     // A session that cannot be resumed (deleted, or from another CLI version) fails before any
     // output: the turn then starts a new session with the whole thread.
     // Git clones and pushes the project's repositories with the turn's GitHub token, lent only for this run.
-    let env: Record<string, string> = { ...login, ...agent.env, ...(task.github && (await this.git.lend(task.taskId, task.github))) };
+    let env: Record<string, string> = { ...login, ...agent.env, ...adapter.env?.(config.access), ...(task.github && (await this.git.lend(task.taskId, task.github))) };
     // Each commit of the run names the thread that made it (a Myrel-Thread trailer).
     if (task.threadUrl) {
       const trailer = await threadTrailerEnv(task.threadUrl, env.GIT_CONFIG_PARAMETERS ?? process.env.GIT_CONFIG_PARAMETERS).catch((err: unknown) => {

@@ -17,6 +17,7 @@ On your computer, tasks run through a coding CLI you already have.
 | Kimi Code | `kimi` | No | Doesn't run shell commands below **Full access** |
 | Qwen Code | `qwen` | No | Doesn't run shell commands below **Full access** (with **Auto**, its own safety check decides). Runs on the model set in Qwen Code. Needs runner 0.39.0 or newer |
 | MiniMax Code | `mcode` | No | Doesn't run network commands or touch files outside the project's folders below **Full access** (with **Auto**, its own safety check decides). Has no sandbox, so other shell commands still run. Needs runner 0.48.0 or newer |
+| DeepSeek Harness (experimental) | `dsh` | No | Works at most as with **Edit files**, also with **Automatic** and **Full access**: its sandbox lets commands and edits write only in the project's main folder, and steps that need approval are declined. The sandbox covers files, not the network. See [DeepSeek Harness](#deepseek-harness) |
 
 Install the CLI and sign in to it before you pair the computer. CLIs that can't ask mid-task stay inside the project's folders, so add any folder they need under **Also allowed** ([Folders](/computer/folders/)).
 
@@ -89,6 +90,15 @@ Then pick **OpenCode** and a model that starts with `zai-coding-plan/` in **How 
 - As for every OpenCode thread, shell commands need **Automatic** or **Full access**. With **Automatic**, judging a command is one more call to your plan's model, except for commands that only look at the project's folders and repeats of one it allowed in the same turn. Pick a faster model for it in **Settings** for all your projects, or per project on your computer's line in **Project settings › Models**, under **Advanced** (runner 0.42.0 or newer).
 - Myrel shows no plan limits for it; see your usage on Z.ai.
 - Z.ai's terms allow the plan only in [the tools it supports](https://docs.z.ai/devpack/tool/others), for one person. Don't share your key with others.
+
+## DeepSeek Harness
+
+[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`) is DeepSeek's open-source agent harness. Its makers call it a developer preview that will have breaking changes, and it has had no security audit, so Myrel marks it **Experimental** in the CLI picker and never gives it more than **Edit files**:
+
+- Install it with npm (`npm install -g @deepseek-ai/dsh`, Node.js 24.9 or newer) so `dsh` is on your `PATH`, and set up its DeepSeek sign-in or API key once, for example in its web UI (`dsh web`). Myrel never reads its credentials.
+- Each turn runs its ACP profile (`dsh --profile acp`) in the project's folder. With **Only read** its sandbox is read-only; otherwise it writes only in the project's main folder. Whatever needs approval is declined, since it can't ask you mid-task.
+- The model picker lists the models DeepSeek Harness offers; the effort levels show for its default model.
+- A connector that runs as a command on your computer is left out of the turn when its command isn't on the `PATH`.
 
 ## The coordinator on your CLI
 

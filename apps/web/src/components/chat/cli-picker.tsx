@@ -12,6 +12,7 @@ import {
   CloudCli,
   EFFORT_LEVELS,
   effortsFor,
+  isExperimentalCli,
   MAX_THREAD_CLIS,
   OWN_ACCOUNT,
   type Project,
@@ -622,6 +623,7 @@ function Option({
   /** No more can be picked (MAX_THREAD_CLIS); taking one off frees it. */
   disabled?: boolean;
 }) {
+  const t = useT();
   return (
     <button
       type="button"
@@ -643,6 +645,11 @@ function Option({
       </span>
       {cli && <CliMark cli={cli} size={16} />}
       <span className="min-w-0 flex-1 truncate">{title}</span>
+      {isExperimentalCli(cli) && (
+        <span className="flex-none rounded-full border border-edge px-1.5 text-[10px] leading-4 text-subtle" title={t("cliPicker.experimentalHint")}>
+          {t("cliPicker.experimental")}
+        </span>
+      )}
       {note && <span className="flex-none text-xs text-subtle">{note}</span>}
     </button>
   );

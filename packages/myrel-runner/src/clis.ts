@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
-import { mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { access as fileAccess, mkdir, readdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { delimiter, isAbsolute, join } from "node:path";
 import { type CliId, type CliLimits, type CliModel, type LineAgent, type RunnerCli, type TaskModel, unwrapShell } from "@myrel/protocol";
 import { type AcpConfigOption, type AcpMcpServer, type AcpSubagent, type AcpToolCall, type AcpTurn, type AcpTurnOptions, type AcpUsage, acpSessionOptions } from "./acp";
 import type { AppServerTurn, AppServerTurnOptions } from "./app-server";
@@ -101,6 +102,8 @@ export type CliAdapter = {
   agent(mcp: AgentMcp): Promise<{ args: string[]; env?: Record<string, string>; mcpServers?: AcpMcpServer[] }>;
   /** For a CLI that does not read stdin: the prompt goes in a private file, passed to args() as promptFile. */
   promptFile?: boolean;
+  /** Environment variables the CLI gets for this access in every run, over the person's own (DeepSeek Harness's sandbox mode). */
+  env?(access: Access): Record<string, string>;
   /** What goes on stdin for this prompt, when the CLI does not take it as plain text. */
   input?(prompt: string, access: Access): string;
   /** Feeds one line of stdout; updates `state` in place. */
@@ -115,7 +118,7 @@ export type CliAdapter = {
    * session config for the task's model (already checked with safeModelArg). The prompt (after
    * `input`) and agent()'s mcpServers go in the session (see acp.ts).
    */
-  acp?(access: Access, model?: TaskModel): Pick<AcpTurnOptions, "mode" | "allow" | "serverTools" | "config" | "describe" | "subagent" | "delegation" | "usage">;
+  acp?(access: Access, model?: TaskModel): Pick<AcpTurnOptions, "mode" | "allow" | "serverTools" | "config" | "describe" | "subagent" | "delegation" | "usage" | "modelName">;
   /**
    * For an ACP agent whose session takes no other folders: when it asks to read files in the run's
    * other folders and the skills folder, or to change files in the other folders, that is allowed (see
@@ -1375,6 +1378,139 @@ export function parseMinimaxModels(options: AcpConfigOption[] | undefined): CliM
 }
 
 /**
+ * The access DeepSeek Harness runs with. It is a developer preview without a security audit (its
+ * SAFETY.md says so, and warns its sandbox and approvals guarantee nothing), so Myrel never runs it
+ * without its sandbox: auto and full run as edit, where its sandbox lets commands and edits write
+ * only in the folder and what would step outside is declined.
+ */
+export function dshAccess(access: Access): Access {
+  return access === "read" ? "read" : "edit";
+}
+
+/**
+ * What DeepSeek Harness is told. Nobody can answer its approval questions mid-run, so they are
+ * declined; its sandbox (read-only, or writes only in the folder) holds either way.
+ */
+const DSH_LIMITED: Record<"read" | "edit", string> = {
+  read: "(myrel-runner: this run may only read. Its sandbox is read-only, and steps that need approval are declined. Do not try to change files; answer with Myrel's tools.)",
+  edit: "(myrel-runner: in this run commands and edits may write only inside this folder, and steps the sandbox does not allow on its own (such as writing outside this folder) are declined. Read and edit the files here and use Myrel's tools. If a blocked step is essential, say so in a reply: DeepSeek Harness is an experimental CLI in Myrel and never runs with more than edit access.)",
+};
+
+/**
+ * The model option's value DeepSeek Harness takes for a model Myrel lists as "provider/model": the
+ * JSON pair it uses as the value (see dshModelId).
+ */
+export function dshModelValue(id: string): string | undefined {
+  const cut = id.indexOf("/");
+  return cut > 0 && cut < id.length - 1 ? JSON.stringify([id.slice(0, cut), id.slice(cut + 1)]) : undefined;
+}
+
+/** A model option's value, `["provider","model"]` in JSON, as "provider/model"; undefined for anything else. */
+export function dshModelId(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  let pair: unknown;
+  try {
+    pair = JSON.parse(value);
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(pair) || pair.length !== 2) return undefined;
+  const [provider, model] = pair as unknown[];
+  if (typeof provider !== "string" || typeof model !== "string" || provider.includes("/")) return undefined;
+  const id = `${provider}/${model}`;
+  return safeModelArg(provider) && safeModelArg(id) ? id : undefined;
+}
+
+/**
+ * The command of a connector started on this computer, as a full path: DeepSeek Harness refuses a
+ * session whose stdio MCP server's command is not absolute. Undefined when it is not on the PATH.
+ */
+async function absoluteCommand(command: string): Promise<string | undefined> {
+  if (isAbsolute(command)) return command;
+  if (command.includes("/") || command.includes("\\")) return undefined;
+  const exts = process.platform === "win32" ? ["", ...(process.env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean)] : [""];
+  for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+    if (!dir) continue;
+    for (const ext of exts) {
+      const candidate = join(dir, command + ext);
+      if (await fileAccess(candidate, constants.X_OK).then(() => stat(candidate).then((s) => s.isFile()), () => false)) return candidate;
+    }
+  }
+  return undefined;
+}
+
+const dsh: CliAdapter = {
+  id: "dsh",
+  bin: "dsh",
+  // Its ACP profile (dsh-acp-app) takes MCP servers per session; its headless profile only from its own config.
+  args: ({ extra = [] }) => ["--profile", "acp", ...extra],
+  acp: (access, model) => {
+    const value = model?.model ? dshModelValue(model.model) : undefined;
+    return {
+      // It has no session modes: the sandbox mode goes in its environment (see env). What it asks
+      // about is declined (allow never holds: no full access), except the run's own MCP tools.
+      allow: false,
+      // Its MCP tools are mcp__<server>__<tool>; a permission request names only the tool call.
+      serverTools: (server) => `mcp__${server}__`,
+      config: [
+        ...(value ? [{ id: "model", value }] : []),
+        // Its efforts are the model's own; "" would be the provider's default, which is what no effort means.
+        ...(model?.effort ? [{ id: "reasoning_effort", value: model.effort }] : []),
+      ],
+      modelName: dshModelId,
+    };
+  },
+  // Its sandbox mode for the run, whatever the person's own environment says: read-only for read,
+  // workspace-write (writes only in the folder) for everything else, never danger-full-access. The
+  // sandbox covers file writes, not the network.
+  env: (access) => ({ DSH_PERMISSION_MODE: dshAccess(access) === "read" ? "read-only" : "workspace-write" }),
+  input: (prompt, access) => `${prompt}\n\n${DSH_LIMITED[dshAccess(access) === "read" ? "read" : "edit"]}`,
+  agent: async (mcp) => {
+    // A connector whose command is not found would fail the whole session, so it is left out.
+    const servers = await Promise.all(
+      acpServers(mcp).map(async (s) => {
+        if ("type" in s) return s;
+        const command = await absoluteCommand(s.command);
+        return command ? { ...s, command } : null;
+      }),
+    );
+    return { args: [], mcpServers: servers.filter((s): s is AcpMcpServer => s !== null) };
+  },
+  line: (line, state) => state.acp?.receive(line),
+  // `dsh --version` prints its bare version; the distributed shell also called dsh prints a banner.
+  isMine: (version) => /^v?\d+\.\d+/.test(version),
+  // Its models come with a new ACP session (nothing is spent; it needs its credentials set up).
+  models: async () => parseDshModels(await acpSessionOptions("dsh", ["--profile", "acp"])),
+  // No subagents: its subagent tool returns at once and the child's work is not reported over ACP,
+  // so a subagent shows as the step that started it.
+};
+
+/**
+ * DeepSeek Harness's models, from the model option of a new ACP session: grouped by provider, each a
+ * JSON pair of provider and model, listed as "provider/model". Reasoning efforts come only for the
+ * session's current model (its reasoning_effort option); "" there is the provider's default, left out.
+ */
+export function parseDshModels(options: AcpConfigOption[] | undefined): CliModel[] | undefined {
+  const model = options?.find((o) => o.id === "model");
+  if (!model || !Array.isArray(model.options)) return undefined;
+  const effortOption = options?.find((o) => o.id === "reasoning_effort");
+  const efforts = (effortOption?.options ?? [])
+    .map((o) => o?.value)
+    .filter((e): e is string => typeof e === "string" && !!e && e.length <= 20 && safeModelArg(e))
+    .slice(0, 10);
+  const choices = model.options.flatMap((o) => (Array.isArray(o?.options) ? (o.options as typeof model.options) : [o]));
+  const seen = new Set<string>();
+  const list = choices.flatMap((o) => {
+    const id = dshModelId(o?.value);
+    if (!id || seen.has(id)) return [];
+    seen.add(id);
+    const name = typeof o.name === "string" && o.name ? o.name.slice(0, 200) : id;
+    return [{ id, name, efforts: o.value === model.currentValue ? efforts : [] }];
+  });
+  return list.length ? list.slice(0, 100) : undefined;
+}
+
+/**
  * `kimi provider list --json`: the model aliases the person set up or got with their login, with the
  * thinking levels each takes. The providers next to them (with their keys) are left alone.
  */
@@ -1397,7 +1533,7 @@ export function parseKimiModels(json: string): CliModel[] | undefined {
   }
 }
 
-export const ADAPTERS: Record<CliId, CliAdapter> = { claude, codex, antigravity, opencode, hermes, cursor, muse, kimi, qwen, minimax };
+export const ADAPTERS: Record<CliId, CliAdapter> = { claude, codex, antigravity, opencode, hermes, cursor, muse, kimi, qwen, minimax, dsh };
 
 /** How long `<bin> --version` may take: a first start on Windows, behind a virus scan, can be slow. */
 const VERSION_TIMEOUT = process.platform === "win32" ? 30_000 : 10_000;
