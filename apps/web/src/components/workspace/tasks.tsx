@@ -7,6 +7,7 @@ import {
   CircleCheck,
   CircleSlash,
   ExternalLink,
+  FoldVertical,
   GitPullRequest,
   LoaderCircle,
   Square,
@@ -399,6 +400,7 @@ function TerminalRow({ line, first, time }: { line: TerminalLine; first: boolean
   const t = useT();
   const [open, setOpen] = useState(false);
   if (line.agent?.state) return <AgentRow line={line} first={first} time={time} />;
+  if (line.compacted) return <CompactionRow line={line} first={first} />;
   const agent = line.agent;
   const step = line.tool ? line.text.replace(/^→ /, "") : null;
   const command = step?.startsWith("$ ") ? unwrapShell(step.slice(2)) : null;
@@ -430,6 +432,19 @@ function TerminalRow({ line, first, time }: { line: TerminalLine; first: boolean
       <span className="whitespace-nowrap pl-2 text-right tabular-nums text-subtle" title={time ? t("tasks.stepTime") : undefined}>
         {time ?? ""}
       </span>
+    </div>
+  );
+}
+
+/** The CLI compacted its context: one quiet line, with the size it started from when known. */
+function CompactionRow({ line, first }: { line: TerminalLine; first: boolean }) {
+  const t = useT();
+  const format = useFormat();
+  const tokens = line.compacted?.tokens;
+  return (
+    <div className={`grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2 text-subtle ${first ? "" : "mt-2"}`} title={t("tasks.compactedHint")}>
+      <FoldVertical size={12} aria-hidden="true" className="flex-none" />
+      <span className="font-sans text-[12px]">{tokens ? t("tasks.compactedFrom", { tokens: format.tokens(tokens) }) : t("tasks.compacted")}</span>
     </div>
   );
 }

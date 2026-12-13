@@ -130,6 +130,11 @@ export const projects = sqliteTable("projects", {
   taskTarget: text("task_target").notNull().default("auto"),
   /** The CLI cloud turns run with (CloudCli in @myrel/protocol); null = OpenCode. */
   cloudCli: text("cloud_cli"),
+  /**
+   * What the cloud sandbox may reach on the Internet: JSON { hosts } (CloudNetwork "limited" in
+   * @myrel/protocol: only the default hosts and these); null = everything, as always.
+   */
+  cloudNetwork: text("cloud_network"),
   /** Interface work gets a visual check by a separate evaluator thread before its pull request (off by default). */
   visualCheck: integer("visual_check", { mode: "boolean" }).notNull().default(false),
   /** The CLIs that may judge its visual checks, JSON CheckModels in @myrel/protocol; null: the person's own list, else any other CLI. */

@@ -195,6 +195,62 @@ export const UpkeepInput = z.discriminatedUnion("mode", [
 ]);
 export type UpkeepInput = z.infer<typeof UpkeepInput>;
 
+/**
+ * A host the cloud sandbox may reach in limited network mode: a host name, or `*.` and a domain for
+ * its subdomains. Lower case, no scheme, port or path.
+ */
+export const CloudHost = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .max(253)
+  .regex(/^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/, "A host name such as api.example.com or *.example.com");
+
+/**
+ * What a cloud turn's sandbox may reach on the Internet. open: anything, as always. limited: only
+ * HTTP and HTTPS to the hosts coding needs (GitHub, the package registries, this Myrel server; see
+ * DEFAULT_CLOUD_HOSTS) and `hosts`; everything else is refused and shows in the turn's terminal.
+ */
+export const CloudNetwork = z.discriminatedUnion("mode", [
+  z.object({ mode: z.literal("open") }),
+  z.object({ mode: z.literal("limited"), hosts: z.array(CloudHost).max(100) }),
+]);
+export type CloudNetwork = z.infer<typeof CloudNetwork>;
+
+/** The hosts a limited cloud sandbox can always reach, besides the Myrel server itself. */
+export const DEFAULT_CLOUD_HOSTS: readonly string[] = [
+  "github.com",
+  "*.github.com",
+  "*.githubusercontent.com",
+  "registry.npmjs.org",
+  "*.npmjs.org",
+  "registry.yarnpkg.com",
+  "pypi.org",
+  "files.pythonhosted.org",
+  "crates.io",
+  "*.crates.io",
+  "proxy.golang.org",
+  "sum.golang.org",
+  "models.dev",
+];
+
+/** Whether `host` is one of `allowed` (exact, or under a `*.` entry's domain). */
+export function cloudHostAllowed(host: string, allowed: readonly string[]): boolean {
+  const h = host.toLowerCase().replace(/\.$/, "");
+  return allowed.some((a) => (a.startsWith("*.") ? h.endsWith(a.slice(1)) : h === a));
+}
+
+/** Hosts typed one per line (or separated by spaces or commas): the hosts, or the entries that are not one. */
+export function parseCloudHosts(text: string): { hosts: string[] } | { invalid: string[] } {
+  const entries = text
+    .split(/[\s,]+/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const invalid = entries.filter((l) => !CloudHost.safeParse(l).success);
+  if (invalid.length) return { invalid };
+  return { hosts: [...new Set(entries.map((l) => CloudHost.parse(l)))] };
+}
+
 export const ProjectSettings = z.object({
   name: z.string(),
   provider: ProviderId.nullable(),
@@ -206,6 +262,8 @@ export const ProjectSettings = z.object({
   color: ProjectColor.nullable().default(null),
   /** Older servers never send it. */
   cloudCli: CloudCli.default("opencode"),
+  /** What the cloud sandbox may reach on the Internet. Older servers never send it. */
+  cloudNetwork: CloudNetwork.catch({ mode: "open" }).default({ mode: "open" }),
   /** Older servers never send it. */
   cliModels: CliModelDefaults.default({}),
   /**
@@ -263,6 +321,7 @@ export const UpdateProjectSettingsInput = z.object({
   icon: ProjectIcon.nullable().optional(),
   color: ProjectColor.nullable().optional(),
   cloudCli: CloudCli.optional(),
+  cloudNetwork: CloudNetwork.optional(),
   /** Replaces the defaults of the CLIs it names; a CLI with both null goes back to its own default. */
   cliModels: CliModelDefaults.optional(),
   visualCheck: z.boolean().optional(),

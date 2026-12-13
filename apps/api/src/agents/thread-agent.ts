@@ -29,6 +29,7 @@ import {
   type ProjectWorkspace,
   type RunnerFeature,
   type LineAgent,
+  type LineCompaction,
   type MarkMemoryInput,
   type Message,
   type MessageStats,
@@ -156,6 +157,7 @@ import { type ResearchState, researchTools } from "../research/research";
 import { answerResearch, pollResearch, type ResearchHost, readResearch, requestResearch, stopResearch } from "../research/thread";
 import { handleMcp, type ModelCallReport, type Tool, tool } from "../llm";
 import { getWorkspace, projectFolderMode, runnerBrowser, runnerHasFeature, setWorkspaceFolder, workspaceClis } from "../runners";
+import { projectCloudNetwork } from "../sandbox/egress";
 import { cloudHarness, localBackend, localCanceller, localGithubToken, ownsComputer, projectCloudCli, projectGithubSecrets, sandboxBackend, type TaskPlace, taskGithubTokens, taskPlace } from "../sandbox/backend";
 import { readWorkspace, threadWorkspace, type WorkspaceView } from "../sandbox/workspace";
 import { markSandboxActive, recordSandboxRun, recordTaskUsage, recordTurn, taskCostMicros, taskRuntime, turnFigures, type TurnRow } from "../usage";
@@ -415,7 +417,7 @@ type PendingQuestion = {
  */
 type QuestionSet = { context?: string; questions: PendingQuestion[] };
 
-type LogRow = { stream: TerminalLine["stream"]; text: string; at: number | null; ms: number | null; tool: number | null; agent: string | null };
+type LogRow = { stream: TerminalLine["stream"]; text: string; at: number | null; ms: number | null; tool: number | null; agent: string | null; compacted: string | null };
 
 /** Terminal lines kept per task; older ones are dropped. */
 const MAX_LOG_LINES = 2000;
@@ -489,7 +491,8 @@ export class ThreadAgent extends Agent<Env> {
       at INTEGER,
       ms INTEGER,
       tool INTEGER,
-      agent TEXT
+      agent TEXT,
+      compacted TEXT
     )`;
     this.migrateLogTimes();
     this.sql`CREATE TABLE IF NOT EXISTS github_events (
@@ -788,7 +791,8 @@ export class ThreadAgent extends Agent<Env> {
     if (place.kind === "wait") return this.waitForComputer(place.runnerName);
     // The container takes the longest to be ready, so it starts while the turn is put together.
     if (place.kind === "cloud" && this.env.SANDBOX && (await canUseSandbox(this.env, projectId)).ok) {
-      this.ctx.waitUntil(this.env.SANDBOX.getByName(threadId).warm().catch((err) => console.warn("sandbox warm-up failed", err)));
+      const sandbox = this.env.SANDBOX.getByName(threadId);
+      this.ctx.waitUntil(projectCloudNetwork(this.env, projectId).then((network) => sandbox.warm(threadId, network)).catch((err) => console.warn("sandbox warm-up failed", err)));
     }
     // Runners before 0.5.0 can host only Claude Code as the agent.
     const needs = place.kind === "local" && place.workspace.cli !== "claude" ? "agent-clis" : "agent";
@@ -872,9 +876,11 @@ export class ThreadAgent extends Agent<Env> {
     // What a resumed CLI session got on its last turn: it holds those sections already.
     const seen = JSON.parse(this.getMeta("agent_prompt_seen") ?? "null") as { task: string; hashes: string[] } | null;
     const unchanged = unchangedSections(seen && seen.task === this.getMeta("agent_last_task") ? seen.hashes : []);
+    // Unless the CLI compacted that session since: its summary may have lost them (see taskEvents).
+    const compacted = this.getMeta("cli_compacted") === "1";
     await this.startAgentTurn({
       prompt: (budget, measure) => threadPrompt({ ...promptInput, ...note, budget, measure }),
-      followUp: { prompt: (budget) => threadPrompt({ ...promptInput, followUp: true, ...note, lasting: unchanged.lasting, budget }), unchanged },
+      followUp: { prompt: (budget) => threadPrompt({ ...promptInput, followUp: true, ...note, lasting: unchanged.lasting, budget }), unchanged, compacted },
       requester,
       place,
       timezone: ctx.defaultTimezone,
@@ -994,7 +1000,15 @@ export class ThreadAgent extends Agent<Env> {
      * The same, with only what is new since the last turn, for a CLI session that continues it:
      * sections it holds unchanged from then are left out (see unchangedSections). Called once.
      */
-    followUp: { prompt: (budget: number) => string; unchanged: ReturnType<typeof unchangedSections> };
+    followUp: {
+      prompt: (budget: number) => string;
+      unchanged: ReturnType<typeof unchangedSections>;
+      /**
+       * The CLI compacted the session since its last turn, so the session may no longer hold what
+       * only a full prompt carries (instructions, memory, brief, the thread so far): it gets the full one.
+       */
+      compacted?: boolean;
+    };
     place: Exclude<TaskPlace, { kind: "error" | "wait" }>;
     timezone: string;
     language: string;
@@ -1115,12 +1129,15 @@ export class ThreadAgent extends Agent<Env> {
               : { transport: "stdio", name: c.name, command: c.command!, args: c.args ?? [], env: await readSecrets(this.env, { id: c.id, secret: c.secret }) },
           ),
         );
-        const { unchanged } = input.followUp;
+        const { unchanged, compacted } = input.followUp;
         // Budgeted as if the instructions were sent again, which they are when they changed.
         const short = agentPrompt(agentPlace, input.followUp.prompt(budget(agentPlace) - UNCHANGED_NOTE.length - 2), infos, skills, unchanged.lasting);
         // A session that resumes holds this turn's sections from now on: fitting leaves out only messages and notes.
         this.setMeta("agent_prompt_seen", JSON.stringify({ task: taskId, hashes: unchanged.hashes }));
-        const resume = previousTask ? { after: previousTask, prompt: unchanged.left() ? `${UNCHANGED_NOTE}\n\n${short}` : short } : undefined;
+        // A session that compacted since gets the full prompt, as one that does not continue the last
+        // turn does: without `resume` the runner sends `prompt` (still resuming the CLI's session).
+        this.deleteMeta("cli_compacted");
+        const resume = previousTask && !compacted ? { after: previousTask, prompt: unchanged.left() ? `${UNCHANGED_NOTE}\n\n${short}` : short } : undefined;
         const agent = {
           mcpPath,
           token,
@@ -1196,7 +1213,7 @@ export class ThreadAgent extends Agent<Env> {
         ]);
         Object.assign(secrets, github);
         if (files.length) secrets.MYREL_FILES = JSON.stringify(files);
-        const backend = sandboxBackend(this.env, threadId, input.requester ?? "");
+        const backend = sandboxBackend(this.env, threadId, input.requester ?? "", await projectCloudNetwork(this.env, projectId));
         const unavailable = backend.unavailable(spec);
         if (unavailable) throw new Error(unavailable);
         if (workspace) {
@@ -3521,10 +3538,16 @@ export class ThreadAgent extends Agent<Env> {
       else if (e.type === "tool") lines.push({ stream: "system", text: `→ ${e.title}`, at, tool: true, ...ms(e.ms), ...agent });
       else if (e.type === "phase" && e.state === "failed") lines.push({ stream: "stderr", text: e.detail ?? `${e.phase} failed`, at });
       else if (e.type === "pr") lines.push({ stream: "system", text: `Pull request: ${e.url}`, at });
+      else if (e.type === "compacted") {
+        const { type: _t, ...compacted } = e;
+        lines.push({ stream: "system", text: compactionText(compacted), at, compacted });
+        // Its summary may have dropped what only the session's first prompt held: the next turn sends it all again.
+        if (spec.agent) this.setMeta("cli_compacted", "1");
+      }
     }
     for (const l of lines) {
-      this.sql`INSERT INTO task_log (task_id, stream, text, at, ms, tool, agent)
-        VALUES (${taskId}, ${l.stream}, ${l.text}, ${l.at ?? null}, ${l.ms ?? null}, ${l.tool ? 1 : null}, ${l.agent ? JSON.stringify(l.agent) : null})`;
+      this.sql`INSERT INTO task_log (task_id, stream, text, at, ms, tool, agent, compacted)
+        VALUES (${taskId}, ${l.stream}, ${l.text}, ${l.at ?? null}, ${l.ms ?? null}, ${l.tool ? 1 : null}, ${l.agent ? JSON.stringify(l.agent) : null}, ${l.compacted ? JSON.stringify(l.compacted) : null})`;
     }
     if (lines.length) {
       this.sql`DELETE FROM task_log WHERE task_id = ${taskId} AND id <= (
@@ -4203,7 +4226,7 @@ export class ThreadAgent extends Agent<Env> {
   }
 
   private taskLog(taskId: string, limit = MAX_LOG_LINES): TerminalLine[] {
-    return this.sql<LogRow>`SELECT stream, text, at, ms, tool, agent FROM task_log WHERE task_id = ${taskId} ORDER BY id DESC LIMIT ${limit}`
+    return this.sql<LogRow>`SELECT stream, text, at, ms, tool, agent, compacted FROM task_log WHERE task_id = ${taskId} ORDER BY id DESC LIMIT ${limit}`
       .reverse()
       .map((r) => ({
         stream: r.stream,
@@ -4212,6 +4235,7 @@ export class ThreadAgent extends Agent<Env> {
         ...(r.ms !== null && { ms: r.ms }),
         ...(r.tool && { tool: true }),
         ...(r.agent && { agent: JSON.parse(r.agent) as LineAgent }),
+        ...(r.compacted && { compacted: JSON.parse(r.compacted) as LineCompaction }),
       }));
   }
 
@@ -4235,13 +4259,14 @@ export class ThreadAgent extends Agent<Env> {
    * Threads that ran tasks on a person's computer before tasks were unified
    * kept them in an older `tasks` table. Moves them into the current one.
    */
-  /** Terminal lines got their time, duration, tool flag and subagent later; older threads gain the columns. */
+  /** Terminal lines got their time, duration, tool flag, subagent and compaction later; older threads gain the columns. */
   private migrateLogTimes() {
     const columns = new Set(this.sql<{ name: string }>`PRAGMA table_info(task_log)`.map((c) => c.name));
     if (!columns.has("at")) this.sql`ALTER TABLE task_log ADD COLUMN at INTEGER`;
     if (!columns.has("ms")) this.sql`ALTER TABLE task_log ADD COLUMN ms INTEGER`;
     if (!columns.has("tool")) this.sql`ALTER TABLE task_log ADD COLUMN tool INTEGER`;
     if (!columns.has("agent")) this.sql`ALTER TABLE task_log ADD COLUMN agent TEXT`;
+    if (!columns.has("compacted")) this.sql`ALTER TABLE task_log ADD COLUMN compacted TEXT`;
   }
 
   private migrateLocalTasks() {
@@ -4290,6 +4315,16 @@ export class ThreadAgent extends Agent<Env> {
     this.sql`INSERT INTO meta (key, value) VALUES (${key}, ${value})
       ON CONFLICT(key) DO UPDATE SET value = excluded.value`;
   }
+}
+
+/**
+ * A compaction line's text in English, for clients that do not know `compacted` and show the text
+ * (newer ones word it in the person's language).
+ */
+export function compactionText(c: LineCompaction): string {
+  if (!c.tokens) return "Context compacted";
+  const size = c.tokens >= 1000 ? `${Math.round(c.tokens / 1000)}k` : String(c.tokens);
+  return `Context compacted from ${size} tokens`;
 }
 
 /** A short result message for a task the agent did not report on itself, in the task's language. */

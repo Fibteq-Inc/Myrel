@@ -62,6 +62,10 @@ export class AppServerTurn {
   private readonly steering = new Set<(ok: boolean) => void>();
   /** The files each file change is about, for its approval, which names only the change. */
   private readonly changes = new Map<string, string[]>();
+  /** Tokens in the session's context after its latest model call: what a compaction starts from. */
+  private context = 0;
+  /** Compactions under way, by item id, with the context's size when each started. */
+  private readonly compacting = new Map<string, number>();
 
   constructor(
     private readonly io: { write(line: string): void; end(): void },
@@ -179,13 +183,15 @@ export class AppServerTurn {
     if (method === "thread/tokenUsage/updated") {
       const last = obj(obj(p.tokenUsage).last);
       agentUsage(this.state, agent, count(last.inputTokens) + count(last.outputTokens));
-      return this.addUsage(p);
+      return this.addUsage(p, agent);
     }
   }
 
-  private addUsage(p: Obj) {
+  private addUsage(p: Obj, agent?: string) {
     // `last` is one model call; `total` also holds the session's earlier turns.
     const last = obj(obj(p.tokenUsage).last);
+    // What the call read and wrote is what the context holds now (as Codex's own context gauge counts it).
+    if (!agent) this.context = count(last.totalTokens) || count(last.inputTokens) + count(last.outputTokens);
     const u: RunUsage = (this.state.usage ??= { inputTokens: 0, outputTokens: 0 });
     u.inputTokens += count(last.inputTokens);
     u.outputTokens += count(last.outputTokens);
@@ -225,6 +231,17 @@ export class AppServerTurn {
       }
       case "collabAgentToolCall":
         return this.collab(method, item);
+      case "contextCompaction": {
+        // A subagent's own context is not the agent's session.
+        if (agent) return;
+        const id = str(item.id) ?? "";
+        if (method === "item/started") return void this.compacting.set(id, this.context);
+        const tokens = this.compacting.get(id) ?? this.context;
+        this.compacting.delete(id);
+        // Myrel never asks the app server to compact (thread/compact/start), so Codex did it by itself.
+        (this.state.compactions ??= []).push({ trigger: "auto", ...(tokens > 0 && { tokens }) });
+        return;
+      }
       case "subAgentActivity": {
         const id = str(item.agentThreadId);
         if (!id) return;

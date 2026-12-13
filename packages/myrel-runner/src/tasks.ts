@@ -371,6 +371,8 @@ export class TaskRunner {
       for (const note of state.agentNotes?.splice(0) ?? []) {
         this.send({ type: "task.progress", taskId: task.taskId, text: note.text, agent: note.agent, ...(note.ms !== undefined && { ms: note.ms }) });
       }
+      // The CLI compacting its context: no text, so a server that does not know it skips the frame.
+      for (const compacted of state.compactions?.splice(0) ?? []) this.send({ type: "task.progress", taskId: task.taskId, text: "", compacted });
       const u = usage();
       const usageKey = u ? JSON.stringify(u) : "";
       const textChanged = !!state.progress && state.progress !== sentProgress;
@@ -421,7 +423,7 @@ export class TaskRunner {
       }
       // New usage goes at once, so a reply the agent sends right after can count it.
       const u = usage();
-      if (Date.now() - lastProgress >= PROGRESS_EVERY_MS || (u && JSON.stringify(u) !== sentUsage) || state.agentNotes?.length || state.lines?.length) flushProgress();
+      if (Date.now() - lastProgress >= PROGRESS_EVERY_MS || (u && JSON.stringify(u) !== sentUsage) || state.agentNotes?.length || state.lines?.length || state.compactions?.length) flushProgress();
     });
     child.stderr!.setEncoding("utf8");
     child.stderr!.on("data", (chunk: string) => {

@@ -1,5 +1,5 @@
 import { createDb, schema } from "@myrel/db";
-import { type AgentStart, CLI_NAMES, CLOUD_RUNNER, CliId, CloudCli, type ProjectWorkspace, type TaskGithub, type TaskModel, TaskTarget, type ThreadRunner } from "@myrel/protocol";
+import { type AgentStart, CLI_NAMES, CLOUD_RUNNER, CliId, CloudCli, type CloudNetwork, type ProjectWorkspace, type TaskGithub, type TaskModel, TaskTarget, type ThreadRunner } from "@myrel/protocol";
 import { claudeModel, type ModelConfig, type RunnerBackend, type TaskSpec } from "@myrel/runner-core";
 import { getAgentByName } from "agents";
 import { eq } from "drizzle-orm";
@@ -7,8 +7,11 @@ import { freshInstallationToken, GithubError, githubConfigured, installationRepo
 import { listProjectRepos, repoWritable } from "../github/store";
 import { getWorkspace, isRunnerReconnecting, listWorkspaces, runnerHasFeature, workspaceClis } from "../runners";
 
-/** The cloud backend: the thread's own container (see sandbox.ts), for a task that works for `principal`. */
-export function sandboxBackend(env: Env, threadId: string, principal = ""): RunnerBackend {
+/**
+ * The cloud backend: the thread's own container (see sandbox.ts), for a task that works for `principal`,
+ * with the project's Internet access (`network`, ProjectSettings.cloudNetwork).
+ */
+export function sandboxBackend(env: Env, threadId: string, principal = "", network?: CloudNetwork): RunnerBackend {
   return {
     id: "sandbox",
     unavailable: () =>
@@ -16,7 +19,7 @@ export function sandboxBackend(env: Env, threadId: string, principal = ""): Runn
         ? null
         : "This server has no sandbox. Its admin needs to enable Cloudflare Containers (the SANDBOX binding).",
     start: async (spec: TaskSpec, secrets: Record<string, string>) => {
-      await env.SANDBOX!.getByName(threadId).run({ threadId, spec, secrets, principal });
+      await env.SANDBOX!.getByName(threadId).run({ threadId, spec, secrets, principal, ...(network && { network }) });
     },
     cancel: async (taskId: string) => {
       await env.SANDBOX?.getByName(threadId).cancel(taskId);
