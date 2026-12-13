@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunnerToServer } from "@myrel/protocol";
@@ -239,6 +239,28 @@ describe("ACP turn with the run's folders", () => {
     ask(8, "execute");
     expect(picked()).toBe("deny");
     ask(9, "read", "docs/a.md");
+    expect(picked()).toBe("deny");
+  });
+
+  it("never allows changing a repository's git folder, or a file through a symlink that leads out", async () => {
+    const root = await mkdtemp(join(tmpdir(), "myrel-acp-"));
+    const docs = join(root, "docs");
+    await mkdir(join(docs, ".git", "hooks"), { recursive: true });
+    await mkdir(join(root, "elsewhere"));
+    await symlink(join(root, "elsewhere"), join(docs, "out"));
+    const { t, sent } = turn({ folders: { read: [], write: [docs] } });
+    const ask = (id: number, kind: string, path: string) =>
+      t.receive(JSON.stringify({ jsonrpc: "2.0", id, method: "session/request_permission", params: { sessionId: "s1", options, toolCall: { kind, locations: [{ path }] } } }));
+    const picked = () => (sent.at(-1)!.result as { outcome: { optionId: string } }).outcome.optionId;
+    ask(1, "edit", join(docs, "new.md"));
+    expect(picked()).toBe("allow-once");
+    ask(2, "edit", join(docs, ".git", "config"));
+    expect(picked()).toBe("deny");
+    ask(3, "edit", join(docs, "sub", ".git", "hooks", "pre-commit"));
+    expect(picked()).toBe("deny");
+    ask(4, "read", join(docs, ".git", "config"));
+    expect(picked()).toBe("allow-once");
+    ask(5, "edit", join(docs, "out", "a.sh"));
     expect(picked()).toBe("deny");
   });
 
