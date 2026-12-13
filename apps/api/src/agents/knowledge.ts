@@ -226,6 +226,48 @@ export class KnowledgeStore {
     return existed;
   }
 
+  /**
+   * Moves (renames) a file, or a folder with everything in it, keeping who wrote each file and when:
+   * the content did not change. R2 has no rename, so the bytes are copied and the old keys deleted.
+   * Nothing moves when the new name is taken by a file or a folder.
+   */
+  async moveFiles(from: string, to: string): Promise<{ moved: ProjectFile[] } | { error: MoveError }> {
+    if (from === to) return { error: "same" };
+    if (to.startsWith(`${from}/`)) return { error: "into_itself" };
+    const file = this.getFile(from);
+    const files = file ? [file] : this.listFiles(`${from}/`);
+    if (files.length === 0) return { error: "not_found" };
+    if (this.getFile(to) || this.listFiles(`${to}/`).length > 0) return { error: "exists" };
+    const bucket = this.requireBucket();
+    const projectId = this.projectId();
+    const moved: string[] = [];
+    for (const f of files) {
+      const next = to + f.path.slice(from.length);
+      const object = await bucket.get(fileKey(projectId, f.path));
+      if (object) {
+        await bucket.put(fileKey(projectId, next), await object.arrayBuffer(), { httpMetadata: object.httpMetadata });
+        await bucket.delete(fileKey(projectId, f.path));
+      }
+      this.sql`UPDATE files SET path = ${next} WHERE path = ${f.path}`;
+      moved.push(next);
+    }
+    this.changed("files");
+    return { moved: moved.map((path) => this.getFile(path)!) };
+  }
+
+  /** Deletes a folder and every file in it; returns how many files went. */
+  async deleteFolder(folder: string): Promise<number> {
+    const files = this.listFiles(`${folder}/`);
+    if (files.length === 0) return 0;
+    const projectId = this.projectId();
+    const keys = files.map((f) => fileKey(projectId, f.path));
+    // R2 deletes up to 1000 keys per call.
+    for (let i = 0; i < keys.length; i += 1000) await this.requireBucket().delete(keys.slice(i, i + 1000));
+    for (const f of files) this.sql`DELETE FROM files WHERE path = ${f.path}`;
+    this.changed("files");
+    return files.length;
+  }
+
   async writeText(path: string, content: string, by: Author): Promise<ProjectFile> {
     const bytes = new TextEncoder().encode(content);
     if (bytes.byteLength > MAX_FILE_SIZE) throw new Error("File is too large.");
@@ -286,6 +328,9 @@ export class KnowledgeStore {
   }
 }
 
+/** Why a move did not happen. */
+export type MoveError = "not_found" | "exists" | "same" | "into_itself";
+
 /** A fresh path in the uploads folder for a file named `name`. */
 export function uploadPath(name: string): string {
   const clean =
@@ -322,7 +367,26 @@ const TYPES: Record<string, string> = {
   jpeg: "image/jpeg",
   gif: "image/gif",
   webp: "image/webp",
+  avif: "image/avif",
+  bmp: "image/bmp",
+  ico: "image/x-icon",
   pdf: "application/pdf",
+  // Media, so files an agent uploads with curl play in the preview.
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  webm: "video/webm",
+  mov: "video/quicktime",
+  mp3: "audio/mpeg",
+  m4a: "audio/mp4",
+  aac: "audio/aac",
+  wav: "audio/wav",
+  ogg: "audio/ogg",
+  oga: "audio/ogg",
+  opus: "audio/ogg",
+  flac: "audio/flac",
+  vtt: "text/vtt",
+  srt: "text/plain",
+  zip: "application/zip",
   // Code that browsers upload as octet-stream still opens as text.
   sql: "text/plain",
   sh: "text/plain",

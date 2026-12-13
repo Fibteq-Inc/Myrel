@@ -147,6 +147,55 @@ describe("project knowledge API", () => {
 });
 
 describe("agents and project knowledge", () => {
+  it("moves and renames files and folders, and deletes folders", async () => {
+    const { token, base } = await setup();
+    const put = (path: string, body: string) => api(`${base}/files/content?path=${encodeURIComponent(path)}`, { token, method: "PUT", body });
+    const list = async () => ((await (await api(`${base}/files`, { token })).json()) as { files: ProjectFile[] }).files.map((f) => f.path);
+    const move = (from: string, to: string) => api(`${base}/files/move`, { token, method: "POST", body: JSON.stringify({ from, to }) });
+    await put("notes/a.md", "A");
+    await put("notes/deep/b.md", "B");
+    await put("other.md", "O");
+
+    // A file gets a new name and keeps its bytes.
+    let res = await move("notes/a.md", "notes/renamed.md");
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { files: ProjectFile[] }).files.map((f) => f.path)).toEqual(["notes/renamed.md"]);
+    expect(await (await api(`${base}/files/content?path=notes/renamed.md`, { token })).text()).toBe("A");
+    expect((await api(`${base}/files/content?path=notes/a.md`, { token })).status).toBe(404);
+
+    // A folder moves with everything inside it.
+    expect((await move("notes", "archive/notes")).status).toBe(200);
+    expect(await list()).toEqual(["archive/notes/deep/b.md", "archive/notes/renamed.md", "other.md"]);
+    expect(await (await api(`${base}/files/content?path=archive/notes/deep/b.md`, { token })).text()).toBe("B");
+
+    // Taken names, missing sources and moves into themselves are refused.
+    expect((await move("other.md", "archive/notes/renamed.md")).status).toBe(409);
+    expect((await move("other.md", "archive")).status).toBe(409);
+    expect((await move("missing.md", "x.md")).status).toBe(404);
+    expect((await move("archive", "archive/inner")).status).toBe(400);
+    expect((await move("other.md", "../x.md")).status).toBe(400);
+
+    // Deleting a folder takes its files from the list and from storage.
+    res = await api(`${base}/files/folder?path=archive`, { token, method: "DELETE" });
+    expect(((await res.json()) as { deleted: number }).deleted).toBe(2);
+    expect(await list()).toEqual(["other.md"]);
+    expect((await api(`${base}/files/content?path=archive/notes/deep/b.md`, { token })).status).toBe(404);
+    expect((await api(`${base}/files/folder?path=archive`, { token, method: "DELETE" })).status).toBe(404);
+  });
+
+  it("types media files by their extension", async () => {
+    const { token, base } = await setup();
+    for (const [path, type] of [["clip.mp4", "video/mp4"], ["voice.m4a", "audio/mp4"], ["song.mp3", "audio/mpeg"], ["subs.vtt", "text/vtt; charset=utf-8"]]) {
+      const res = await api(`${base}/files/content?path=${path}`, {
+        token,
+        method: "PUT",
+        body: new Uint8Array([0, 1, 2]),
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+      });
+      expect(((await res.json()) as { file: ProjectFile }).file.contentType).toBe(type);
+    }
+  });
+
   it("shows attachments, instructions and memory to agents, and lets them write files and memory", async () => {
     const seen: FakeRequest[] = [];
     setFakeModel((req) => {

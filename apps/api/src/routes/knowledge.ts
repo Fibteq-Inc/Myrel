@@ -3,6 +3,7 @@ import {
   MarkMemoryInput,
   MAX_FILE_SIZE,
   MemoryName,
+  MoveFileInput,
   normalizeFilePath,
   PutInstructionsInput,
   PutMemoryInput,
@@ -106,6 +107,23 @@ export const knowledgeRoutes = new Hono<AppEnv>()
     await c.env.FILES?.delete(fileKey(c.req.param("id")!, path));
     await project.forgetFile(path);
     return c.json({ ok: true });
+  })
+  // Renames or moves a file, or a folder with what is in it.
+  .post("/:id/files/move", member, async (c) => {
+    const input = MoveFileInput.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return c.json({ error: "invalid_input", issues: input.error.issues }, 400);
+    const from = normalizeFilePath(input.data.from);
+    const to = normalizeFilePath(input.data.to);
+    if (!isValidFilePath(from) || !isValidFilePath(to)) return c.json({ error: "invalid_path" }, 400);
+    const result = await (await agent(c)).moveFiles(from, to);
+    if ("moved" in result) return c.json({ files: result.moved });
+    return c.json({ error: result.error }, result.error === "not_found" ? 404 : result.error === "exists" ? 409 : 400);
+  })
+  .delete("/:id/files/folder", member, async (c) => {
+    const path = queryPath(c);
+    if (!path) return c.json({ error: "invalid_path" }, 400);
+    const deleted = await (await agent(c)).deleteFolder(path);
+    return deleted ? c.json({ deleted }) : c.json({ error: "not_found" }, 404);
   })
   // A file to attach to a message: stored under uploads/ with a fresh name, then sent by path.
   .post("/:id/uploads", member, async (c) => {

@@ -779,6 +779,18 @@ export class ApiClient {
     await this.request(`${projectPath(projectId)}/files/content?path=${encodeURIComponent(path)}`, { method: "DELETE" });
   }
 
+  /** Renames or moves a file, or a folder with everything in it; returns the files at their new paths. */
+  async moveFile(projectId: string, from: string, to: string) {
+    const init = { method: "POST", body: { from, to } };
+    return (await this.request<{ files: ProjectFile[] }>(`${projectPath(projectId)}/files/move`, init)).files;
+  }
+
+  /** Deletes a folder and every file in it. */
+  async deleteFolder(projectId: string, path: string) {
+    const url = `${projectPath(projectId)}/files/folder?path=${encodeURIComponent(path)}`;
+    return (await this.request<{ deleted: number }>(url, { method: "DELETE" })).deleted;
+  }
+
   /** Uploads a file to attach to a message; send its `path` in `message.send`'s attachments. */
   async upload(projectId: string, name: string, body: Blob) {
     const url = `${projectPath(projectId)}/uploads?name=${encodeURIComponent(name)}`;
