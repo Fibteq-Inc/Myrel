@@ -1442,6 +1442,8 @@ async function absoluteCommand(command: string): Promise<string | undefined> {
 const dsh: CliAdapter = {
   id: "dsh",
   bin: "dsh",
+  // No update command of its own (no `update` here, so Devices offers none): it updates with npm,
+  // `npm install -g @deepseek-ai/dsh@latest`.
   // Its ACP profile (dsh-acp-app) takes MCP servers per session; its headless profile only from its own config.
   args: ({ extra = [] }) => ["--profile", "acp", ...extra],
   acp: (access, model) => {

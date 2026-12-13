@@ -99,6 +99,7 @@ Then pick **OpenCode** and a model that starts with `zai-coding-plan/` in **How 
 - Each turn runs its ACP profile (`dsh --profile acp`) in the project's folder. With **Only read** its sandbox is read-only; otherwise it writes only in the project's main folder. Whatever needs approval is declined, since it can't ask you mid-task.
 - The model picker lists the models DeepSeek Harness offers; the effort levels show for its default model.
 - A connector that runs as a command on your computer is left out of the turn when its command isn't on the `PATH`.
+- It has no update command of its own, so Devices shows no **Update** button for it: update it with `npm install -g @deepseek-ai/dsh@latest`.
 
 ## The coordinator on your CLI
 
