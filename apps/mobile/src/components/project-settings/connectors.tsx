@@ -28,6 +28,7 @@ import { Alert, AppState, Pressable, ScrollView, StyleSheet, Switch, Text, View 
 import { useSession } from "../../lib/session";
 import { makeStyles, mono, radius, useColors } from "../../theme";
 import { Option, Sheet } from "../cli-picker";
+import { ConnectorSignIn } from "./connector-sign-in";
 import { Notice, Section } from "../settings-section";
 import { errorMessage, Spinner } from "../ui";
 import {
@@ -537,6 +538,8 @@ function ConnectorDetail({
           </View>
         )}
         {error && <Notice tone="bad">{connectorError(error, t)}</Notice>}
+
+        {c.signIn && <ConnectorSignIn connector={c} projectId={projectId} />}
 
         <ToolApprovals connector={c} projectId={projectId} onChange={replace} />
 

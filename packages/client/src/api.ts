@@ -19,6 +19,8 @@ import type {
   VisualCheckAction,
   ConnectorInputAnswer,
   Connector,
+  ConnectorSignInFinish,
+  ConnectorSignInStarted,
   ConnectSuggestionInput,
   ConnectSuggestionResult,
   CreateApiKeyInput,
@@ -793,6 +795,39 @@ export class ApiClient {
   }
 
   /** A sign-in link for an OAuth connector. */
+  /** Starts a command connector's own sign-in on one of your computers: the link to open, or that it is signed in already. */
+  startConnectorSignIn(id: string, runnerId: string, projectId?: string) {
+    return this.request<ConnectorSignInStarted>(`${this.connectorsPath(projectId)}/${encodeURIComponent(id)}/sign-in`, {
+      method: "POST",
+      body: { runnerId },
+    });
+  }
+
+  /** Whether a command connector's CLI is signed in on that computer; null when it cannot tell. */
+  async checkConnectorSignIn(id: string, runnerId: string, projectId?: string) {
+    return (
+      await this.request<{ signedIn: boolean | null }>(`${this.connectorsPath(projectId)}/${encodeURIComponent(id)}/sign-in/check`, {
+        method: "POST",
+        body: { runnerId },
+      })
+    ).signedIn;
+  }
+
+  /** Finishes the waiting sign-in with the page's code; the code goes to the computer only. */
+  async finishConnectorSignIn(id: string, input: ConnectorSignInFinish, projectId?: string) {
+    return (
+      await this.request<{ signedIn: boolean | null }>(`${this.connectorsPath(projectId)}/${encodeURIComponent(id)}/sign-in/finish`, {
+        method: "POST",
+        body: input,
+      })
+    ).signedIn;
+  }
+
+  cancelConnectorSignIn(id: string, runnerId: string, loginId: string, projectId?: string) {
+    const query = `runnerId=${encodeURIComponent(runnerId)}&loginId=${encodeURIComponent(loginId)}`;
+    return this.request<{ ok: true }>(`${this.connectorsPath(projectId)}/${encodeURIComponent(id)}/sign-in?${query}`, { method: "DELETE" });
+  }
+
   async authorizeConnector(id: string, projectId?: string) {
     return (
       await this.request<{ authorizeUrl: string }>(`${this.connectorsPath(projectId)}/${encodeURIComponent(id)}/authorize`, {

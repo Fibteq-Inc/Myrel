@@ -1,4 +1,4 @@
-import { ApiError } from "@myrel/client";
+import { ApiError, NO_SIGN_IN, type SignInDraft, signInDraft, signInInput, signInProblem } from "@myrel/client";
 import type { MessageKey, Translate } from "@myrel/i18n";
 import { useT } from "@myrel/i18n/react";
 import {
@@ -12,6 +12,8 @@ import {
   type CreateConnectorInput,
   ENV_NAME,
   HEADER_NAME,
+  SIGN_IN_CODE,
+  signInPresetFor,
   type UpdateConnectorInput,
 } from "@myrel/protocol";
 import { keepPreviousData, useInfiniteQuery, useMutation } from "@tanstack/react-query";
@@ -88,6 +90,8 @@ export type Draft = {
   args: string;
   env: Pair[];
   runsOn: ConnectorRunsOn;
+  /** A command's own sign-in commands; all empty for none. */
+  signIn: SignInDraft;
 };
 
 let nextId = 1;
@@ -105,6 +109,7 @@ export function emptyDraft(): Draft {
     args: "",
     env: [],
     runsOn: "both",
+    signIn: NO_SIGN_IN,
   };
 }
 
@@ -151,6 +156,7 @@ export function draftFromConnector(c: Connector): Draft {
     args: c.args.join("\n"),
     env: c.transport === "stdio" ? stored : [],
     runsOn: c.runsOn,
+    signIn: signInDraft(c.signIn),
   };
 }
 
@@ -209,6 +215,8 @@ export function ConnectorForm({
     .split("\n")
     .map((a) => a.trim())
     .filter(Boolean);
+  const signIn = signInInput(d.signIn);
+  const signInError = signInProblem(d.signIn);
 
   const save = useMutation({
     mutationFn: async (): Promise<{ connector?: Connector; signIn?: string }> => {
@@ -221,6 +229,7 @@ export function ConnectorForm({
           input.command = d.command.trim();
           input.args = args;
           input.runsOn = d.runsOn;
+          input.signIn = signIn;
           input.secrets = toMap(d.env);
         }
         return { connector: await api.updateConnector(existing.id, input, projectId) };
@@ -228,7 +237,7 @@ export function ConnectorForm({
       const input: CreateConnectorInput =
         d.transport === "http"
           ? { transport: "http", name: d.name.trim(), url: d.url.trim(), auth: d.auth, headers: oauth ? {} : toMap(d.headers) }
-          : { transport: "stdio", name: d.name.trim(), command: d.command.trim(), args, env: toMap(d.env), runsOn: d.runsOn };
+          : { transport: "stdio", name: d.name.trim(), command: d.command.trim(), args, env: toMap(d.env), runsOn: d.runsOn, signIn };
       const res = await api.createConnector(input, projectId);
       return { connector: res.connector, signIn: res.authorizeUrl };
     },
@@ -238,7 +247,7 @@ export function ConnectorForm({
   const pairs = d.transport === "http" ? (oauth ? [] : d.headers) : d.env;
   const nameRule = d.transport === "http" ? HEADER_NAME : ENV_NAME;
   const badName = pairs.some((p) => p.key.trim() && !nameRule.test(p.key.trim()));
-  const valid = !badName && !!d.name.trim() && (d.transport === "http" ? /^https:\/\/\S+$/.test(d.url.trim()) : !!d.command.trim());
+  const valid = !badName && !!d.name.trim() && (d.transport === "http" ? /^https:\/\/\S+$/.test(d.url.trim()) : !!d.command.trim() && !signInError);
 
   return (
     <FullSheet title={editing ? t("connectors.edit") : t("connectors.addTitle")} onClose={onCancel}>
@@ -320,6 +329,7 @@ export function ConnectorForm({
             <Field label={t("connectors.runsOn")}>
               <Segmented value={d.runsOn} onChange={(v) => set("runsOn", v)} options={RUNS_ON.map((r) => ({ value: r.value, label: t(r.label) }))} />
             </Field>
+            <SignInFields value={d.signIn} preset={signInPresetFor(d.command.trim(), args)} problem={signInError} onChange={(v) => set("signIn", v)} />
           </>
         )}
 
@@ -331,6 +341,51 @@ export function ConnectorForm({
         {save.error && <Notice tone="bad">{connectorError(save.error, t)}</Notice>}
       </ScrollView>
     </FullSheet>
+  );
+}
+
+/** A command's own sign-in (firebase login…), offered filled in for CLIs Myrel knows, as on the web. */
+function SignInFields({
+  value,
+  preset,
+  problem,
+  onChange,
+}: {
+  value: SignInDraft;
+  preset: ReturnType<typeof signInPresetFor>;
+  problem: ReturnType<typeof signInProblem>;
+  onChange: (v: SignInDraft) => void;
+}) {
+  const t = useT();
+  const colors = useColors();
+  const styles = useStyles();
+  const set = (k: keyof SignInDraft, v: string) => onChange({ ...value, [k]: v });
+  return (
+    <View style={{ gap: 12 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <Text style={styles.label}>{t("connectors.signInCli.fields")}</Text>
+        <Text style={styles.sub}>{t("connectors.signInCli.optional")}</Text>
+        {preset && !value.login.trim() && (
+          <SmallButton
+            icon={<Sparkles size={13} color={colors.fg} />}
+            label={t("connectors.signInCli.fill", { name: preset.name })}
+            onPress={() => onChange({ login: preset.signIn.login, finish: preset.signIn.finish ?? "", status: preset.signIn.status ?? "" })}
+          />
+        )}
+      </View>
+      <Text style={styles.sub}>{t("connectors.signInCli.fieldsHint")}</Text>
+      <Field label={t("connectors.signInCli.login")}>
+        <Input value={value.login} onChangeText={(v) => set("login", v)} placeholder="firebase login --no-localhost" maxLength={500} style={{ fontFamily: mono }} />
+      </Field>
+      <Field label={t("connectors.signInCli.finishCommand")} hint={t("connectors.signInCli.finishHint", { code: SIGN_IN_CODE })}>
+        <Input value={value.finish} onChangeText={(v) => set("finish", v)} placeholder={`firebase login ${SIGN_IN_CODE}`} maxLength={500} style={{ fontFamily: mono }} />
+      </Field>
+      <Field label={t("connectors.signInCli.statusCommand")} hint={t("connectors.signInCli.statusHint")}>
+        <Input value={value.status} onChangeText={(v) => set("status", v)} placeholder="firebase projects:list" maxLength={500} style={{ fontFamily: mono }} />
+      </Field>
+      {problem && <Text style={{ color: colors.bad, fontSize: 12 }}>{t(`connectors.signInCli.problem.${problem}`)}</Text>}
+      <Text style={styles.sub}>{t("connectors.signInCli.owner")}</Text>
+    </View>
   );
 }
 
