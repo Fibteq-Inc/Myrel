@@ -34,6 +34,10 @@ function words(line: string): string[] {
 }
 
 function start(argv: string[], stdio: "pipe" | "ignore" = "pipe") {
+  // The person set these commands on the connector and started this sign-in from Myrel themselves,
+  // and the server only sends them to that person's own computer: running them is the feature, like
+  // the connector's own command and a goal's check command. No shell except on Windows, where a
+  // sign-in code can carry no shell characters (SignInCode).
   return spawn(argv[0]!, argv.slice(1), {
     stdio: stdio === "pipe" ? ["pipe", "pipe", "pipe"] : ["ignore", "ignore", "pipe"],
     env: childEnv(),
