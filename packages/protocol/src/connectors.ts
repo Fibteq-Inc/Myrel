@@ -127,6 +127,113 @@ export type ToolWarning = z.infer<typeof ToolWarning>;
 export const ApproveToolsInput = z.object({ name: z.string().min(1).max(200).optional() });
 export type ApproveToolsInput = z.infer<typeof ApproveToolsInput>;
 
+/**
+ * Splits a command line into its words like a shell would, without one: words are separated by
+ * spaces, '…' and "…" keep spaces, and \ keeps the next character. Null when a quote is left open.
+ */
+export function splitCommand(line: string): string[] | null {
+  const words: string[] = [];
+  let word = "";
+  let started = false;
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    if (quote) {
+      if (ch === quote) quote = null;
+      else if (ch === "\\" && quote === '"' && i + 1 < line.length) word += line[++i];
+      else word += ch;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+      started = true;
+    } else if (ch === "\\" && i + 1 < line.length) {
+      word += line[++i];
+      started = true;
+    } else if (/\s/.test(ch)) {
+      if (started) words.push(word);
+      word = "";
+      started = false;
+    } else {
+      word += ch;
+      started = true;
+    }
+  }
+  if (quote) return null;
+  if (started) words.push(word);
+  return words;
+}
+
+/** Where a sign-in code goes in a finish command. */
+export const SIGN_IN_CODE = "{code}";
+
+const CommandLine = z
+  .string()
+  .trim()
+  .min(1)
+  .max(500)
+  .refine((line) => (splitCommand(line)?.length ?? 0) > 0, "Close the quotes in this command.");
+
+/**
+ * How a command connector's own CLI signs in on a computer (firebase login, gcloud auth login…),
+ * so the person does not need a terminal. login: prints a sign-in link, then either waits for the
+ * code on its input or exits. finish: run with the code in place of {code} when login exits instead
+ * of waiting (firebase login <code>). status: exits 0 when signed in. They run on the computer of
+ * whoever set the command, started by them; the login they make stays on that computer.
+ */
+export const ConnectorSignIn = z.object({
+  login: CommandLine,
+  finish: CommandLine.refine((line) => line.includes(SIGN_IN_CODE), `Put ${SIGN_IN_CODE} where the code goes.`).optional(),
+  status: CommandLine.optional(),
+});
+export type ConnectorSignIn = z.infer<typeof ConnectorSignIn>;
+
+/** Sign-in commands of CLIs that work this way, offered in the settings by the command they belong to. */
+export const SIGN_IN_PRESETS: { id: string; name: string; command: string; signIn: ConnectorSignIn }[] = [
+  {
+    id: "firebase",
+    name: "Firebase",
+    command: "firebase",
+    signIn: { login: "firebase login --no-localhost", finish: `firebase login ${SIGN_IN_CODE}`, status: "firebase projects:list" },
+  },
+  {
+    id: "gcloud",
+    name: "Google Cloud",
+    command: "gcloud",
+    signIn: { login: "gcloud auth login --no-launch-browser", status: "gcloud auth print-access-token --quiet" },
+  },
+];
+
+/** The sign-in preset for a connector's command: its CLI's name, also when started through npx. */
+export function signInPresetFor(command: string | null, args: string[] = []): (typeof SIGN_IN_PRESETS)[number] | null {
+  if (!command) return null;
+  const words = [command, ...args].map((w) => w.split(/[\\/]/).pop()!.replace(/\.(cmd|exe)$/i, ""));
+  return (
+    SIGN_IN_PRESETS.find((p) => words[0] === p.command || ((words[0] === "npx" || words[0] === "pnpx") && words.some((w) => w === p.command || w.startsWith(`${p.command}-tools`)))) ??
+    null
+  );
+}
+
+/** The code a person copied from the sign-in page: one word that is safe to pass as an argument. */
+export const SignInCode = z
+  .string()
+  .trim()
+  .min(1)
+  .max(2048)
+  // No shell characters, % included: on Windows the CLI starts through cmd, which expands %NAME%.
+  .regex(/^[\w\-.~+/=:]+$/, "That does not look like a sign-in code.");
+
+/** Starts, checks or finishes a command connector's sign-in on one of the caller's computers. */
+export const ConnectorSignInTarget = z.object({ runnerId: z.string().min(1).max(100) });
+export type ConnectorSignInTarget = z.infer<typeof ConnectorSignInTarget>;
+
+/** The page's code for the waiting sign-in, if it gave one. It goes to the computer and is never stored. */
+export const ConnectorSignInFinish = ConnectorSignInTarget.extend({ loginId: z.string().uuid(), code: SignInCode.optional() });
+export type ConnectorSignInFinish = z.infer<typeof ConnectorSignInFinish>;
+
+/** A command connector's sign-in waiting for the person, or the computer's answer that it is signed in already. */
+export type ConnectorSignInStarted =
+  | { login: { loginId: string; url: string; userCode?: string; needsCode: boolean } }
+  | { signedIn: boolean | null };
+
 /** A header name such as Authorization or api-key: letters, digits, - and _, no spaces or ":". */
 export const HEADER_NAME = /^[A-Za-z_][\w-]{0,99}$/;
 /** Environment variable names are stricter than header names. */
@@ -173,6 +280,10 @@ export const Connector = z.object({
   heldTools: z.array(HeldTool).default([]),
   /** An official server's tools that changed since they were approved, approved by themselves. */
   toolWarnings: z.array(ToolWarning).default([]),
+  /** A command's own sign-in on the computer, if it has one. */
+  signIn: ConnectorSignIn.nullable().default(null),
+  /** Who last set the command: it starts, and signs in, only on their computers. */
+  setBy: z.string().nullable().default(null),
 });
 export type Connector = z.infer<typeof Connector>;
 
@@ -198,6 +309,7 @@ export const CreateConnectorInput = z.discriminatedUnion("transport", [
     args: z.array(z.string().max(2000)).max(50).default([]),
     env: EnvMap.default({}),
     runsOn: ConnectorRunsOn.default("both"),
+    signIn: ConnectorSignIn.nullable().default(null),
   }),
 ]);
 export type CreateConnectorInput = z.input<typeof CreateConnectorInput>;
@@ -209,6 +321,8 @@ export const UpdateConnectorInput = z.object({
   command: z.string().trim().min(1).max(200).optional(),
   args: z.array(z.string().max(2000)).max(50).optional(),
   runsOn: ConnectorRunsOn.optional(),
+  /** A command's sign-in commands; null removes them. */
+  signIn: ConnectorSignIn.nullable().optional(),
   /** Replaces the stored headers or variables. A name given an empty value keeps its stored value. */
   secrets: SecretMap.optional(),
 });

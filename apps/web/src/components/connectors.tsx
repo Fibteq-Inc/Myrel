@@ -1,4 +1,14 @@
-import { ApiError, toolGroups, toolModeChange, unlocksDestructive } from "@myrel/client";
+import {
+  ApiError,
+  NO_SIGN_IN,
+  type SignInDraft,
+  signInDraft,
+  signInInput,
+  signInProblem,
+  toolGroups,
+  toolModeChange,
+  unlocksDestructive,
+} from "@myrel/client";
 import type { MessageKey, Translate } from "@myrel/i18n";
 import { useT } from "@myrel/i18n/react";
 import {
@@ -19,6 +29,8 @@ import {
   type ToolMode,
   type ToolSignal,
   type UpdateConnectorInput,
+  SIGN_IN_CODE,
+  signInPresetFor,
 } from "@myrel/protocol";
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -50,6 +62,7 @@ import {
 import { type ClipboardEvent, type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { api, connectorsQuery, platform } from "../lib/api";
 import { Button, cn, errorMessage, GhostButton, IconButton, Input } from "../lib/ui";
+import { ConnectorSignIn } from "./connector-sign-in";
 import { Field, Notice, Section } from "./settings";
 import { useConfirm } from "./ui/confirm";
 import { Switch } from "./ui/controls";
@@ -656,6 +669,7 @@ function ConnectorItem({ connector: c, projectId, highlight }: { connector: Conn
               ))}
             </div>
           )}
+          {c.signIn && <ConnectorSignIn connector={c} projectId={projectId} />}
           {toolGroups(c.tools).length > 0 ? (
             <div>
               <div className="mb-1.5 flex items-center justify-between gap-2">
@@ -985,6 +999,8 @@ type Draft = {
   args: string;
   env: Pair[];
   runsOn: ConnectorRunsOn;
+  /** A command's own sign-in commands; all empty for none. */
+  signIn: SignInDraft;
 };
 
 let nextId = 1;
@@ -1002,6 +1018,7 @@ function emptyDraft(): Draft {
     args: "",
     env: [],
     runsOn: "both",
+    signIn: NO_SIGN_IN,
   };
 }
 
@@ -1048,6 +1065,7 @@ function draftFromConnector(c: Connector): Draft {
     args: c.args.join("\n"),
     env: c.transport === "stdio" ? stored : [],
     runsOn: c.runsOn,
+    signIn: signInDraft(c.signIn),
   };
 }
 
@@ -1077,6 +1095,8 @@ function ConnectorForm({
   const editing = !!existing;
   const oauth = d.transport === "http" && d.auth === "oauth";
   const args = d.args.split("\n").map((a) => a.trim()).filter(Boolean);
+  const signIn = signInInput(d.signIn);
+  const signInError = signInProblem(d.signIn);
 
   const save = useMutation({
     mutationFn: async (): Promise<Connector | undefined> => {
@@ -1089,6 +1109,7 @@ function ConnectorForm({
           input.command = d.command.trim();
           input.args = args;
           input.runsOn = d.runsOn;
+          input.signIn = signIn;
           input.secrets = toMap(d.env);
         }
         return api.updateConnector(existing.id, input, projectId);
@@ -1096,7 +1117,7 @@ function ConnectorForm({
       const input: CreateConnectorInput =
         d.transport === "http"
           ? { transport: "http", name: d.name.trim(), url: d.url.trim(), auth: d.auth, headers: oauth ? {} : toMap(d.headers) }
-          : { transport: "stdio", name: d.name.trim(), command: d.command.trim(), args, env: toMap(d.env), runsOn: d.runsOn };
+          : { transport: "stdio", name: d.name.trim(), command: d.command.trim(), args, env: toMap(d.env), runsOn: d.runsOn, signIn };
       const res = await api.createConnector(input, projectId);
       if (res.authorizeUrl) goToSignIn(res.authorizeUrl);
       return res.connector;
@@ -1107,7 +1128,8 @@ function ConnectorForm({
   const pairs = d.transport === "http" ? (oauth ? [] : d.headers) : d.env;
   const nameRule = d.transport === "http" ? HEADER_NAME : ENV_NAME;
   const badName = pairs.some((p) => p.key.trim() && !nameRule.test(p.key.trim()));
-  const valid = !badName && d.name.trim() && (d.transport === "http" ? /^https:\/\/\S+$/.test(d.url.trim()) : d.command.trim());
+  const valid =
+    !badName && d.name.trim() && (d.transport === "http" ? /^https:\/\/\S+$/.test(d.url.trim()) : d.command.trim() && !signInError);
 
   function onSubmit(e: FormEvent) {
     e.preventDefault();
@@ -1237,6 +1259,12 @@ function ConnectorForm({
               options={RUNS_ON.map((r) => ({ value: r.value, label: t(r.label) }))}
             />
           </FieldGroup>
+          <SignInFields
+            value={d.signIn}
+            preset={signInPresetFor(d.command.trim(), args)}
+            problem={signInError}
+            onChange={(v) => set("signIn", v)}
+          />
         </>
       )}
 
@@ -1253,6 +1281,90 @@ function ConnectorForm({
       </div>
       {save.error && <Notice tone="bad">{connectorError(save.error, t)}</Notice>}
     </form>
+  );
+}
+
+/**
+ * A command's own sign-in (firebase login…), run on the computer from its settings: offered filled in
+ * for CLIs Myrel knows, folded away otherwise.
+ */
+function SignInFields({
+  value,
+  preset,
+  problem,
+  onChange,
+}: {
+  value: SignInDraft;
+  preset: ReturnType<typeof signInPresetFor>;
+  problem: ReturnType<typeof signInProblem>;
+  onChange: (v: SignInDraft) => void;
+}) {
+  const t = useT();
+  const [open, setOpen] = useState(() => !!value.login);
+  const set = (k: keyof SignInDraft, v: string) => onChange({ ...value, [k]: v });
+  const fill = () => {
+    if (!preset) return;
+    onChange({ login: preset.signIn.login, finish: preset.signIn.finish ?? "", status: preset.signIn.status ?? "" });
+    setOpen(true);
+  };
+  return (
+    <div className="space-y-3 rounded-lg border border-line p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((o) => !o)}
+          className="inline-flex items-center gap-1.5 text-[13px] font-medium text-fg"
+        >
+          <ChevronDown size={14} className={cn("transition-transform", !open && "-rotate-90")} aria-hidden="true" />
+          {t("connectors.signInCli.fields")}
+        </button>
+        <span className="text-xs text-subtle">{t("connectors.signInCli.optional")}</span>
+        {preset && !value.login.trim() && (
+          <GhostButton type="button" className="ml-auto h-7 px-2 text-xs" onClick={fill}>
+            <Sparkles size={13} aria-hidden="true" />
+            {t("connectors.signInCli.fill", { name: preset.name })}
+          </GhostButton>
+        )}
+      </div>
+      {open && (
+        <>
+          <p className="text-xs text-subtle">{t("connectors.signInCli.fieldsHint")}</p>
+          <Field label={t("connectors.signInCli.login")}>
+            <Input
+              value={value.login}
+              onChange={(e) => set("login", e.target.value)}
+              placeholder="firebase login --no-localhost"
+              spellCheck={false}
+              className="font-mono"
+              maxLength={500}
+            />
+          </Field>
+          <Field label={t("connectors.signInCli.finishCommand")} hint={t("connectors.signInCli.finishHint", { code: SIGN_IN_CODE })}>
+            <Input
+              value={value.finish}
+              onChange={(e) => set("finish", e.target.value)}
+              placeholder={`firebase login ${SIGN_IN_CODE}`}
+              spellCheck={false}
+              className="font-mono"
+              maxLength={500}
+            />
+          </Field>
+          <Field label={t("connectors.signInCli.statusCommand")} hint={t("connectors.signInCli.statusHint")}>
+            <Input
+              value={value.status}
+              onChange={(e) => set("status", e.target.value)}
+              placeholder="firebase projects:list"
+              spellCheck={false}
+              className="font-mono"
+              maxLength={500}
+            />
+          </Field>
+          {problem && <p className="text-xs text-bad">{t(`connectors.signInCli.problem.${problem}`)}</p>}
+          <p className="text-xs text-subtle">{t("connectors.signInCli.owner")}</p>
+        </>
+      )}
+    </div>
   );
 }
 

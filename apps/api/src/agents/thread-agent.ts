@@ -1169,7 +1169,14 @@ export class ThreadAgent extends Agent<Env> {
           connectors.map(async (c): Promise<AgentConnector> =>
             c.transport === "http"
               ? { transport: "http", name: c.name, path: `${mcpPath}/c/${c.name}` }
-              : { transport: "stdio", name: c.name, command: c.command!, args: c.args ?? [], env: await readSecrets(this.env, { id: c.id, secret: c.secret }) },
+              : {
+                  transport: "stdio",
+                  name: c.name,
+                  command: c.command!,
+                  args: c.args ?? [],
+                  env: await readSecrets(this.env, { id: c.id, secret: c.secret }),
+                  ...(c.signInStatus && { signInStatus: c.signInStatus, title: c.title.slice(0, 60) }),
+                },
           ),
         );
         const { unchanged, compacted } = input.followUp;

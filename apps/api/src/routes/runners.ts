@@ -320,7 +320,7 @@ export const runnerRoutes = new Hono<AppEnv>()
     return c.json({ ok: true });
   });
 
-async function ownsRunner(env: Env, runnerId: string, userId: string): Promise<boolean> {
+export async function ownsRunner(env: Env, runnerId: string, userId: string): Promise<boolean> {
   const [row] = await createDb(env.DB)
     .select({ id: runners.id })
     .from(runners)

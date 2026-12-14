@@ -41,6 +41,8 @@ export function toConnector(row: ConnectorRow, canEdit: boolean, official: Offic
       seenAt: new Date(h.seenAt).toISOString(),
     })),
     toolWarnings: row.toolWarnings.map((w) => ({ name: w.name, reason: w.reason, signals: w.signals, at: new Date(w.at).toISOString() })),
+    signIn: row.transport === "stdio" ? (row.signIn ?? null) : null,
+    setBy: row.transport === "stdio" ? row.createdBy : null,
   };
 }
 
@@ -121,6 +123,8 @@ export type TurnConnector = {
   /** stdio only. */
   command?: string;
   args?: string[];
+  /** stdio only: the command that tells whether its CLI is signed in on the computer. */
+  signInStatus?: string;
   /** Sealed headers or variables (see readSecrets). Never leaves the server sealed or not, except a command's variables to where it starts. */
   secret: string | null;
 };
@@ -190,7 +194,7 @@ export async function turnConnectors(
       name,
       title: row.name,
       transport: row.transport,
-      ...(row.transport === "stdio" && { command: row.command ?? "", args: row.args }),
+      ...(row.transport === "stdio" && { command: row.command ?? "", args: row.args, ...(row.signIn?.status && { signInStatus: row.signIn.status }) }),
       secret: row.secret,
     });
   }

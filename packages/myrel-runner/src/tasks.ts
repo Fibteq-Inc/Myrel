@@ -6,6 +6,7 @@ import { CLI_NAMES, type CliId, type CliLimits, type RunnerToServer, type Server
 import { type AcpMcpServer, AcpTurn } from "./acp";
 import { type AppServerAsk, type AppServerAskInput, AppServerTurn, type AppServerTurnOptions, approveAccess, askConnectorQuestion } from "./app-server";
 import { checkpointTurn } from "./checkpoints";
+import { signInNotes } from "./connector-login";
 import { ClaudeStreamTurn } from "./claude-stream";
 import { accountEnv, signInHint } from "./accounts";
 import { ADAPTERS, type ClaudeSessionTotals, type CliAdapter, hasAppServer, hasStreamInput, modelFlags, type ParseState, safeModel } from "./clis";
@@ -158,7 +159,14 @@ export class TaskRunner {
       ask = approveAccess(`${origin}${task.agent.mcpPath}`, task.agent.token);
       askInput = askConnectorQuestion(`${origin}${task.agent.mcpPath}`, task.agent.token);
       const connectors = (task.agent.connectors ?? []).map((c) =>
-        c.transport === "http" ? { transport: c.transport, name: c.name, url: `${origin}${c.path}` } : c,
+        c.transport === "http"
+          ? { transport: c.transport, name: c.name, url: `${origin}${c.path}` }
+          : { transport: c.transport, name: c.name, command: c.command, args: c.args, env: c.env },
+      );
+      // A command whose CLI is not signed in here fails to start, out of sight: say so in the thread.
+      void signInNotes(task.agent.connectors ?? []).then(
+        (notes) => notes.forEach((text) => this.send({ type: "task.note", taskId: task.taskId, text })),
+        () => {},
       );
       skills = task.agent.skills ? await downloadSkills(`${origin}${task.agent.skills.path}`, task.agent.token, agentDir) : null;
       agent = await adapter.agent({

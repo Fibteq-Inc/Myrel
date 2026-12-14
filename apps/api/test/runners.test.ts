@@ -516,6 +516,74 @@ describe("local workspace", () => {
     side.ws.close();
   });
 
+  it("runs a command connector's sign-in on its setter's own computer only, keeping the code off the server", async () => {
+    const user = await signUp();
+    const { runner, token } = await pair(user);
+    const side = await connectRunner(token, ["connector-login"]);
+    const loginId = "33333333-3333-4333-8333-333333333333";
+    const seen: ServerToRunner[] = [];
+    side.ws.addEventListener("message", (e) => {
+      const frame = JSON.parse(e.data as string) as ServerToRunner;
+      if (frame.type === "connector.login.start") {
+        seen.push(frame);
+        side.send({ type: "connector.login", requestId: frame.requestId, loginId, url: "https://auth.firebase.tools/login?session=abc", userCode: "2963A", needsCode: true });
+      }
+      if (frame.type === "connector.login.finish") {
+        seen.push(frame);
+        side.send({ type: "connector.login.status", requestId: frame.requestId, signedIn: frame.code === "4/good" });
+      }
+      if (frame.type === "connector.login.check") side.send({ type: "connector.login.status", requestId: frame.requestId, signedIn: false });
+      if (frame.type === "connector.login.cancel") side.send({ type: "connector.login.cancelled", requestId: frame.requestId, loginId: frame.loginId });
+    });
+    await until(() => side.frames.find((f) => f.type === "welcome"), "welcome");
+
+    const project = await createProject(user);
+    const signIn = { login: "firebase login --no-localhost", finish: "firebase login {code}", status: "firebase projects:list" };
+    const created = await api(`/api/projects/${project.id}/connectors`, {
+      method: "POST",
+      token: user,
+      body: JSON.stringify({ transport: "stdio", name: "Firebase", command: "firebase", args: ["mcp"], runsOn: "local", signIn }),
+    });
+    expect(created.status).toBe(201);
+    const { connector } = (await created.json()) as { connector: { id: string; signIn: unknown; setBy: string } };
+    expect(connector.signIn).toEqual(signIn);
+    expect(connector.setBy).toBe(await idOf(user));
+    const base = `/api/projects/${project.id}/connectors/${connector.id}/sign-in`;
+
+    const start = await api(base, { method: "POST", token: user, body: JSON.stringify({ runnerId: runner.id }) });
+    expect(start.status).toBe(200);
+    expect(await start.json()).toEqual({ login: { loginId, url: "https://auth.firebase.tools/login?session=abc", userCode: "2963A", needsCode: true } });
+    expect(seen[0]).toMatchObject({ type: "connector.login.start", signIn });
+    const check = await api(`${base}/check`, { method: "POST", token: user, body: JSON.stringify({ runnerId: runner.id }) });
+    expect(await check.json()).toEqual({ signedIn: false });
+    const finish = await api(`${base}/finish`, { method: "POST", token: user, body: JSON.stringify({ runnerId: runner.id, loginId, code: "4/good" }) });
+    expect(await finish.json()).toEqual({ signedIn: true });
+    expect((await api(`${base}?runnerId=${runner.id}&loginId=${loginId}`, { method: "DELETE", token: user })).status).toBe(200);
+    // A code that could be read as more than one word never reaches the computer.
+    const odd = await api(`${base}/finish`, { method: "POST", token: user, body: JSON.stringify({ runnerId: runner.id, loginId, code: "a b; rm -rf ~" }) });
+    expect(odd.status).toBe(400);
+
+    // Someone else's computer is not theirs to run it on, and another admin did not set this command.
+    const stranger = await signUp();
+    const theirs = await pair(stranger);
+    expect((await api(base, { method: "POST", token: user, body: JSON.stringify({ runnerId: theirs.runner.id }) })).status).toBe(404);
+    const admin = await signUp();
+    await env.DB.prepare("INSERT INTO project_members (project_id, user_id, role, created_at) VALUES (?, ?, ?, ?)").bind(project.id, await idOf(admin), "admin", Date.now()).run();
+    const adminMac = await pair(admin);
+    expect((await api(base, { method: "POST", token: admin, body: JSON.stringify({ runnerId: adminMac.runner.id }) })).status).toBe(403);
+    // Changing the sign-in makes it theirs: it now starts on their computers, not the first person's.
+    const patched = await api(`/api/projects/${project.id}/connectors/${connector.id}`, {
+      method: "PATCH",
+      token: admin,
+      body: JSON.stringify({ signIn: { login: "firebase login --no-localhost --reauth", finish: "firebase login {code}" } }),
+    });
+    expect(patched.status).toBe(200);
+    expect(((await patched.json()) as { connector: { setBy: string } }).connector.setBy).toBe(await idOf(admin));
+    expect((await api(base, { method: "POST", token: user, body: JSON.stringify({ runnerId: runner.id }) })).status).toBe(403);
+    expect(seen.filter((f) => f.type === "connector.login.start")).toHaveLength(1);
+    side.ws.close();
+  });
+
   it("lets the person's Claude Code be the thread's agent, talking through Myrel's tools over MCP", { timeout: 20_000 }, async () => {
     const user = await signUp();
     const { runner, token } = await pair(user);

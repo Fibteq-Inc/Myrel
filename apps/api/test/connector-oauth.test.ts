@@ -117,7 +117,7 @@ describe("OAuth connector renewal", () => {
       id, ownerId: null, projectId: null, name: "Example", slug: `ex-${id.slice(-8)}`, transport: "http" as const,
       url: "https://as.example.com/mcp", auth: "oauth" as const, command: null, args: [], runsOn: "both" as const,
       secret: null, secretNames: [], enabled: true, status: "needs_auth" as const, lastError: null, tools: [],
-      createdBy: null, tokenExpiresAt: null, renewingUntil: null, toolPins: null, heldTools: [], toolWarnings: [], toolModes: {}, createdAt: now, updatedAt: now,
+      createdBy: null, tokenExpiresAt: null, renewingUntil: null, toolPins: null, heldTools: [], toolWarnings: [], toolModes: {}, signIn: null, createdAt: now, updatedAt: now,
     };
     await db.insert(schema.connectors).values(row);
     const fetcher = (async (input: string) => {
