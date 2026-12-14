@@ -1,5 +1,6 @@
 export * from "./api";
 export * from "./code-language";
+export * from "./connector-tools";
 export * from "./drafts";
 export * from "./escape-key";
 export * from "./issues";

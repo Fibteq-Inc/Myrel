@@ -15,8 +15,11 @@ const LEGACY_VERSION = "2025-06-18";
 const TIMEOUT_MS = 15_000;
 const CLIENT_INFO = { name: "myrel", version: "1" };
 
-/** A listed tool as the connector's row keeps it; readOnly: the fingerprint of a version annotated read-only. */
-export type ListedTool = ConnectorTool & { readOnly?: string };
+/**
+ * A listed tool as the connector's row keeps it; readOnly, destructive: the fingerprint of a version
+ * annotated read-only, or as one that may delete or overwrite.
+ */
+export type ListedTool = Pick<ConnectorTool, "name" | "description"> & { readOnly?: string; destructive?: string };
 
 /**
  * scanned: every listed tool's fingerprint and signals (tool-scan.ts); complete: false when the
@@ -90,7 +93,14 @@ export async function probeConnector(url: string, headers: Record<string, string
     }
     const tools = scanned
       .slice(0, 200)
-      .map((t): ListedTool => ({ name: t.name, ...(t.description !== undefined && { description: t.description }), ...(t.readOnly && { readOnly: t.fingerprint }) }));
+      .map(
+        (t): ListedTool => ({
+          name: t.name,
+          ...(t.description !== undefined && { description: t.description }),
+          ...(t.readOnly && { readOnly: t.fingerprint }),
+          ...(t.destructive && { destructive: t.fingerprint }),
+        }),
+      );
     return { ok: true, tools, scanned, complete: !cursor, version };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

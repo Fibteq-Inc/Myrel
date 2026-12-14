@@ -294,6 +294,9 @@ export type ThreadStart = {
 /** A connector card the agent posted, and the message that shows it. */
 type StoredSuggestion = ConnectorSuggestion & { messageId: string };
 
+/** A connector tool a person allowed for the rest of the thread from its card ("always"), for the version it was then. */
+type AlwaysAllowed = { connector: string; tool: string; fingerprint?: string };
+
 type NoteRow = { id: number; body: string; created_at: string; seen: number };
 
 type TaskRow = {
@@ -1919,18 +1922,32 @@ export class ThreadAgent extends Agent<Env> {
     this.setMeta("connector_approvals", JSON.stringify(this.connectorApprovals().map((r) => (r.id === id ? { ...r, ...patch } : r))));
   }
 
+  /** Connector tools a person allowed for the rest of this thread, each for the version it was then. */
+  private alwaysAllowed(): AlwaysAllowed[] {
+    return JSON.parse(this.getMeta("connector_always") ?? "[]") as AlwaysAllowed[];
+  }
+
+  private allowAlways(request: ConnectorApproval) {
+    const kept = this.alwaysAllowed().filter((a) => a.connector !== request.connector || a.tool !== request.tool);
+    const next = [...kept, { connector: request.connector, tool: request.tool, ...(request.fingerprint && { fingerprint: request.fingerprint }) }];
+    this.setMeta("connector_always", JSON.stringify(next.slice(-200)));
+  }
+
   /**
    * A remote connector's tool that is not annotated read-only, called by the running turn (see
    * proxyMcp's onAct). In a thread that read outside text, the call may come from that text rather
    * than the person, so it goes in the thread as a card and the gateway holds it up to ACCESS_WAIT_MS
    * for the person the thread works for, or an owner or admin. Null when it may go; else what the
-   * agent is told. An unmarked thread's calls go directly. Callable over RPC.
+   * agent is told. An unmarked thread's calls go directly, and so do the calls of a tool someone
+   * allowed for the rest of this thread while it is the version it was then (`fingerprint`, the
+   * tool's approved version now). Callable over RPC.
    */
-  async connectorApproval(token: string, name: string, tool: string, args: unknown): Promise<string | null> {
+  async connectorApproval(token: string, name: string, tool: string, args: unknown, fingerprint?: string): Promise<string | null> {
     const hash = this.getMeta("agent_token");
     if (!hash || !this.runningTask() || !sameHash(hash, await hashAgentToken(token))) return "This turn has ended.";
     const sources = this.externalSources();
     if (!sources.length) return null;
+    if (this.alwaysAllowed().some((a) => a.connector === name && a.tool === tool && a.fingerprint === fingerprint)) return null;
     const taskId = this.runningTask()?.id;
     const running = () => !!taskId && this.runningTask()?.id === taskId;
     const { projectId, threadId } = this.ids();
@@ -1942,6 +1959,7 @@ export class ThreadAgent extends Agent<Env> {
       tool,
       preview: connectorCallPreview(args),
       requester: this.getMeta("requester") || this.getMeta("start_actor") || null,
+      ...(fingerprint && { fingerprint }),
     };
     const id = request.id;
     this.setMeta("connector_approvals", JSON.stringify([...this.connectorApprovals(), request]));
@@ -1957,7 +1975,7 @@ export class ThreadAgent extends Agent<Env> {
         const answer = this.connectorApprovals().find((r) => r.id === id)?.answer;
         if (answer) {
           await project.updateThread(threadId, { status: "working" });
-          return answer === "allow" ? null : connectorRefusedResult(request, false);
+          return answer === "deny" ? connectorRefusedResult(request, false) : null;
         }
         await new Promise((resolve) => setTimeout(resolve, 1000));
       }
@@ -1988,6 +2006,7 @@ export class ThreadAgent extends Agent<Env> {
     // A tap answers its own card; words typed in answer the oldest one.
     const request = reason.pick ? open.find((r) => r.messageId === reason.pick!.messageId) : open[0];
     if (!request || !(await this.mayAnswerFor(reason.authorId, request.requester))) return false;
+    if (answer === "always") this.allowAlways(request);
     this.saveConnectorApproval(request.id, { answer });
     const { projectId, threadId } = this.ids();
     const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);

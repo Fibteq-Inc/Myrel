@@ -1,14 +1,19 @@
 import type { Translate } from "@myrel/i18n";
 import { useT } from "@myrel/i18n/react";
-import { type Connector, TOOL_SIGNALS, type ToolSignal } from "@myrel/protocol";
+import { toolGroups, toolModeChange, unlocksDestructive } from "@myrel/client";
+import { type Connector, type ConnectorTool, TOOL_MODES, TOOL_SIGNALS, type ToolKind, type ToolMode, type ToolSignal } from "@myrel/protocol";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  Ban,
   Check,
   ChevronRight,
   CircleAlert,
+  Eye,
   Globe,
+  Hand,
   LogIn,
   Pencil,
+  PenLine,
   Plus,
   RefreshCw,
   ShieldCheck,
@@ -22,6 +27,7 @@ import { useEffect, useState } from "react";
 import { Alert, AppState, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
 import { useSession } from "../../lib/session";
 import { makeStyles, mono, radius, useColors } from "../../theme";
+import { Option, Sheet } from "../cli-picker";
 import { Notice, Section } from "../settings-section";
 import { errorMessage, Spinner } from "../ui";
 import {
@@ -326,6 +332,104 @@ function firstLine(text: string) {
   return line.length > 140 ? `${line.slice(0, 140)}…` : line;
 }
 
+const KIND_ICONS: Record<ToolKind, typeof Eye> = { read: Eye, write: PenLine, destructive: Trash2 };
+const MODE_ICONS: Record<ToolMode, typeof Check> = { auto: Check, ask: Hand, off: Ban };
+
+/**
+ * A remote connector's approved tools grouped by what they claim to do, as on the web: each row
+ * shows its mode's icon, and a tap on a tool or a group's header opens a sheet with the three
+ * modes (a group's pick sets all of its tools). A tool that can delete asks before it is made automatic.
+ */
+function ToolModes({ connector: c, projectId, onChange }: { connector: Connector; projectId?: string; onChange: (next: Connector) => void }) {
+  const t = useT();
+  const colors = useColors();
+  const styles = useStyles();
+  const { api } = useSession();
+  const [open, setOpen] = useState<{ title: string; tools: ConnectorTool[]; mode: ToolMode | "mixed" } | null>(null);
+  const save = useMutation({ mutationFn: (modes: Record<string, ToolMode>) => api.setConnectorToolModes(c.id, modes, projectId), onSuccess: onChange });
+  const modeColor: Record<ToolMode, string> = { auto: colors.ok, ask: colors.warn, off: colors.bad };
+  const kindColor: Record<ToolKind, string> = { read: colors.ok, write: colors.warn, destructive: colors.bad };
+  const pick = (tools: ConnectorTool[], mode: ToolMode) => {
+    setOpen(null);
+    const change = toolModeChange(tools, mode);
+    if (!Object.keys(change).length) return;
+    if (!unlocksDestructive(tools, mode)) return save.mutate(change);
+    Alert.alert(t("connectors.toolMode.destructiveTitle"), t("connectors.toolMode.destructiveBody"), [
+      { text: t("mobile.cancel"), style: "cancel" },
+      { text: t("connectors.toolMode.destructiveAction"), style: "destructive", onPress: () => save.mutate(change) },
+    ]);
+  };
+  const ModeMark = ({ mode }: { mode: ToolMode | "mixed" }) => {
+    if (mode === "mixed") return <Text style={styles.sub}>{t("connectors.toolMode.mixed")}</Text>;
+    const Icon = MODE_ICONS[mode];
+    return <Icon size={16} color={modeColor[mode]} accessibilityLabel={t(`connectors.toolMode.${mode}`)} />;
+  };
+  return (
+    <View style={{ gap: 10 }}>
+      {toolGroups(c.tools).map((group) => {
+        const KindIcon = KIND_ICONS[group.kind];
+        const title = t(`connectors.toolKind.${group.kind}`);
+        return (
+          <View key={group.kind} style={styles.group}>
+            <Pressable
+              accessibilityRole="button"
+              disabled={!c.canEdit}
+              onPress={() => setOpen({ title, tools: group.tools, mode: group.mode })}
+              style={({ pressed }) => [styles.groupHead, pressed && { backgroundColor: colors.line }]}
+            >
+              <KindIcon size={14} color={kindColor[group.kind]} />
+              <Text style={[styles.name, { flex: 1, fontSize: 14 }]} numberOfLines={1}>
+                {title} <Text style={styles.sub}>{group.tools.length}</Text>
+              </Text>
+              <ModeMark mode={group.mode} />
+              {c.canEdit && <ChevronRight size={14} color={colors.subtle} />}
+            </Pressable>
+            {group.tools.map((tool) => (
+              <Pressable
+                key={tool.name}
+                accessibilityRole="button"
+                disabled={!c.canEdit}
+                onPress={() => setOpen({ title: tool.name, tools: [tool], mode: tool.mode! })}
+                style={({ pressed }) => [styles.toolRow, pressed && { backgroundColor: colors.hover }]}
+              >
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Text style={styles.toolName} numberOfLines={1}>
+                    {tool.name}
+                  </Text>
+                  {tool.description ? (
+                    <Text style={styles.sub} numberOfLines={1}>
+                      {firstLine(tool.description)}
+                    </Text>
+                  ) : null}
+                </View>
+                <ModeMark mode={tool.mode!} />
+              </Pressable>
+            ))}
+          </View>
+        );
+      })}
+      <Text style={styles.sub}>
+        {t("connectors.toolMode.claim")}
+        {!c.canEdit ? ` ${t("connectors.toolMode.readOnly")}` : ""}
+      </Text>
+      {save.error && <Notice tone="bad">{connectorError(save.error, t)}</Notice>}
+      <Sheet open={!!open} onClose={() => setOpen(null)} title={open?.title ?? ""}>
+        {TOOL_MODES.map((m) => (
+          <Option
+            key={m}
+            kind="radio"
+            wrap
+            checked={open?.mode === m}
+            title={`${t(`connectors.toolMode.${m}`)} · ${t(`connectors.toolMode.${m}Hint`)}`}
+            disabled={save.isPending}
+            onPress={() => open && pick(open.tools, m)}
+          />
+        ))}
+      </Sheet>
+    </View>
+  );
+}
+
 /** A connector's details: its address, stored secret names and tools, and the actions the web's menu has. */
 function ConnectorDetail({
   connector: c,
@@ -438,7 +542,9 @@ function ConnectorDetail({
 
         <View style={{ gap: 8 }}>
           <Text style={styles.label}>{t("connectors.tools")}</Text>
-          {c.tools.length > 0 ? (
+          {toolGroups(c.tools).length > 0 ? (
+            <ToolModes connector={c} projectId={projectId} onChange={replace} />
+          ) : c.tools.length > 0 ? (
             c.tools.map((tool) => (
               <View key={tool.name} style={{ flexDirection: "row", gap: 8 }}>
                 <Wrench size={12} color={colors.subtle} style={{ marginTop: 3 }} />
@@ -546,5 +652,16 @@ const useStyles = makeStyles((colors) =>
     code: { color: colors.subtle, fontFamily: mono, fontSize: 12 },
     toolName: { color: colors.body, fontFamily: mono, fontSize: 12 },
     actions: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 8 },
+    group: { borderRadius: radius.sm, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.line, overflow: "hidden" },
+    groupHead: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingVertical: 10, backgroundColor: colors.hover },
+    toolRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 10,
+      paddingHorizontal: 12,
+      paddingVertical: 9,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: colors.line,
+    },
   }),
 );

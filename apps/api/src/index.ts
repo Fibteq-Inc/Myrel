@@ -163,8 +163,9 @@ const app = new Hono<AppEnv>()
       (params) => thread.connectorInput(token, name, params),
       // Tools new or changed since approval, or that look like prompt injection, wait for a person (connectors/pins.ts).
       toolGuard(c.env, target),
-      // In a thread that read outside text, a tool that can act waits for a person's OK on a card.
-      (tool, args) => thread.connectorApproval(token, name, tool, args),
+      // In a thread that read outside text, a tool set to ask waits for a person's OK on a card.
+      // A tool set to "auto" goes directly; one allowed for the rest of the thread too, while it is the version it was.
+      (tool, args) => thread.connectorApproval(token, name, tool, args, target.pinning.pins && Object.hasOwn(target.pinning.pins, tool) ? target.pinning.pins[tool] : undefined),
     );
   })
   // The model of a cloud turn's harness, through Myrel: the turn's token in, the project's key added

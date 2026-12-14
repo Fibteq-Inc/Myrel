@@ -12,9 +12,11 @@ export type RawTool = { name?: unknown; title?: unknown; description?: unknown; 
 
 /**
  * What Myrel keeps of a listed tool: the description people read, and what approval pins. readOnly:
- * its annotations say it changes nothing (`readOnlyHint`), as the server claims it.
+ * its annotations say it changes nothing (`readOnlyHint`), as the server claims it. destructive:
+ * they say it may delete or overwrite (`destructiveHint`, only set to true by the server; MCP's
+ * default of true for a tool that says nothing would put every unannotated tool there).
  */
-export type ScannedTool = { name: string; description?: string; fingerprint: string; signals: ToolSignal[]; readOnly?: true };
+export type ScannedTool = { name: string; description?: string; fingerprint: string; signals: ToolSignal[]; readOnly?: true; destructive?: true };
 
 /** Past these, a description (or all of a tool's text) is far longer than a tool needs: room to hide instructions in. */
 const LONG_DESCRIPTION = 5000;
@@ -106,11 +108,13 @@ function canonicalJson(value: unknown): string {
 export async function scanTool(raw: unknown): Promise<ScannedTool | null> {
   const tool = (raw && typeof raw === "object" ? raw : {}) as RawTool;
   if (typeof tool.name !== "string") return null;
+  const hints = tool.annotations as { readOnlyHint?: unknown; destructiveHint?: unknown } | null | undefined;
   return {
     name: tool.name,
     ...(typeof tool.description === "string" && { description: tool.description.slice(0, 300) }),
     fingerprint: await toolFingerprint(tool),
     signals: toolSignals(tool),
-    ...((tool.annotations as { readOnlyHint?: unknown } | null | undefined)?.readOnlyHint === true && { readOnly: true as const }),
+    ...(hints?.readOnlyHint === true && { readOnly: true as const }),
+    ...(hints?.readOnlyHint !== true && hints?.destructiveHint === true && { destructive: true as const }),
   };
 }

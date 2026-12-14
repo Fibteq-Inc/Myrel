@@ -80,6 +80,7 @@ import type {
   ThreadFiles,
   TerminalLine,
   TipId,
+  ToolMode,
   UpdateAdminSettingsInput,
   UpdateConnectorInput,
   UpdateSkillInput,
@@ -665,6 +666,16 @@ export class ApiClient {
       await this.request<{ connector: Connector }>(`${this.connectorsPath(projectId)}/${encodeURIComponent(id)}/tools/approve`, {
         method: "POST",
         body: name === undefined ? {} : { name },
+      })
+    ).connector;
+  }
+
+  /** Sets how agents may call some of a remote connector's tools (null: back to the default for its kind). */
+  async setConnectorToolModes(id: string, modes: Record<string, ToolMode | null>, projectId?: string) {
+    return (
+      await this.request<{ connector: Connector }>(`${this.connectorsPath(projectId)}/${encodeURIComponent(id)}/tools/modes`, {
+        method: "PUT",
+        body: { modes },
       })
     ).connector;
   }

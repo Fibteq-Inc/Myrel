@@ -36,8 +36,51 @@ export const ConnectorSlug = z
   .regex(/^[a-z][a-z0-9_-]{0,31}$/)
   .refine((s) => s !== "myrel", "That name is taken by Myrel's own tools.");
 
-export const ConnectorTool = z.object({ name: z.string(), description: z.string().optional() });
+/**
+ * What a remote connector's tool does, as its server's annotations claim (MCP `readOnlyHint`,
+ * `destructiveHint`): a claim, not a guarantee. A tool that says nothing counts as "write".
+ */
+export const TOOL_KINDS = ["read", "write", "destructive"] as const;
+export const ToolKind = z.enum(TOOL_KINDS);
+export type ToolKind = z.infer<typeof ToolKind>;
+
+/**
+ * How Myrel's gateway lets an agent call a remote connector's tool. auto: it runs without a card.
+ * ask: in a thread that read outside text, a person allows each call on a card. off: agents do not
+ * see it and cannot call it.
+ */
+export const TOOL_MODES = ["auto", "ask", "off"] as const;
+export const ToolMode = z.enum(TOOL_MODES);
+export type ToolMode = z.infer<typeof ToolMode>;
+
+/** A tool's mode until someone picks one: tools that only read run on their own, the rest ask. */
+export function defaultToolMode(kind: ToolKind): ToolMode {
+  return kind === "read" ? "auto" : "ask";
+}
+
+/**
+ * A tool as settings show it. kind, mode: only for a remote connector's approved tools; chosen: the
+ * mode is someone's pick rather than the default for its kind.
+ */
+export const ConnectorTool = z.object({
+  name: z.string(),
+  description: z.string().optional(),
+  kind: ToolKind.optional(),
+  mode: ToolMode.optional(),
+  chosen: z.boolean().optional(),
+});
 export type ConnectorTool = z.infer<typeof ConnectorTool>;
+
+/** At most this many tools change in one request (a connector keeps at most 200). */
+export const MAX_TOOL_MODES = 500;
+
+/** Sets tools' modes by name; null puts a tool back to its kind's default. */
+export const SetToolModesInput = z.object({
+  modes: z
+    .record(z.string().min(1).max(200), ToolMode.nullable())
+    .refine((m) => Object.keys(m).length > 0 && Object.keys(m).length <= MAX_TOOL_MODES, `Between 1 and ${MAX_TOOL_MODES} tools`),
+});
+export type SetToolModesInput = z.infer<typeof SetToolModesInput>;
 
 /**
  * What can make a remote connector's tool look like prompt injection ("tool poisoning"), by the name

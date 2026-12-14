@@ -1,5 +1,5 @@
 import { createDb, schema } from "@myrel/db";
-import { ApproveToolsInput, CatalogCategory, createId, CreateConnectorInput, UpdateConnectorInput } from "@myrel/protocol";
+import { ApproveToolsInput, CatalogCategory, createId, CreateConnectorInput, SetToolModesInput, UpdateConnectorInput } from "@myrel/protocol";
 import { getAgentByName } from "agents";
 import { and, asc, eq } from "drizzle-orm";
 import { type Context, Hono } from "hono";
@@ -20,6 +20,7 @@ import {
   presentConnectors,
   readSecrets,
   sealSecrets,
+  setConnectorToolModes,
 } from "../connectors/store";
 import { canAddConnector } from "../extensions";
 import { type AppEnv, fromApp, requireUser } from "../middleware";
@@ -83,6 +84,7 @@ function connectorRoutes(scope: (c: Context<AppEnv>) => Promise<Scope | null>) {
         toolPins: null,
         heldTools: [],
         toolWarnings: [],
+        toolModes: {},
         createdBy: c.get("user").id,
         createdAt: now,
         updatedAt: now,
@@ -166,7 +168,7 @@ function connectorRoutes(scope: (c: Context<AppEnv>) => Promise<Scope | null>) {
       }
       // Another server's tools are approved afresh: its first listing approves the ones that look clean.
       if (row.transport === "http" && fields.url !== undefined && sameAddress(fields.url) !== sameAddress(row.url ?? "")) {
-        Object.assign(next, { toolPins: null, heldTools: [], toolWarnings: [] });
+        Object.assign(next, { toolPins: null, heldTools: [], toolWarnings: [], toolModes: {} });
       }
       // A new address needs a new sign-in: the old token was for the old server.
       if (row.auth === "oauth" && fields.url !== undefined && fields.url !== row.url) {
@@ -219,6 +221,23 @@ function connectorRoutes(scope: (c: Context<AppEnv>) => Promise<Scope | null>) {
         return c.json({ error: "not_found", message: "That tool is not waiting for approval." }, 404);
       }
       const next = await approveConnectorTools(c.env, row, name);
+      return c.json({ connector: await presentConnector(c.env, next, s.canEdit) });
+    })
+    /**
+     * Sets how agents may call some of the connector's approved tools (body { modes: { name: mode |
+     * null } }): auto, ask or off, null for the default of its kind. Whoever may change the connector
+     * may set them; each pick holds for the tool's approved version only.
+     */
+    .put("/:connectorId/tools/modes", async (c) => {
+      const s = await scope(c);
+      if (!s) return c.json({ error: "not_found" }, 404);
+      const row = await findConnector(c.env, s.owner, c.req.param("connectorId"));
+      if (!row || row.transport !== "http") return c.json({ error: "not_found" }, 404);
+      if (!s.canEdit) return c.json({ error: "forbidden", message: "Only project owners and admins can change how a connector's tools are called." }, 403);
+      const input = SetToolModesInput.safeParse(await c.req.json().catch(() => ({})));
+      if (!input.success) return c.json({ error: "invalid_input", issues: input.error.issues }, 400);
+      const next = await setConnectorToolModes(c.env, row, input.data.modes);
+      if (!next) return c.json({ error: "not_found", message: "That tool is not one of the connector's approved tools." }, 404);
       return c.json({ connector: await presentConnector(c.env, next, s.canEdit) });
     })
     /** Dismisses an official server's tool warnings; held tools stay held. */

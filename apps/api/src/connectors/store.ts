@@ -1,12 +1,12 @@
 import { createDb, schema } from "@myrel/db";
-import { type Connector, connectorSlug, type ConnectorScope } from "@myrel/protocol";
+import { type Connector, connectorSlug, type ConnectorScope, type ConnectorTool, type ToolMode } from "@myrel/protocol";
 import { and, eq, inArray } from "drizzle-orm";
 import { decryptSecret, encryptSecret } from "../crypto";
 import { isOfficialAddress, type OfficialMark, officialMarks, sameAddress } from "./catalog";
 import { probeConnector } from "./client";
 import type { ToolGuard } from "./gateway";
 import { accessToken } from "./oauth";
-import { approveTools, pendingChanges, reconcileTools, type ToolState } from "./pins";
+import { approveTools, type KnownTool, pendingChanges, pickToolModes, reconcileTools, toolKind, toolMode, type ToolState } from "./pins";
 import type { ScannedTool } from "./tool-scan";
 
 const { connectors, projectConnectors, runners } = schema;
@@ -29,7 +29,7 @@ export function toConnector(row: ConnectorRow, canEdit: boolean, official: Offic
     enabled: row.enabled,
     status: row.status,
     lastError: row.lastError,
-    tools: row.tools.map((t) => ({ name: t.name, ...(t.description !== undefined && { description: t.description }) })),
+    tools: row.tools.map((t) => presentTool(row, t)),
     canEdit,
     createdAt: row.createdAt.toISOString(),
     official,
@@ -42,6 +42,17 @@ export function toConnector(row: ConnectorRow, canEdit: boolean, official: Offic
     })),
     toolWarnings: row.toolWarnings.map((w) => ({ name: w.name, reason: w.reason, signals: w.signals, at: new Date(w.at).toISOString() })),
   };
+}
+
+/**
+ * A listed tool as settings show it: for a remote connector's approved tool also what it does (as
+ * its server claims) and how agents may call it. Held tools have no mode until approved.
+ */
+function presentTool(row: ConnectorRow, t: ConnectorRow["tools"][number]): ConnectorTool {
+  const base = { name: t.name, ...(t.description !== undefined && { description: t.description }) };
+  if (row.transport !== "http" || !row.toolPins || !Object.hasOwn(row.toolPins, t.name)) return base;
+  const { mode, chosen } = toolMode({ pins: row.toolPins, tools: row.tools, modes: row.toolModes }, t.name);
+  return { ...base, kind: toolKind(row.tools, row.toolPins, t.name), mode, chosen };
 }
 
 /** Connectors as the settings show them, each marked official when its address is an official server's. */
@@ -195,9 +206,17 @@ export async function connectorHeaders(env: Env, row: ConnectorRow): Promise<Rec
 
 /**
  * A remote connector as the gateway calls it: where, with which headers, and which of its tools are
- * approved. readOnly: tool name → fingerprint of the version its last check saw annotated read-only.
+ * approved. tools: what its last check saw of each tool's annotations; modes: the tools whose mode someone picked.
  */
-export type RemoteTarget = { id: string; name: string; url: string; headers: Record<string, string>; pinning: ToolState; readOnly: Record<string, string> };
+export type RemoteTarget = {
+  id: string;
+  name: string;
+  url: string;
+  headers: Record<string, string>;
+  pinning: ToolState;
+  tools: KnownTool[];
+  modes: ConnectorRow["toolModes"];
+};
 
 /** Where the gateway sends a remote connector's calls, with its headers. Null once it is gone, off or signed out. */
 export async function remoteTarget(env: Env, id: string): Promise<RemoteTarget | null> {
@@ -205,8 +224,8 @@ export async function remoteTarget(env: Env, id: string): Promise<RemoteTarget |
   if (!row || !row.enabled || row.transport !== "http" || !row.url) return null;
   const headers = await connectorHeaders(env, row);
   if (!headers) return null;
-  const readOnly = Object.fromEntries(row.tools.filter((t) => t.readOnly).map((t) => [t.name, t.readOnly!]));
-  return { id: row.id, name: row.name, url: row.url, headers, pinning: toolState(row), readOnly };
+  const tools = row.tools.map((t) => ({ name: t.name, ...(t.readOnly && { readOnly: t.readOnly }), ...(t.destructive && { destructive: t.destructive }) }));
+  return { id: row.id, name: row.name, url: row.url, headers, pinning: toolState(row), tools, modes: row.toolModes };
 }
 
 export function toolState(row: Pick<ConnectorRow, "toolPins" | "heldTools" | "toolWarnings">): ToolState {
@@ -219,15 +238,15 @@ export function toolState(row: Pick<ConnectorRow, "toolPins" | "heldTools" | "to
  * server, approved with a warning) before the agent sees the list. Before the connector's first
  * complete listing (checkConnector, which a turn starts for it) its suspicious tools are hidden.
  */
-export function toolGuard(env: Env, target: Pick<RemoteTarget, "id" | "name" | "pinning"> & Partial<Pick<RemoteTarget, "readOnly">>): ToolGuard {
+export function toolGuard(env: Env, target: Pick<RemoteTarget, "id" | "name" | "pinning"> & Partial<Pick<RemoteTarget, "tools" | "modes">>): ToolGuard {
   let state = target.pinning;
   return {
     connector: target.name,
     held: () => state.held,
     // Before the first complete listing nothing is pinned yet, and only held tools are refused.
     approved: (name) => state.pins === null || Object.hasOwn(state.pins, name),
-    // Only while the version annotated read-only is the approved one: a change since is held anyway.
-    readOnly: (name) => !!state.pins && Object.hasOwn(state.pins, name) && target.readOnly?.[name] === state.pins[name],
+    // Marks and picks hold only for the version they were made for: a change since is held anyway.
+    mode: (name) => toolMode({ pins: state.pins, tools: target.tools ?? [], modes: target.modes ?? {} }, name).mode,
     async listed(tools) {
       if (state.pins === null) {
         const suspicious = reconcileTools(state, tools.filter((t) => t.signals.length), { official: false, complete: false });
@@ -262,6 +281,17 @@ export async function approveConnectorTools(env: Env, row: ConnectorRow, name?: 
   const set = { toolPins: next.pins, heldTools: next.held, toolWarnings: next.warnings };
   await createDb(env.DB).update(connectors).set(set).where(eq(connectors.id, row.id));
   return { ...row, ...set };
+}
+
+/**
+ * Sets how agents may call some of a connector's approved tools (null: back to the default for its
+ * kind). Null when a tool named is not among the approved ones.
+ */
+export async function setConnectorToolModes(env: Env, row: ConnectorRow, changes: Record<string, ToolMode | null>): Promise<ConnectorRow | null> {
+  const toolModes = pickToolModes({ pins: row.toolPins, tools: row.tools, modes: row.toolModes }, changes);
+  if (!toolModes) return null;
+  await createDb(env.DB).update(connectors).set({ toolModes }).where(eq(connectors.id, row.id));
+  return { ...row, toolModes };
 }
 
 /**

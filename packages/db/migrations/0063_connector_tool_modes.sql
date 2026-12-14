@@ -1,0 +1,1 @@
+ALTER TABLE `connectors` ADD `tool_modes` text DEFAULT '{}' NOT NULL;

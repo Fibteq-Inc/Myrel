@@ -1,7 +1,8 @@
+import type { ToolMode } from "@myrel/protocol";
 import { suspiciousSignals, wrapExternal } from "../agents/external";
 import { blockedUrl } from "./client";
 import { type AskInput, answerHeldCall, holdableCall } from "./input";
-import { heldMessage, type ToolState, unapprovedMessage } from "./pins";
+import { heldMessage, offMessage, type ToolState, unapprovedMessage } from "./pins";
 import { type ScannedTool, scanTool } from "./tool-scan";
 
 /**
@@ -16,8 +17,11 @@ export type ToolGuard = {
   held(): ToolState["held"];
   /** Whether a tool is among the approved ones (every tool, before the connector's first complete listing). */
   approved(name: string): boolean;
-  /** Whether the approved version of a tool is annotated read-only (`readOnlyHint`). */
-  readOnly(name: string): boolean;
+  /**
+   * How agents may call a tool (ToolMode): auto runs without asking, ask waits for a person's OK in a
+   * marked thread (onAct), off is hidden and refused. Defaults by what its approved version claims.
+   */
+  mode(name: string): ToolMode;
   /** Told what a listing showed, before the agent sees it: records what is new or changed. */
   listed(tools: ScannedTool[]): Promise<void>;
 };
@@ -58,8 +62,9 @@ export async function proxyMcp(
   /** The connector's tool approvals: held tools are hidden from listings, and calls of held or unapproved tools refused. */
   guard?: ToolGuard,
   /**
-   * Asked before a call of a tool not annotated read-only goes out: null when it may, else why not,
-   * for the agent. In a thread that read outside text a person allows each such call on a card.
+   * Asked before a call of a tool whose mode is not "auto" goes out (by default, one not annotated
+   * read-only): null when it may, else why not, for the agent. In a thread that read outside text a
+   * person allows each such call on a card.
    */
   onAct?: (tool: string, args: unknown) => Promise<string | null>,
 ): Promise<Response> {
@@ -265,18 +270,20 @@ function refuseCall(messages: RpcRequest[], header: string | null, guard?: ToolG
     const name = toolName(m);
     if (header !== null && (batch || header !== name)) return gatewayError("The Mcp-Name header does not match the tool called.", -32020);
     if (!guard) continue;
-    const message = heldMessage({ held: guard.held() }, name, guard.connector) ?? (guard.approved(name) ? null : unapprovedMessage(name, guard.connector));
+    const message =
+      heldMessage({ held: guard.held() }, name, guard.connector) ??
+      (!guard.approved(name) ? unapprovedMessage(name, guard.connector) : guard.mode(name) === "off" ? offMessage(name, guard.connector) : null);
     if (message) return refusal(m, message, batch);
   }
   return null;
 }
 
-/** Asks about each call of a tool not annotated read-only (see proxyMcp's onAct): the refusal of the first one not allowed, or null. */
+/** Asks about each call of a tool whose mode is not "auto" (see proxyMcp's onAct): the refusal of the first one not allowed, or null. */
 async function refuseAct(messages: RpcRequest[], guard: ToolGuard | undefined, onAct: (tool: string, args: unknown) => Promise<string | null>): Promise<Response | null> {
   for (const m of messages) {
     if (m.method !== "tools/call") continue;
     const name = toolName(m);
-    if (guard?.readOnly(name)) continue;
+    if (guard?.mode(name) === "auto") continue;
     const why = await onAct(name, m.params?.arguments).catch((err: unknown) => `Myrel could not ask about this call: ${String(err)}`);
     if (why) return refusal(m, why, messages.length > 1);
   }
@@ -327,7 +334,7 @@ async function readMessages(text: string, a: Answer): Promise<string | null> {
 }
 
 /**
- * Leaves the held tools out of each tools/list result, once the guard has recorded what it showed.
+ * Leaves the held tools (and those turned off) out of each tools/list result, once the guard has recorded what it showed.
  * A listing that hides some is not to be cached (MCP 2026-07-28's ttlMs), so an approval shows at
  * the next listing. Whether anything changed.
  */
@@ -342,7 +349,7 @@ async function filterListing(messages: unknown[], guard: ToolGuard): Promise<boo
     const held = new Set(guard.held().map((h) => h.name));
     const kept = tools.filter((t) => {
       const name = (t as { name?: unknown } | null)?.name;
-      return typeof name === "string" && !held.has(name) && guard.approved(name);
+      return typeof name === "string" && !held.has(name) && guard.approved(name) && guard.mode(name) !== "off";
     });
     if (kept.length === tools.length) continue;
     result.tools = kept;

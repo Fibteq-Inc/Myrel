@@ -1,4 +1,5 @@
-import type { HeldToolRow, ToolWarningRow } from "@myrel/db/schema";
+import type { HeldToolRow, ToolModeRow, ToolWarningRow } from "@myrel/db/schema";
+import { defaultToolMode, TOOL_MODES, type ToolKind, type ToolMode } from "@myrel/protocol";
 import type { ScannedTool } from "./tool-scan";
 
 /**
@@ -97,4 +98,60 @@ export function heldMessage(state: Pick<ToolState, "held">, tool: string, connec
 /** Why a call of a tool that is not among a connector's approved ones is refused, for the agent to pass on. */
 export function unapprovedMessage(tool: string, connector: string): string {
   return `The tool ${tool} is not one of the approved tools of ${connector}. Use only the tools its listing shows; a new tool waits for approval in the connector's settings, which a project owner or admin (or, for a personal connector, its owner) gives there.`;
+}
+
+/** Why a call of a tool someone turned off is refused, for the agent to pass on. */
+export function offMessage(tool: string, connector: string): string {
+  return `The tool ${tool} of ${connector} is turned off in the connector's settings, so agents cannot call it. Carry on without it; if the work needs it, tell the person, who can turn it on there.`;
+}
+
+/** A listed tool's annotation marks, as the connector's row keeps them (see client.ts ListedTool). */
+export type KnownTool = { name: string; readOnly?: string; destructive?: string };
+
+/**
+ * What an approved tool does, as the annotations of its approved version claim. A tool not
+ * approved, or whose marks are of another version than the approved one, counts as "write".
+ */
+export function toolKind(tools: readonly KnownTool[], pins: ToolState["pins"], name: string): ToolKind {
+  const approved = pins && Object.hasOwn(pins, name) ? pins[name] : undefined;
+  const tool = approved ? tools.find((t) => t.name === name) : undefined;
+  if (!tool) return "write";
+  if (tool.readOnly === approved) return "read";
+  if (tool.destructive === approved) return "destructive";
+  return "write";
+}
+
+/**
+ * How the gateway lets agents call a tool: someone's pick while it is for the approved version (a
+ * pick never moves to a changed tool), else its kind's default. chosen: it is someone's pick.
+ */
+export function toolMode(
+  state: { pins: ToolState["pins"]; tools: readonly KnownTool[]; modes: Readonly<Record<string, ToolModeRow>> },
+  name: string,
+): { mode: ToolMode; chosen: boolean } {
+  const approved = state.pins && Object.hasOwn(state.pins, name) ? state.pins[name] : undefined;
+  const picked = Object.hasOwn(state.modes, name) ? state.modes[name] : undefined;
+  if (approved && picked && picked.fingerprint === approved && (TOOL_MODES as readonly string[]).includes(picked.mode)) return { mode: picked.mode, chosen: true };
+  return { mode: defaultToolMode(toolKind(state.tools, state.pins, name)), chosen: false };
+}
+
+/**
+ * A connector's picks once `changes` are made (null: back to the default), each bound to the tool's
+ * approved fingerprint. A pick equal to its kind's default is not kept, nor one for a version no
+ * longer approved. Null when a tool named is not among the approved ones.
+ */
+export function pickToolModes(
+  state: { pins: ToolState["pins"]; tools: readonly KnownTool[]; modes: Readonly<Record<string, ToolModeRow>> },
+  changes: Record<string, ToolMode | null>,
+): Record<string, ToolModeRow> | null {
+  const pins = state.pins;
+  if (!pins) return null;
+  const next: Record<string, ToolModeRow> = {};
+  for (const [name, row] of Object.entries(state.modes)) if (Object.hasOwn(pins, name) && pins[name] === row.fingerprint) next[name] = row;
+  for (const [name, mode] of Object.entries(changes)) {
+    if (!Object.hasOwn(pins, name)) return null;
+    delete next[name];
+    if (mode && mode !== defaultToolMode(toolKind(state.tools, pins, name))) next[name] = { mode, fingerprint: pins[name]! };
+  }
+  return next;
 }
