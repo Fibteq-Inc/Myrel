@@ -1,4 +1,4 @@
-import { ApiError } from "@myrel/client";
+import { ApiError, toolGroups, toolModeChange, unlocksDestructive } from "@myrel/client";
 import type { MessageKey, Translate } from "@myrel/i18n";
 import { useT } from "@myrel/i18n/react";
 import {
@@ -8,19 +8,26 @@ import {
   CONNECTOR_PRESETS,
   type Connector,
   type ConnectorPreset,
+  type ConnectorTool,
   type ConnectorRunsOn,
   type CreateConnectorInput,
   ENV_NAME,
   HEADER_NAME,
+  TOOL_MODES,
   TOOL_SIGNALS,
+  type ToolKind,
+  type ToolMode,
   type ToolSignal,
   type UpdateConnectorInput,
 } from "@myrel/protocol";
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  Ban,
   Check,
   ChevronDown,
   ExternalLink,
+  Eye,
+  Hand,
   CircleAlert,
   CircleCheck,
   Globe,
@@ -29,6 +36,7 @@ import {
   LogIn,
   MoreHorizontal,
   Pencil,
+  PenLine,
   Plus,
   RefreshCw,
   Search,
@@ -648,7 +656,15 @@ function ConnectorItem({ connector: c, projectId, highlight }: { connector: Conn
               ))}
             </div>
           )}
-          {c.tools.length > 0 ? (
+          {toolGroups(c.tools).length > 0 ? (
+            <div>
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-muted">{t("connectors.tools")}</span>
+                {refreshTools}
+              </div>
+              <ToolModes connector={c} projectId={projectId} onChange={replace} />
+            </div>
+          ) : c.tools.length > 0 ? (
             <div>
               <div className="mb-1.5 flex items-center justify-between gap-2">
                 <span className="text-xs font-medium text-muted">{t("connectors.tools")}</span>
@@ -698,6 +714,113 @@ function ConnectorItem({ connector: c, projectId, highlight }: { connector: Conn
 function firstLine(text: string) {
   const line = text.split("\n")[0]!.trim();
   return line.length > 140 ? `${line.slice(0, 140)}…` : line;
+}
+
+const KIND_ICONS: Record<ToolKind, typeof Eye> = { read: Eye, write: PenLine, destructive: Trash2 };
+const KIND_COLORS: Record<ToolKind, string> = { read: "text-ok", write: "text-warn", destructive: "text-bad" };
+const MODE_ICONS: Record<ToolMode, typeof Check> = { auto: Check, ask: Hand, off: Ban };
+/** The picked button's colors: green runs, amber asks, red is off. */
+const MODE_ON: Record<ToolMode, string> = { auto: "bg-ok-soft text-ok", ask: "bg-warn-soft text-warn", off: "bg-bad-soft text-bad" };
+
+/**
+ * A remote connector's approved tools grouped by what they claim to do (read, write, can delete),
+ * each with three icon buttons for how agents may call it (auto, ask, off); a group's buttons set
+ * all of its tools. Whoever may edit the connector picks; a tool that can delete asks before it is
+ * made automatic.
+ */
+function ToolModes({ connector: c, projectId, onChange }: { connector: Connector; projectId?: string; onChange: (next: Connector) => void }) {
+  const t = useT();
+  const confirm = useConfirm();
+  const save = useMutation({ mutationFn: (modes: Record<string, ToolMode>) => api.setConnectorToolModes(c.id, modes, projectId), onSuccess: onChange });
+  const pick = async (tools: ConnectorTool[], mode: ToolMode) => {
+    const change = toolModeChange(tools, mode);
+    if (!Object.keys(change).length) return;
+    if (unlocksDestructive(tools, mode)) {
+      const ok = await confirm({
+        title: t("connectors.toolMode.destructiveTitle"),
+        body: t("connectors.toolMode.destructiveBody"),
+        action: t("connectors.toolMode.destructiveAction"),
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    save.mutate(change);
+  };
+  const disabled = !c.canEdit || save.isPending;
+  return (
+    <div className="space-y-2">
+      <div className="max-h-[28rem] space-y-2 overflow-y-auto">
+        {toolGroups(c.tools).map((group) => {
+          const KindIcon = KIND_ICONS[group.kind];
+          const label = t(`connectors.toolKind.${group.kind}`);
+          return (
+            <section key={group.kind} className="overflow-hidden rounded-lg border border-line">
+              <div className="flex items-center gap-2 bg-hover/60 px-2.5 py-1.5">
+                <KindIcon size={13} className={cn("flex-none", KIND_COLORS[group.kind])} aria-hidden="true" />
+                <span className="min-w-0 flex-1 truncate text-xs font-medium text-fg">
+                  {label} <span className="font-normal text-subtle">{group.tools.length}</span>
+                </span>
+                <ModeButtons label={label} mode={group.mode} disabled={disabled} onPick={(mode) => void pick(group.tools, mode)} />
+              </div>
+              <ul>
+                {group.tools.map((tool) => (
+                  <li key={tool.name} className="flex items-center gap-2 border-t border-line px-2.5 py-1.5 text-xs">
+                    <span className="min-w-0 flex-1">
+                      <code className="block truncate font-mono text-body" title={tool.name}>
+                        {tool.name}
+                      </code>
+                      {tool.description && <span className="block truncate text-subtle">{firstLine(tool.description)}</span>}
+                    </span>
+                    <ModeButtons label={tool.name} mode={tool.mode!} disabled={disabled} onPick={(mode) => void pick([tool], mode)} />
+                  </li>
+                ))}
+              </ul>
+            </section>
+          );
+        })}
+      </div>
+      <p className="text-xs text-subtle">
+        {t("connectors.toolMode.claim")}
+        {!c.canEdit && ` ${t("connectors.toolMode.readOnly")}`}
+      </p>
+      {save.error && <p className="text-xs text-bad">{connectorError(save.error, t)}</p>}
+    </div>
+  );
+}
+
+/** Three icon buttons (auto, ask, off) with the picked one lit; "mixed" lights none and draws a dashed frame. */
+function ModeButtons({ label, mode, disabled, onPick }: { label: string; mode: ToolMode | "mixed"; disabled: boolean; onPick: (mode: ToolMode) => void }) {
+  const t = useT();
+  return (
+    <div
+      role="group"
+      aria-label={mode === "mixed" ? `${label}: ${t("connectors.toolMode.mixed")}` : label}
+      className={cn("inline-flex flex-none overflow-hidden rounded-md border border-line bg-panel", mode === "mixed" && "border-dashed")}
+    >
+      {TOOL_MODES.map((m, i) => {
+        const Icon = MODE_ICONS[m];
+        const on = mode === m;
+        return (
+          <button
+            key={m}
+            type="button"
+            disabled={disabled}
+            aria-pressed={on}
+            title={`${t(`connectors.toolMode.${m}`)}: ${t(`connectors.toolMode.${m}Hint`)}`}
+            onClick={() => onPick(m)}
+            className={cn(
+              "grid h-6 w-7 place-items-center transition-colors disabled:cursor-default",
+              i > 0 && "border-l border-line",
+              on ? MODE_ON[m] : "text-subtle enabled:hover:bg-hover enabled:hover:text-fg",
+            )}
+          >
+            <Icon size={13} aria-hidden="true" />
+            <span className="sr-only">{t(`connectors.toolMode.${m}`)}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
 }
 
 /** What looked like prompt injection in a tool, in words (TOOL_SIGNALS); an unknown name as it is. */

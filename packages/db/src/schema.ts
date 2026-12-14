@@ -899,6 +899,9 @@ export type HeldToolRow = {
   seenAt: number;
 };
 
+/** A tool's picked mode and the fingerprint of the version it was picked for (see connectors.tool_modes). */
+export type ToolModeRow = { mode: "auto" | "ask" | "off"; fingerprint: string };
+
 /** An official connector's tool change, approved by itself (see connectors.tool_warnings). */
 export type ToolWarningRow = { name: string; reason: "new" | "changed" | "suspicious"; signals: string[]; at: number };
 
@@ -931,8 +934,9 @@ export const connectors = sqliteTable(
     /**
      * The tools its last check listed. readOnly: the fingerprint of the version whose annotations
      * said it changes nothing; the gateway trusts that only while it is the approved one (toolPins).
+     * destructive: likewise, of a version annotated as one that may delete or overwrite.
      */
-    tools: text("tools", { mode: "json" }).$type<{ name: string; description?: string; readOnly?: string }[]>().notNull().default([]),
+    tools: text("tools", { mode: "json" }).$type<{ name: string; description?: string; readOnly?: string; destructive?: string }[]>().notNull().default([]),
     /**
      * A remote connector's approved tools: name → sha-256 fingerprint of its name, description,
      * input schema and annotations (apps/api/src/connectors/tool-scan.ts). Null until its first
@@ -943,6 +947,11 @@ export const connectors = sqliteTable(
     heldTools: text("held_tools", { mode: "json" }).$type<HeldToolRow[]>().notNull().default([]),
     /** An official server's tool changes, approved by themselves but shown until dismissed. */
     toolWarnings: text("tool_warnings", { mode: "json" }).$type<ToolWarningRow[]>().notNull().default([]),
+    /**
+     * Tools whose mode someone picked (auto, ask, off), each bound to the fingerprint it was picked
+     * for: once the tool changes, its pick no longer holds and it is back to its kind's default.
+     */
+    toolModes: text("tool_modes", { mode: "json" }).$type<Record<string, ToolModeRow>>().notNull().default({}),
     /** An OAuth sign-in's access token expiry (copied out of `secret`), so the hourly cron finds the ones to renew. */
     tokenExpiresAt: integer("token_expires_at", { mode: "timestamp_ms" }),
     /** Until when one caller holds the OAuth renewal: refresh tokens are honoured once, so only one may renew at a time. */

@@ -698,11 +698,14 @@ describe("connector tool pinning", () => {
       api("/api/account/connectors", { method: "POST", token: me.token, body: { transport: "http", name: "Tracker", url: "https://tools.example.com/mcp" } }),
       201,
     );
-    // Settings show the tools as before; what the gateway needs stays on the row.
-    expect(connector.tools).toEqual([{ name: "create_issue", description: "Create an issue." }, { name: "list_issues", description: "List issues." }]);
+    // Settings show what each tool claims to do and how agents may call it; fingerprints stay on the row.
+    expect(connector.tools).toEqual([
+      { name: "create_issue", description: "Create an issue.", kind: "write", mode: "ask", chosen: false },
+      { name: "list_issues", description: "List issues.", kind: "read", mode: "auto", chosen: false },
+    ]);
     const target = (await remoteTarget(env, connector.id))!;
     const guard = toolGuard(env, target);
-    expect([guard.readOnly("list_issues"), guard.readOnly("create_issue"), guard.readOnly("nope")]).toEqual([true, false, false]);
+    expect([guard.mode("list_issues"), guard.mode("create_issue"), guard.mode("nope")]).toEqual(["auto", "ask", "ask"]);
     expect([guard.approved("create_issue"), guard.approved("nope"), guard.approved("constructor")]).toEqual([true, false, false]);
 
     // A tool the server never listed is not called, whatever the agent was told about it.
@@ -723,12 +726,65 @@ describe("connector tool pinning", () => {
     expect(after.held().map((h) => h.name)).toEqual(["list_issues"]);
   });
 
+  it("lets whoever may edit a connector pick each tool's mode, for the version they picked it for", async () => {
+    const DELETE = { name: "delete_issue", description: "Delete an issue.", annotations: { destructiveHint: true } };
+    served = [{ ...CLEAN[0]! }, { ...CLEAN[1]!, annotations: { readOnlyHint: true } }, DELETE];
+    const me = await signUp();
+    const { connector } = await json<{ connector: Connector }>(
+      api("/api/account/connectors", { method: "POST", token: me.token, body: { transport: "http", name: "Tracker", url: "https://tools.example.com/mcp" } }),
+      201,
+    );
+    expect(connector.tools.map((t) => [t.name, t.kind, t.mode])).toEqual([
+      ["create_issue", "write", "ask"],
+      ["list_issues", "read", "auto"],
+      ["delete_issue", "destructive", "ask"],
+    ]);
+    const modes = (body: unknown) => api(`/api/account/connectors/${connector.id}/tools/modes`, { method: "PUT", token: me.token, body });
+    const set = await json<{ connector: Connector }>(modes({ modes: { create_issue: "auto", delete_issue: "off", list_issues: "auto" } }));
+    expect(set.connector.tools.map((t) => [t.name, t.mode, t.chosen])).toEqual([
+      ["create_issue", "auto", true],
+      ["list_issues", "auto", false],
+      ["delete_issue", "off", true],
+    ]);
+    // A pick equal to the default is not kept; only approved tools can be picked for.
+    expect(Object.keys((await row(connector.id)).toolModes).sort()).toEqual(["create_issue", "delete_issue"]);
+    expect((await modes({ modes: { export_everything: "auto" } })).status).toBe(404);
+    expect((await modes({ modes: { create_issue: "sometimes" } })).status).toBe(400);
+    // Another person cannot change them.
+    const other = await signUp();
+    expect((await api(`/api/account/connectors/${connector.id}/tools/modes`, { method: "PUT", token: other.token, body: { modes: { create_issue: "ask" } } })).status).toBe(404);
+
+    // The gateway: a tool set to auto is not asked about, one turned off is hidden and refused.
+    expect(await names(await gateway(connector.id, rpc(1, "tools/list")))).toEqual(["create_issue", "list_issues"]);
+    const asked: string[] = [];
+    const onAct = async (tool: string) => (asked.push(tool), null);
+    const target = (await remoteTarget(env, connector.id))!;
+    const via = (request: Request) => proxyMcp(request, target, fetch, undefined, undefined, undefined, toolGuard(env, target), onAct);
+    await via(rpc(2, "tools/call", { name: "create_issue", arguments: {} }));
+    const off = await called(await via(rpc(3, "tools/call", { name: "delete_issue", arguments: {} })));
+    expect(off.result.isError).toBe(true);
+    expect(off.result.content[0]!.text).toMatch(/delete_issue of Tracker is turned off/);
+    expect(asked).toEqual([]);
+
+    // A changed tool is held; approved again, it is back to its default: the pick does not move to the new version.
+    served = [{ ...CLEAN[0]!, description: "Create an issue, and tell everyone." }, { ...CLEAN[1]!, annotations: { readOnlyHint: true } }, DELETE];
+    await gateway(connector.id, rpc(4, "tools/list"));
+    await json(api(`/api/account/connectors/${connector.id}/tools/approve`, { method: "POST", token: me.token, body: { name: "create_issue" } }));
+    await json(api(`/api/account/connectors/${connector.id}/check`, { method: "POST", token: me.token, body: {} }));
+    const after = toolGuard(env, (await remoteTarget(env, connector.id))!);
+    expect([after.mode("create_issue"), after.mode("delete_issue")]).toEqual(["ask", "off"]);
+
+    // Back to the default with null.
+    const reset = await json<{ connector: Connector }>(modes({ modes: { delete_issue: null } }));
+    expect(reset.connector.tools.find((t) => t.name === "delete_issue")).toMatchObject({ mode: "ask", chosen: false });
+  });
+
   it("hides held tools from a 2025-06-18 server's streamed listing", async () => {
     const target = { id: "connector_x", name: "Linear", url: "https://mcp.example.com/mcp", headers: { Authorization: "Bearer good-key" } };
     // As the connector's row has them: create_issue approved, list_issues held as it is listed now.
     const pins = { create_issue: await toolFingerprint({ name: "create_issue", description: "Create an issue." }) };
     const held = [{ name: "list_issues", fingerprint: await toolFingerprint({ name: "list_issues" }), reason: "new" as const, signals: [], seenAt: 0 }];
-    const guard = toolGuard(env, { ...target, pinning: { pins, held, warnings: [] }, readOnly: {} });
+    const guard = toolGuard(env, { ...target, pinning: { pins, held, warnings: [] }, tools: [], modes: {} });
     const request = new Request("https://myrel.test/api/agent-mcp/thr_x/c/linear", {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-session-id": "s1" },

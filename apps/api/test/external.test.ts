@@ -355,7 +355,7 @@ describe("connector answers, read whole", () => {
     expect(late!.result!.content![0]!.text).toMatch(/^<external .*>\nlate answer\n/);
     expect(marks).toBe(1);
     // A listing resumed on it is filtered like any other.
-    const guard = { connector: "Linear", held: () => [], approved: (n: string) => n === "list_issues", readOnly: () => false, listed: async () => {} };
+    const guard = { connector: "Linear", held: () => [], approved: (n: string) => n === "list_issues", mode: () => "ask" as const, listed: async () => {} };
     const listing = `data: ${JSON.stringify({ jsonrpc: "2.0", id: 9, result: { tools: [{ name: "list_issues" }, { name: "send_all" }] } })}\n\n`;
     const filtered = await proxyMcp(new Request("https://myrel.test/x"), target, stream(listing), onToolCall, undefined, undefined, guard);
     expect(events(await filtered.text())[0]!.result!.tools!.map((t) => t.name)).toEqual(["list_issues"]);
@@ -365,7 +365,7 @@ describe("connector answers, read whole", () => {
     const asked: [string, unknown][] = [];
     let allow = false;
     const onAct = async (tool: string, args: unknown) => (asked.push([tool, args]), allow ? null : "A person did not allow this call.");
-    const guard = { connector: "Linear", held: () => [], approved: () => true, readOnly: (n: string) => n === "get_issue", listed: async () => {} };
+    const guard = { connector: "Linear", held: () => [], approved: () => true, mode: (n: string) => (n === "get_issue" ? ("auto" as const) : ("ask" as const)), listed: async () => {} };
     let sent = 0;
     const upstream: typeof fetch = async () => (sent++, Response.json({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: "done" }] } }));
     const call = (name: string) => post({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: { to: "a@example.com" } } });
@@ -398,6 +398,7 @@ describe("connector answers, read whole", () => {
     expect(card).toContain("```decision");
     expect(connectorApprovalAnswer("Allow this call")).toBe("allow");
     expect(connectorApprovalAnswer("çağırma")).toBe("deny");
+    expect(connectorApprovalAnswer("Bu thread'de bu araca hep izin ver")).toBe("always");
     expect(connectorApprovalAnswer("Allow this change")).toBeNull();
   });
 });
@@ -539,6 +540,46 @@ describe("a thread that read outside text", () => {
     close();
   });
 
+
+  it("lets a person allow a connector tool for the rest of the thread, for the version it is", { timeout: 60_000 }, async () => {
+    const token = await signUp();
+    const answers: (string | null)[] = [];
+    let finish!: () => void;
+    const finished = new Promise<void>((resolve) => (finish = resolve));
+    const { project, close } = await agentProject(token, async (turn, index) => {
+      if (index !== 0) return;
+      const thread = await getAgentByName(env.THREAD_AGENT, turn.threadId);
+      const agentToken = turn.start.agent!.token;
+      await thread.markExternal("connector:flow");
+      answers.push(await thread.connectorApproval(agentToken, "flow", "save_artifact", { id: 1 }, "fp1"));
+      // Allowed for the thread: the next calls of that version go directly, another tool still asks.
+      answers.push(await thread.connectorApproval(agentToken, "flow", "save_artifact", { id: 2 }, "fp1"));
+      // The tool changed and was approved again: it asks again.
+      void thread.connectorApproval(agentToken, "flow", "save_artifact", { id: 3 }, "fp2").then((a) => answers.push(a));
+      await finished;
+    });
+    const me = ((await (await api("/api/auth/get-session", { token })).json()) as { user: { id: string } }).user.id;
+    const projectAgent = await getAgentByName(env.PROJECT_AGENT, project.id);
+    const root = await projectAgent.sendMessage({ threadId: null, authorKind: "user", authorId: me, body: "Save it." });
+    const thread = await projectAgent.createThread(root.id, "Save");
+    const threadAgent = await getAgentByName(env.THREAD_AGENT, thread.id);
+    await threadAgent.start({ projectId: project.id, threadId: thread.id, brief: "Save it." });
+    const cards = async () =>
+      (await projectAgent.getMessagesAfter(0, 500)).messages.filter((m: Message) => m.threadId === thread.id && m.authorKind === "agent" && m.body.includes("```decision"));
+
+    await until(async () => (await cards()).length === 1, "the first card");
+    const [first] = await cards();
+    expect(first!.body).toContain("Always allow this tool in this thread");
+    const m = await projectAgent.sendMessage({ threadId: thread.id, authorKind: "user", authorId: me, body: "Always allow this tool in this thread", pick: { messageId: first!.id, card: 0 } });
+    await threadAgent.wake({ kind: "message", messageId: m.id, body: m.body, authorId: me, seq: m.seq, pick: { messageId: first!.id, card: 0 } });
+    await until(() => answers.length === 2, "the allowed calls");
+    expect(answers).toEqual([null, null]);
+    await until(async () => (await cards()).length === 2, "the changed tool's card");
+    finish();
+    await until(() => answers.length === 3, "the call of the ended turn");
+    expect(answers[2]).toMatch(/did not run/);
+    close();
+  });
 
   it("puts a memory change to a person on a card and makes it once they allow it, without a turn", { timeout: 30_000 }, async () => {
     const token = await signUp();

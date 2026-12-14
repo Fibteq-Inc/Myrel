@@ -378,20 +378,36 @@ export type ConnectorApproval = {
   tool: string;
   preview: string;
   requester: string | null;
+  /** The approved version of the tool (its pinned fingerprint), which an "always" answer is for. */
+  fingerprint?: string;
   messageId?: string;
-  answer?: ExternalAnswer;
+  answer?: ConnectorAnswer;
   /** Nobody answered in time (or the turn ended first): the call did not run. */
   expired?: boolean;
 };
 
-const CONNECTOR_LABELS: Record<Lang, Record<ExternalAnswer, { label: string; consequence: string }>> = {
+/**
+ * A connector call's card answers: allow or deny this one call, or allow every call of the tool for
+ * the rest of the thread (as long as the tool stays the version it is now).
+ */
+export type ConnectorAnswer = ExternalAnswer | "always";
+
+const CONNECTOR_LABELS: Record<Lang, Record<ConnectorAnswer, { label: string; consequence: string }>> = {
   en: {
     allow: { label: "Allow this call", consequence: "The connector runs this one call, as shown above." },
     deny: { label: "Don't call it", consequence: "The connector does not run it; the agent carries on without it." },
+    always: {
+      label: "Always allow this tool in this thread",
+      consequence: "This call and the tool's later calls in this thread run without a card; the connector's settings stay as they are.",
+    },
   },
   tr: {
     allow: { label: "Bu çağrıya izin ver", consequence: "Bağlayıcı yukarıda gösterilen bu tek çağrıyı çalıştırır." },
     deny: { label: "Çağırma", consequence: "Bağlayıcı bunu çalıştırmaz; ajan onsuz devam eder." },
+    always: {
+      label: "Bu thread'de bu araca hep izin ver",
+      consequence: "Bu çağrı ve aracın bu thread'deki sonraki çağrıları kart çıkmadan çalışır; bağlayıcının ayarı değişmez.",
+    },
   },
 };
 
@@ -421,7 +437,7 @@ function shown(name: string): string {
 function connectorDecision(l: Lang): DecisionInput {
   return {
     question: l === "tr" ? "Bu bağlayıcı çağrısı yapılsın mı?" : "Run this connector call?",
-    options: (["deny", "allow"] as const).map((a) => CONNECTOR_LABELS[l][a]),
+    options: (["deny", "allow", "always"] as const).map((a) => CONNECTOR_LABELS[l][a]),
     recommended: 0,
   };
 }
@@ -433,8 +449,8 @@ export function connectorApprovalMessage(request: Pick<ConnectorApproval, "conne
   const what = `${shown(request.tool)} (${shown(request.connector)})`;
   const intro =
     l === "tr"
-      ? `Bu thread dışarıdan gelen içerik okudu (${from}). Ajan ${what} aracını çağırmak istiyor; bu araç bir şey gönderebilir ya da değiştirebilir, bu yüzden önce senin onayın gerekiyor. Çağrı en fazla 10 dakika bekler.`
-      : `This thread read content from outside the project (${from}). The agent wants to call ${what}, a tool that can send or change something, so a person allows it first. The call waits up to 10 minutes.`;
+      ? `Bu thread dışarıdan gelen içerik okudu (${from}). Ajan ${what} aracını çağırmak istiyor; bu araç bir şey gönderebilir ya da değiştirebilir ve bağlayıcının ayarında onay istiyor. Çağrı en fazla 10 dakika bekler. Hangi araçların sormadan çalışacağını bağlayıcının ayarlarından seçebilirsin.`
+      : `This thread read content from outside the project (${from}). The agent wants to call ${what}, a tool that can send or change something and is set to ask in the connector's settings, so a person allows it first. The call waits up to 10 minutes. Which tools run without asking can be chosen in the connector's settings.`;
   const who =
     l === "tr"
       ? "Yalnızca thread'i isteyen kişi ya da projenin sahibi veya bir yöneticisi yanıtlayabilir."
@@ -463,11 +479,11 @@ export function expiredConnectorApprovalMessage(request: Pick<ConnectorApproval,
 }
 
 /** Which answer a person's message gives to a connector call's card, matched on its labels in either language. */
-export function connectorApprovalAnswer(body: string): ExternalAnswer | null {
+export function connectorApprovalAnswer(body: string): ConnectorAnswer | null {
   const text = body.trim().toLocaleLowerCase("tr");
   for (const labels of Object.values(CONNECTOR_LABELS)) {
     for (const [answer, { label }] of Object.entries(labels)) {
-      if (label.toLocaleLowerCase("tr") === text) return answer as ExternalAnswer;
+      if (label.toLocaleLowerCase("tr") === text) return answer as ConnectorAnswer;
     }
   }
   return null;
@@ -476,6 +492,6 @@ export function connectorApprovalAnswer(body: string): ExternalAnswer | null {
 /** What the agent is told when a connector call it made was not allowed (or not answered in time). */
 export function connectorRefusedResult(request: Pick<ConnectorApproval, "connector" | "tool">, expired: boolean): string {
   return expired
-    ? `This call of ${request.tool} (${request.connector}) did not run: this thread read content from outside the project, so a person has to allow calls of tools that can send or change something, and nobody answered in time. Carry on without it and say in your reply that it waits for a person's OK.`
+    ? `This call of ${request.tool} (${request.connector}) did not run: this thread read content from outside the project, so a person has to allow calls of tools set to ask, and nobody answered in time. Carry on without it and say in your reply that it waits for a person's OK.`
     : `A person did not allow this call of ${request.tool} (${request.connector}), so it did not run. Do not try it another way; carry on without it and say so in your reply.`;
 }

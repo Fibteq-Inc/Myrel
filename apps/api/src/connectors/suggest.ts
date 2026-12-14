@@ -192,6 +192,7 @@ export async function connectOffer(
       toolPins: null,
       heldTools: [],
       toolWarnings: [],
+      toolModes: {},
       createdBy: userId,
       createdAt: now,
       updatedAt: now,
