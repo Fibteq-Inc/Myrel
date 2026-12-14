@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { idPattern } from "./ids";
 import { LineAgent, LineCompaction, ProjectId, TaskId, ThreadId, Timestamp } from "./models";
+import { ConnectorSignIn, SignInCode } from "./connectors";
 import { PermissionRules } from "./permissions";
 import { SshHostKey, SshHostName, SshKeyRef, SshLocalKey, SshResult, SshTarget } from "./ssh";
 
@@ -231,6 +232,8 @@ export type RunnerCli = z.infer<typeof RunnerCli>;
  * ("task.checkpoint"), and puts the worktree's files back to one when asked ("checkpoint.restore").
  * "permission-rules": applies task.start's `rules` (ProjectSettings.permissionRules) to the CLI's own
  * permission settings, and says in a "task.note" which of them the CLI cannot apply.
+ * "connector-login": runs a command connector's own sign-in on the computer and hands its link to
+ * Myrel ("connector.login.start/finish/cancel/check"); the login it makes stays on the computer.
  */
 export const RunnerFeature = z.enum([
   "folders",
@@ -260,6 +263,7 @@ export const RunnerFeature = z.enum([
   "cli-update",
   "checkpoints",
   "permission-rules",
+  "connector-login",
 ]);
 
 /**
@@ -524,6 +528,23 @@ export const ClaudeLoginStart = z.object({
 });
 export type ClaudeLoginStart = z.infer<typeof ClaudeLoginStart>;
 
+/**
+ * A command connector's sign-in waiting for the person (feature "connector-login"): the link its CLI
+ * printed, and the short code it asked to compare on that page, if any. needsCode: the page gives a
+ * code to bring back; otherwise the CLI finishes by itself once the page is done.
+ */
+export const ConnectorLoginStart = z.object({
+  loginId: z.string().uuid(),
+  url: z.url({ protocol: /^https$/ }).max(4000),
+  userCode: z.string().max(40).optional(),
+  needsCode: z.boolean(),
+});
+export type ConnectorLoginStart = z.infer<typeof ConnectorLoginStart>;
+
+/** Whether the connector's CLI is signed in on the computer; null when it has no status command to tell. */
+export const ConnectorLoginStatus = z.object({ signedIn: z.boolean().nullable() });
+export type ConnectorLoginStatus = z.infer<typeof ConnectorLoginStatus>;
+
 /** The code Claude Code shows after its browser sign-in; sent only to that computer's runner. */
 export const ClaudeLoginInput = z.object({ loginId: z.string().uuid(), code: z.string().trim().min(1).max(4096) });
 export type ClaudeLoginInput = z.infer<typeof ClaudeLoginInput>;
@@ -621,6 +642,15 @@ export const RunnerToServer = z.discriminatedUnion("type", [
   z.object({ type: z.literal("claude.account"), requestId: RunnerRequestId, account: CliAccount }),
   /** Answers "claude.cancel"; the unfinished login is gone and its account was not added. */
   z.object({ type: z.literal("claude.cancelled"), requestId: RunnerRequestId, loginId: z.string().uuid() }),
+  /**
+   * Answers "connector.login.start": the sign-in waits for the person. A CLI that was signed in
+   * already, and so showed no link, is answered with "connector.login.status" instead.
+   */
+  ConnectorLoginStart.extend({ type: z.literal("connector.login"), requestId: RunnerRequestId }),
+  /** Answers "connector.login.finish" and "connector.login.check". */
+  ConnectorLoginStatus.extend({ type: z.literal("connector.login.status"), requestId: RunnerRequestId }),
+  /** Answers "connector.login.cancel"; its CLI was stopped. */
+  z.object({ type: z.literal("connector.login.cancelled"), requestId: RunnerRequestId, loginId: z.string().uuid() }),
   /** Answers "claude.settings.read/write" with a redacted document and a fresh editor session. */
   ClaudeSettingsFile.extend({ type: z.literal("claude.settings"), requestId: RunnerRequestId }),
   /** Answers "runner.update": the update has started (feature "update"). */
@@ -819,6 +849,17 @@ export const ServerToRunner = z.discriminatedUnion("type", [
   ClaudeLoginInput.extend({ type: z.literal("claude.login"), requestId: RunnerRequestId }),
   /** Cancel an unfinished sign-in. Answered with "claude.cancelled". */
   z.object({ type: z.literal("claude.cancel"), requestId: RunnerRequestId, loginId: z.string().uuid() }),
+  /**
+   * Start a command connector's sign-in command (feature "connector-login"), one at a time. Answered
+   * with "connector.login" once it printed its link.
+   */
+  z.object({ type: z.literal("connector.login.start"), requestId: RunnerRequestId, signIn: ConnectorSignIn }),
+  /** Finish the waiting sign-in, with the page's code if it gave one. Answered with "connector.login.status". */
+  z.object({ type: z.literal("connector.login.finish"), requestId: RunnerRequestId, loginId: z.string().uuid(), code: SignInCode.optional() }),
+  /** Stop the waiting sign-in. Answered with "connector.login.cancelled". */
+  z.object({ type: z.literal("connector.login.cancel"), requestId: RunnerRequestId, loginId: z.string().uuid() }),
+  /** Run the sign-in's status command. Answered with "connector.login.status". */
+  z.object({ type: z.literal("connector.login.check"), requestId: RunnerRequestId, signIn: ConnectorSignIn }),
   /** Read one login's settings.json with its secrets replaced by placeholders. */
   z.object({ type: z.literal("claude.settings.read"), requestId: RunnerRequestId, account: CliAccountId.optional() }),
   /** Write the edited settings.json, restoring its placeholders from the read session. */

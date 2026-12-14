@@ -10,6 +10,8 @@ import {
   type ClaudeLoginStart,
   type ClaudeSettingsFile,
   type ClaudeSettingsInput,
+  type ConnectorLoginStart,
+  type ConnectorSignIn,
   type CliUsage,
   type PermissionRule,
   RUNNER_PROTOCOL_VERSION,
@@ -327,6 +329,9 @@ export class RunnerAgent extends Agent<Env> {
       case "claude.login":
       case "claude.account":
       case "claude.cancelled":
+      case "connector.login":
+      case "connector.login.status":
+      case "connector.login.cancelled":
       case "claude.settings":
       case "task.steered":
       case "checkpoint.restored":
@@ -657,6 +662,43 @@ export class RunnerAgent extends Agent<Env> {
     return { ok: true };
   }
 
+  /**
+   * Starts a command connector's sign-in on the computer. Only its link (and a short code to compare)
+   * comes back; a CLI signed in already answers with its status instead.
+   */
+  async startConnectorLogin(signIn: ConnectorSignIn): Promise<RunnerResult<{ login: ConnectorLoginStart } | { signedIn: boolean | null }>> {
+    const answer = await this.ask({ type: "connector.login.start", signIn }, "connector-login", 45_000);
+    if (answer.ok === false) return answer;
+    if (answer.type === "connector.login.status") return { ok: true, signedIn: answer.signedIn };
+    if (answer.type !== "connector.login") return { ok: false, reason: "Unexpected answer from the computer." };
+    const { type: _t, requestId: _r, ...login } = answer;
+    return { ok: true, login };
+  }
+
+  /** Finishes the waiting sign-in with the page's code, which goes to the computer only. */
+  async finishConnectorLogin(loginId: string, code?: string): Promise<RunnerResult<{ signedIn: boolean | null }>> {
+    const answer = await this.ask({ type: "connector.login.finish", loginId, ...(code && { code }) }, "connector-login", 120_000);
+    if (answer.ok === false) return answer;
+    if (answer.type !== "connector.login.status") return { ok: false, reason: "Unexpected answer from the computer." };
+    return { ok: true, signedIn: answer.signedIn };
+  }
+
+  /** Stops the waiting sign-in's command. */
+  async cancelConnectorLogin(loginId: string): Promise<RunnerResult<object>> {
+    const answer = await this.ask({ type: "connector.login.cancel", loginId }, "connector-login");
+    if (answer.ok === false) return answer;
+    if (answer.type !== "connector.login.cancelled") return { ok: false, reason: "Unexpected answer from the computer." };
+    return { ok: true };
+  }
+
+  /** Whether the connector's CLI is signed in on the computer (its status command exits 0). */
+  async checkConnectorLogin(signIn: ConnectorSignIn): Promise<RunnerResult<{ signedIn: boolean | null }>> {
+    const answer = await this.ask({ type: "connector.login.check", signIn }, "connector-login", 45_000);
+    if (answer.ok === false) return answer;
+    if (answer.type !== "connector.login.status") return { ok: false, reason: "Unexpected answer from the computer." };
+    return { ok: true, signedIn: answer.signedIn };
+  }
+
   /** Reads a Claude Code login's settings.json with secret values left on the computer. */
   async readClaudeSettings(account?: string): Promise<RunnerResult<{ file: ClaudeSettingsFile }>> {
     const answer = await this.ask({ type: "claude.settings.read", ...(account && { account }) }, "claude-manage");
@@ -788,6 +830,8 @@ export class RunnerAgent extends Agent<Env> {
                         ? "Update myrel-runner on this computer to run a goal's check command from here (npx myrel-runner@latest update)."
                         : feature === "checkpoints"
                           ? "Update myrel-runner on this computer to put a thread's files back from here (npx myrel-runner@latest update)."
+                        : feature === "connector-login"
+                          ? "Update myrel-runner on this computer to sign in to a connector's command from here (npx myrel-runner@latest update)."
                         : "Update myrel-runner on this computer to add folders from here (npx myrel-runner@latest update).",
       };
     }

@@ -449,6 +449,13 @@
       "when": 1797234746318,
       "tag": "0063_connector_tool_modes",
       "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "6",
+      "when": 1797242677937,
+      "tag": "0064_connector_sign_in",
+      "breakpoints": true
     }
   ]
 }

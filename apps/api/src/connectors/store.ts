@@ -41,6 +41,8 @@ export function toConnector(row: ConnectorRow, canEdit: boolean, official: Offic
       seenAt: new Date(h.seenAt).toISOString(),
     })),
     toolWarnings: row.toolWarnings.map((w) => ({ name: w.name, reason: w.reason, signals: w.signals, at: new Date(w.at).toISOString() })),
+    signIn: row.transport === "stdio" ? (row.signIn ?? null) : null,
+    setBy: row.transport === "stdio" ? row.createdBy : null,
   };
 }
 

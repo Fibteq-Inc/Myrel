@@ -1,8 +1,18 @@
 import { createDb, schema } from "@myrel/db";
-import { ApproveToolsInput, CatalogCategory, createId, CreateConnectorInput, SetToolModesInput, UpdateConnectorInput } from "@myrel/protocol";
+import {
+  ApproveToolsInput,
+  CatalogCategory,
+  ConnectorSignInFinish,
+  ConnectorSignInTarget,
+  createId,
+  CreateConnectorInput,
+  SetToolModesInput,
+  UpdateConnectorInput,
+} from "@myrel/protocol";
 import { getAgentByName } from "agents";
 import { and, asc, eq } from "drizzle-orm";
 import { type Context, Hono } from "hono";
+import type { z } from "zod";
 import { createAuth } from "../auth";
 import { sameAddress, searchCatalog } from "../connectors/catalog";
 import { blockedUrl } from "../connectors/client";
@@ -25,6 +35,7 @@ import {
 import { canAddConnector } from "../extensions";
 import { type AppEnv, fromApp, requireUser } from "../middleware";
 import { findMembership } from "./projects";
+import { ownsRunner } from "./runners";
 
 const { connectors } = schema;
 
@@ -85,6 +96,7 @@ function connectorRoutes(scope: (c: Context<AppEnv>) => Promise<Scope | null>) {
         heldTools: [],
         toolWarnings: [],
         toolModes: {},
+        signIn: data.transport === "stdio" ? data.signIn : null,
         createdBy: c.get("user").id,
         createdAt: now,
         updatedAt: now,
@@ -138,10 +150,13 @@ function connectorRoutes(scope: (c: Context<AppEnv>) => Promise<Scope | null>) {
         ...(row.transport === "stdio" && fields.command !== undefined && { command: fields.command }),
         ...(row.transport === "stdio" && fields.args !== undefined && { args: fields.args }),
         ...(row.transport === "stdio" && fields.runsOn !== undefined && { runsOn: fields.runsOn }),
+        ...(row.transport === "stdio" && fields.signIn !== undefined && { signIn: fields.signIn }),
         updatedAt: new Date(),
       };
+      // The sign-in commands run on the computer of whoever set them, like the command itself.
+      const newSignIn = row.transport === "stdio" && fields.signIn !== undefined && JSON.stringify(fields.signIn) !== JSON.stringify(row.signIn ?? null);
       // Whoever sets a command (or its variables) answers for it: it then starts only on their own computer.
-      if (row.transport === "stdio" && (fields.command !== undefined || fields.args !== undefined || newSecrets || fields.runsOn !== undefined)) {
+      if (row.transport === "stdio" && (fields.command !== undefined || fields.args !== undefined || newSecrets || fields.runsOn !== undefined || newSignIn)) {
         next.createdBy = c.get("user").id;
       }
       // A header goes to the server it was given for: a remote connector moving to another server
@@ -154,7 +169,7 @@ function connectorRoutes(scope: (c: Context<AppEnv>) => Promise<Scope | null>) {
       // command, other arguments, another computer or another person setting it needs them entered again.
       const rerun =
         row.transport === "stdio" &&
-        (fields.command !== undefined || fields.args !== undefined || fields.runsOn !== undefined || next.createdBy !== row.createdBy) &&
+        (fields.command !== undefined || fields.args !== undefined || fields.runsOn !== undefined || newSignIn || next.createdBy !== row.createdBy) &&
         Object.keys(await readSecrets(c.env, row)).length > 0;
       if (rerun && (!newSecrets || Object.values(newSecrets).some((v) => v === ""))) {
         return c.json({ error: "invalid_input", message: "This command changes or gets a new owner: enter its variables again." }, 400);
@@ -250,6 +265,42 @@ function connectorRoutes(scope: (c: Context<AppEnv>) => Promise<Scope | null>) {
       await createDb(c.env.DB).update(connectors).set({ toolWarnings: [] }).where(eq(connectors.id, row.id));
       return c.json({ connector: await presentConnector(c.env, { ...row, toolWarnings: [] }, s.canEdit) });
     })
+    /**
+     * Starts a command connector's own sign-in (its signIn.login) on one of the caller's computers.
+     * Only whoever set the command may: it starts only on their computers. The link comes back; what
+     * the CLI signs in with stays on the computer.
+     */
+    .post("/:connectorId/sign-in", async (c) => {
+      const target = await signInTarget(c, scope, ConnectorSignInTarget);
+      if ("error" in target) return target.error;
+      const result = await target.agent.startConnectorLogin(target.signIn);
+      if (!result.ok) return c.json({ error: "runner_failed", message: result.reason }, 409);
+      return c.json("login" in result ? { login: result.login } : { signedIn: result.signedIn });
+    })
+    /** Whether the command's CLI is signed in on that computer (its signIn.status exits 0). */
+    .post("/:connectorId/sign-in/check", async (c) => {
+      const target = await signInTarget(c, scope, ConnectorSignInTarget);
+      if ("error" in target) return target.error;
+      const result = await target.agent.checkConnectorLogin(target.signIn);
+      if (!result.ok) return c.json({ error: "runner_failed", message: result.reason }, 409);
+      return c.json({ signedIn: result.signedIn });
+    })
+    /** Finishes the waiting sign-in; the page's code goes to the computer and is not kept here. */
+    .post("/:connectorId/sign-in/finish", async (c) => {
+      const target = await signInTarget(c, scope, ConnectorSignInFinish);
+      if ("error" in target) return target.error;
+      const result = await target.agent.finishConnectorLogin(target.input.loginId, target.input.code);
+      if (!result.ok) return c.json({ error: "runner_failed", message: result.reason }, 409);
+      return c.json({ signedIn: result.signedIn });
+    })
+    /** Stops the waiting sign-in's command (?runnerId&loginId). */
+    .delete("/:connectorId/sign-in", async (c) => {
+      const target = await signInTarget(c, scope, ConnectorSignInFinish.omit({ code: true }), { runnerId: c.req.query("runnerId"), loginId: c.req.query("loginId") });
+      if ("error" in target) return target.error;
+      const result = await target.agent.cancelConnectorLogin(target.input.loginId);
+      if (!result.ok) return c.json({ error: "runner_failed", message: result.reason }, 409);
+      return c.json({ ok: true });
+    })
     /** Sign in (again) to an OAuth connector: the link to open in the browser. */
     .post("/:connectorId/authorize", async (c) => {
       const s = await scope(c);
@@ -263,6 +314,34 @@ function connectorRoutes(scope: (c: Context<AppEnv>) => Promise<Scope | null>) {
         return c.json({ error: "sign_in_failed", message: err instanceof Error ? err.message : String(err) }, 502);
       }
     });
+}
+
+/**
+ * The command connector and computer a sign-in request is about, once the caller may run its sign-in
+ * there: a command with sign-in commands that starts on computers, set by the caller, on a computer
+ * of theirs.
+ */
+async function signInTarget<T extends { runnerId: string }>(
+  c: Context<AppEnv>,
+  scope: (c: Context<AppEnv>) => Promise<Scope | null>,
+  shape: z.ZodType<T>,
+  body?: unknown,
+) {
+  const fail = (error: Response) => ({ error }) as const;
+  const s = await scope(c);
+  if (!s) return fail(c.json({ error: "not_found" }, 404));
+  const row = await findConnector(c.env, s.owner, c.req.param("connectorId")!);
+  if (!row || row.transport !== "stdio" || !row.signIn) return fail(c.json({ error: "not_found" }, 404));
+  const input = shape.safeParse(body ?? (await c.req.json().catch(() => null)));
+  if (!input.success) return fail(c.json({ error: "invalid_input", issues: input.error.issues }, 400));
+  if (row.runsOn === "cloud") return fail(c.json({ error: "invalid_input", message: "This command runs only in the cloud: sign in with a variable there." }, 400));
+  const userId = c.get("user").id;
+  if (row.createdBy !== userId) {
+    return fail(c.json({ error: "forbidden", message: "Only whoever set this command can sign in to it: it starts only on their computers." }, 403));
+  }
+  if (!(await ownsRunner(c.env, input.data.runnerId, userId))) return fail(c.json({ error: "not_found" }, 404));
+  const agent = await getAgentByName(c.env.RUNNER_AGENT, input.data.runnerId);
+  return { input: input.data, signIn: row.signIn, agent };
 }
 
 /** This server's public address, for the sign-in to come back to. */

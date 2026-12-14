@@ -956,6 +956,8 @@ export const connectors = sqliteTable(
     tokenExpiresAt: integer("token_expires_at", { mode: "timestamp_ms" }),
     /** Until when one caller holds the OAuth renewal: refresh tokens are honoured once, so only one may renew at a time. */
     renewingUntil: integer("renewing_until", { mode: "timestamp_ms" }),
+    /** A command's own sign-in commands (login, finish, status), run on the computer of whoever set the command. */
+    signIn: text("sign_in", { mode: "json" }).$type<{ login: string; finish?: string; status?: string }>(),
     createdBy: text("created_by").references(() => user.id, { onDelete: "set null" }),
     ...timestamps,
   },

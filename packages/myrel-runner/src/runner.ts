@@ -11,6 +11,7 @@ import {
 } from "@myrel/protocol";
 import { helloAccounts, limitsKey } from "./accounts";
 import { cancelClaudeLogin, completeClaudeLogin, type PendingClaudeLogin, startClaudeLogin } from "./claude-login";
+import { cancelConnectorLogin, checkConnectorLogin, finishConnectorLogin, type PendingConnectorLogin, startConnectorLogin } from "./connector-login";
 import { ClaudeSettings } from "./claude-settings";
 import { CliUpdater } from "./cli-update";
 import { ADAPTERS, cliVersion, detectClis } from "./clis";
@@ -154,6 +155,9 @@ export async function startRunner(opts: StartOptions = {}): Promise<RunnerHandle
   const claudeLoginAbort = new AbortController();
   let pendingClaudeLogin: PendingClaudeLogin | undefined;
   let claudeLoginStarting = false;
+  const connectorLoginAbort = new AbortController();
+  let pendingConnectorLogin: PendingConnectorLogin | undefined;
+  let connectorLoginStarting = false;
   // What the previous runner was doing when it stopped (an update, a restart): the server continues it.
   const interrupted = takeInterrupted();
   if (interrupted.length) log(`${interrupted.length} task(s) stopped when the runner restarted; Myrel continues them.`);
@@ -269,6 +273,7 @@ export async function startRunner(opts: StartOptions = {}): Promise<RunnerHandle
         "cli-update",
         "checkpoints",
         "permission-rules",
+        "connector-login",
         ...(updates === "service" ? (["update"] as const) : []),
         ...(statsOn() ? (["stats"] as const) : []),
       ],
@@ -356,6 +361,8 @@ export async function startRunner(opts: StartOptions = {}): Promise<RunnerHandle
     clearTimeout(confirmTimer);
     claudeLoginAbort.abort();
     if (pendingClaudeLogin) cancelClaudeLogin(pendingClaudeLogin);
+    connectorLoginAbort.abort();
+    if (pendingConnectorLogin) cancelConnectorLogin(pendingConnectorLogin);
     unwatchFile(configPath(), onConfigChange);
     saveInterrupted(tasks.stopAll());
     socket?.close(1000);
@@ -401,6 +408,50 @@ export async function startRunner(opts: StartOptions = {}): Promise<RunnerHandle
       }
       log(`Updating to myrel-runner ${frame.version} (from Myrel)${frame.now ? "" : " once the running tasks finish"}`);
       return send({ type: "update.accepted", requestId, update: updater.request(frame.version, frame.now) });
+    }
+    if (frame.type === "connector.login.cancel") {
+      if (pendingConnectorLogin?.loginId === frame.loginId) {
+        cancelConnectorLogin(pendingConnectorLogin);
+        pendingConnectorLogin = undefined;
+      }
+      return send({ type: "connector.login.cancelled", requestId, loginId: frame.loginId });
+    }
+    if (frame.type === "connector.login.start" || frame.type === "connector.login.finish" || frame.type === "connector.login.check") {
+      // Runs a command outside any task, like adding a Claude Code login: only while Myrel may manage this computer.
+      assertRemote(await loadConfig());
+      if (frame.type === "connector.login.check") {
+        return send({ type: "connector.login.status", requestId, signedIn: await checkConnectorLogin(frame.signIn) });
+      }
+      if (frame.type === "connector.login.finish") {
+        const pending = pendingConnectorLogin;
+        if (!pending || pending.loginId !== frame.loginId) throw new Error("This sign-in is no longer waiting. Start it again.");
+        try {
+          const signedIn = await finishConnectorLogin(pending, frame.code);
+          log(`Signed in with ${frame.code ? "a code" : "the browser"}: ${pending.signIn.login.split(" ")[0]} (from Myrel)`);
+          return send({ type: "connector.login.status", requestId, signedIn });
+        } finally {
+          if (pendingConnectorLogin === pending) pendingConnectorLogin = undefined;
+        }
+      }
+      if (connectorLoginStarting) throw new Error("Another sign-in is starting. Try again in a moment.");
+      // A new start replaces a sign-in nobody finished: only one waits at a time.
+      if (pendingConnectorLogin) cancelConnectorLogin(pendingConnectorLogin);
+      pendingConnectorLogin = undefined;
+      connectorLoginStarting = true;
+      try {
+        const started = await startConnectorLogin(frame.signIn, connectorLoginAbort.signal);
+        if ("signedIn" in started) return send({ type: "connector.login.status", requestId, signedIn: started.signedIn });
+        if (stopped) {
+          cancelConnectorLogin(started.pending);
+          throw new Error("The runner stopped before the sign-in started.");
+        }
+        pendingConnectorLogin = started.pending;
+        const { loginId, url, userCode, needsCode } = started.pending;
+        log(`Started a sign-in for ${frame.signIn.login.split(" ")[0]} (from Myrel)`);
+        return send({ type: "connector.login", requestId, loginId, url, ...(userCode && { userCode }), needsCode });
+      } finally {
+        connectorLoginStarting = false;
+      }
     }
     if (frame.type === "claude.cancel") {
       if (pendingClaudeLogin?.loginId === frame.loginId) {
