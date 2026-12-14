@@ -279,6 +279,12 @@ export const AgentConnector = z.discriminatedUnion("transport", [
     command: z.string().min(1).max(200),
     args: z.array(z.string().max(2000)).max(50),
     env: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z.string().max(4000)),
+    /**
+     * The connector's sign-in status command (ConnectorSignIn.status) and its name: a runner with
+     * "connector-login" runs it as the turn starts and notes in the thread when the CLI is not signed in.
+     */
+    signInStatus: z.string().min(1).max(500).optional(),
+    title: z.string().max(60).optional(),
   }),
 ]);
 export type AgentConnector = z.infer<typeof AgentConnector>;

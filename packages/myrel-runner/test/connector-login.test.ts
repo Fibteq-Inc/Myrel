@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { cancelConnectorLogin, checkConnectorLogin, findUserCode, finishConnectorLogin, startConnectorLogin } from "../src/connector-login";
+import { cancelConnectorLogin, checkConnectorLogin, findUserCode, finishConnectorLogin, signInNotes, startConnectorLogin } from "../src/connector-login";
 
 let home: string;
 const savedPath = process.env.PATH;
@@ -114,5 +114,16 @@ describe("a command connector's sign-in on the computer", () => {
   it("finds a device code but not one inside a link", () => {
     expect(findUserCode("Visit https://x.example/device?user_code=AAAA-BBBB and enter WXYZ-1234")).toBe("WXYZ-1234");
     expect(findUserCode("Visit https://x.example/device?user_code=AAAA-BBBB")).toBeUndefined();
+  });
+
+  it("notes a turn's commands whose CLI is not signed in, and trusts a signed-in answer for a while", async () => {
+    const turn = [
+      { transport: "stdio", name: "firebase", title: "Firebase", signInStatus: "fb status" },
+      { transport: "stdio", name: "plain" },
+      { transport: "http", name: "linear" },
+    ];
+    expect(await signInNotes(turn)).toEqual([expect.stringMatching(/^Firebase: its CLI is not signed in on this computer/)]);
+    await writeFile(join(home, "fb"), "yes");
+    expect(await signInNotes(turn)).toEqual([]);
   });
 });

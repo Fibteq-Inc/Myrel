@@ -242,3 +242,28 @@ export async function checkConnectorLogin(signIn: ConnectorSignIn): Promise<bool
   const { code } = await runToEnd(words(signIn.status), STATUS_TIMEOUT_MS);
   return code === 0;
 }
+
+/** How long a signed-in answer is trusted before a turn checks again; a signed-out one is checked every turn. */
+const SIGNED_IN_FRESH_MS = 10 * 60 * 1000;
+const signedInAt = new Map<string, number>();
+
+/**
+ * Notes for a turn's log about its commands whose CLI is not signed in on this computer (their
+ * sign-in status command fails), with where to sign in. Runs beside the turn; never holds it up.
+ */
+export async function signInNotes(connectors: { transport: string; signInStatus?: string; title?: string; name: string }[]): Promise<string[]> {
+  const checks = connectors.flatMap((c) => (c.transport === "stdio" && c.signInStatus ? [{ status: c.signInStatus, title: c.title || c.name }] : []));
+  const notes = await Promise.all(
+    checks.map(async ({ status, title }) => {
+      const at = signedInAt.get(status);
+      if (at && Date.now() - at < SIGNED_IN_FRESH_MS) return null;
+      const signedIn = await checkConnectorLogin({ login: status, status }).catch(() => null);
+      if (signedIn) signedInAt.set(status, Date.now());
+      else signedInAt.delete(status);
+      return signedIn === false
+        ? `${title}: its CLI is not signed in on this computer, so its tools may not start. Sign in from the connector's settings in Myrel (Connectors), then ask again.`
+        : null;
+    }),
+  );
+  return notes.filter((n): n is string => n !== null);
+}

@@ -218,7 +218,8 @@ export const SignInCode = z
   .trim()
   .min(1)
   .max(2048)
-  .regex(/^[\w\-.~+/=:%]+$/, "That does not look like a sign-in code.");
+  // No shell characters, % included: on Windows the CLI starts through cmd, which expands %NAME%.
+  .regex(/^[\w\-.~+/=:]+$/, "That does not look like a sign-in code.");
 
 /** Starts, checks or finishes a command connector's sign-in on one of the caller's computers. */
 export const ConnectorSignInTarget = z.object({ runnerId: z.string().min(1).max(100) });

@@ -123,6 +123,8 @@ export type TurnConnector = {
   /** stdio only. */
   command?: string;
   args?: string[];
+  /** stdio only: the command that tells whether its CLI is signed in on the computer. */
+  signInStatus?: string;
   /** Sealed headers or variables (see readSecrets). Never leaves the server sealed or not, except a command's variables to where it starts. */
   secret: string | null;
 };
@@ -192,7 +194,7 @@ export async function turnConnectors(
       name,
       title: row.name,
       transport: row.transport,
-      ...(row.transport === "stdio" && { command: row.command ?? "", args: row.args }),
+      ...(row.transport === "stdio" && { command: row.command ?? "", args: row.args, ...(row.signIn?.status && { signInStatus: row.signIn.status }) }),
       secret: row.secret,
     });
   }
