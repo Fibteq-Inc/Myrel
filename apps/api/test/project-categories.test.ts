@@ -132,10 +132,12 @@ describe("project categories", () => {
 
     // Ordering one scope leaves the other alone.
     await call("PUT", "/api/project-categories/order", me.token, { organizationId: org, ids: [own.id, inOrg.id] });
-    expect((await names(me.token)).sort()).toEqual(["Org", "Own"]);
+    await createCategory(me.token, "Own too");
+    // Each scope's stay together, the person's own first.
+    expect(await names(me.token)).toEqual(["Own", "Own too", "Org"]);
 
     // Out of the organization, its categories are not listed.
     await env.DB.prepare("DELETE FROM member WHERE organization_id = ? AND user_id = ?").bind(org, me.id).run();
-    expect(await names(me.token)).toEqual(["Own"]);
+    expect(await names(me.token)).toEqual(["Own", "Own too"]);
   });
 });

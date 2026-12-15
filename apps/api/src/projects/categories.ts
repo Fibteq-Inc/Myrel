@@ -1,8 +1,8 @@
 import type { ProjectCategory } from "@myrel/protocol";
 
 /**
- * A person's categories in their order, without those of an organization they have left (they come back
- * with the membership).
+ * A person's categories in their order, those for their own projects first, then each organization's.
+ * Without those of an organization they have left; they come back with the membership.
  */
 export async function listCategories(env: Env, userId: string): Promise<ProjectCategory[]> {
   const { results } = await env.DB.prepare(
@@ -10,7 +10,7 @@ export async function listCategories(env: Env, userId: string): Promise<ProjectC
      WHERE c.user_id = ?1
        AND (c.organization_id IS NULL
          OR EXISTS (SELECT 1 FROM member m WHERE m.organization_id = c.organization_id AND m.user_id = ?1))
-     ORDER BY c.position, c.created_at, c.id`,
+     ORDER BY c.organization_id, c.position, c.created_at, c.id`,
   )
     .bind(userId)
     .all<ProjectCategory>();
