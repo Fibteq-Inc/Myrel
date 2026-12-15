@@ -7,6 +7,7 @@ export * from "./escape-key";
 export * from "./issues";
 export * from "./external-links";
 export * from "./onboarding";
+export * from "./page-drops";
 export * from "./platform";
 export * from "./home";
 export * from "./home-cards";
