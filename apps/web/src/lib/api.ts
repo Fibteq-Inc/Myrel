@@ -44,6 +44,21 @@ export const queryClient = new QueryClient({
 // app blank at start); without a connection the route's error page retries until it is back.
 export const sessionQuery = queryOptions({ queryKey: ["session"], queryFn: () => api.getSession(), networkMode: "always" });
 export const projectsQuery = queryOptions({ queryKey: ["projects"], queryFn: () => api.listProjects() });
+/** The mutation key of changes to the person's own project list: pins and categories. */
+export const PROJECT_LIST_CHANGE = ["project-list"];
+/**
+ * Refetches the project list and its categories once the last of several quick changes has settled: an
+ * answer read while a later one is still on its way would put the list back for a moment.
+ */
+export async function refreshProjectList() {
+  if (queryClient.isMutating({ mutationKey: PROJECT_LIST_CHANGE }) > 1) return;
+  await Promise.all([
+    queryClient.invalidateQueries({ queryKey: projectsQuery.queryKey, exact: true }),
+    queryClient.invalidateQueries({ queryKey: projectCategoriesQuery.queryKey }),
+  ]);
+}
+/** The signed-in person's project categories, of every scope; null from a server without them. */
+export const projectCategoriesQuery = queryOptions({ queryKey: ["project-categories"], queryFn: () => api.listProjectCategories() });
 export const projectQuery = (id: string) =>
   queryOptions({ queryKey: ["projects", id], queryFn: () => api.getProject(id) });
 export const membersQuery = (id: string) =>

@@ -7,6 +7,7 @@ import {
   CreateProjectInput,
   createId,
   PinProjectInput,
+  SetProjectCategoryInput,
   type Invite,
   type Member,
   type Project,
@@ -45,6 +46,7 @@ import { canUseInstallation, listProjectRepos, userCanReachRepo } from "../githu
 import { type AppEnv, requireUser } from "../middleware";
 import { canCreateProject } from "../extensions";
 import { parseBudget, storeBudget } from "../projects/budgets";
+import { ownsCategory } from "../projects/categories";
 import { deleteProject } from "../projects/delete";
 import { detachMember, MANAGED_BY_ORG, orgRole, projectRoleOf, syncOrgAccess } from "../orgs/access";
 import { blockedIds } from "../moderation";
@@ -69,6 +71,7 @@ const projectColumns = {
   color: projects.color,
   createdAt: projects.createdAt,
   pinnedAt: projectMembers.pinnedAt,
+  categoryId: projectMembers.categoryId,
   activeCount: projects.activeCount,
   waitingCount: projects.waitingCount,
   lastActivityAt: projects.lastActivityAt,
@@ -139,6 +142,7 @@ export const projectRoutes = new Hono<AppEnv>()
           color: null,
           createdAt,
           pinnedAt: null,
+          categoryId: null,
           activeCount: 0,
           waitingCount: 0,
           lastActivityAt: null,
@@ -164,6 +168,24 @@ export const projectRoutes = new Hono<AppEnv>()
         .where(and(eq(projectMembers.projectId, id), eq(projectMembers.userId, userId)));
     }
     return c.json({ project: { ...project, pinned: input.data.pinned } });
+  })
+  // Personal like the pin: which of the caller's own categories the project sits in.
+  .put("/:id/category", async (c) => {
+    const id = c.req.param("id");
+    const userId = c.get("user").id;
+    const input = SetProjectCategoryInput.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return c.json({ error: "invalid_input", issues: input.error.issues }, 400);
+    const project = await findMembership(c.env, id, userId);
+    if (!project) return c.json({ error: "not_found" }, 404);
+    const { categoryId } = input.data;
+    if (categoryId && !(await ownsCategory(c.env, categoryId, userId, project.organizationId ?? null))) {
+      return c.json({ error: "not_found", message: "No such category." }, 404);
+    }
+    await createDb(c.env.DB)
+      .update(projectMembers)
+      .set({ categoryId })
+      .where(and(eq(projectMembers.projectId, id), eq(projectMembers.userId, userId)));
+    return c.json({ project: { ...project, categoryId } });
   })
   .get("/:id", async (c) => {
     const project = await findMembership(c.env, c.req.param("id"), c.get("user").id);
@@ -218,8 +240,12 @@ export const projectRoutes = new Hono<AppEnv>()
         409,
       );
     }
-    // The guard keeps two moves at once from both going through.
-    await c.env.DB.prepare("UPDATE projects SET organization_id = ? WHERE id = ? AND organization_id IS NULL").bind(organizationId, id).run();
+    await c.env.DB.batch([
+      // The guard keeps two moves at once from both going through.
+      c.env.DB.prepare("UPDATE projects SET organization_id = ? WHERE id = ? AND organization_id IS NULL").bind(organizationId, id),
+      // Its members' categories were for their own projects; in the organization it starts without one.
+      c.env.DB.prepare("UPDATE project_members SET category_id = NULL WHERE project_id = ?").bind(id),
+    ]);
     await syncOrgAccess(c.env, organizationId);
     const moved = await findMembership(c.env, id, me.id);
     return moved ? c.json({ project: moved }) : c.json({ error: "not_found" }, 404);
@@ -970,6 +996,7 @@ function toProject(row: {
   color: string | null;
   createdAt: Date;
   pinnedAt: Date | null;
+  categoryId: string | null;
   activeCount: number;
   waitingCount: number;
   lastActivityAt: Date | null;

@@ -21,6 +21,7 @@ export const ID_PREFIXES = {
   check: "chk",
   report: "rep",
   research: "rsch",
+  category: "pcat",
 } as const;
 
 export type IdKind = keyof typeof ID_PREFIXES;

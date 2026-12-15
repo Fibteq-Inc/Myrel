@@ -9,11 +9,22 @@ A project is one shared chat for one piece of work. Create one per product, clie
 
 ## Create it
 
-1. Choose **+** next to **Projects** in the sidebar. (Before your first project, the home page asks for one under **Start a project**.)
+1. Choose **+** next to **Projects** in the sidebar, then **New project**. (Before your first project, the home page asks for one under **Start a project**.)
 2. Type a name.
 3. Press Enter. The new project opens.
 
 The sidebar lists your projects. A dot means work is running; a number counts what waits for you. Unfold a project with its arrow to see its open threads.
+
+## Group projects in categories
+
+When the list grows, put your projects under headings of your own. Categories are yours alone, like pins: nobody else's list changes.
+
+- **Make one**: **+** next to **Projects**, then **New category**. Or choose **⋯** on a project and **New category** to make one with the project in it.
+- **Move a project**: pick a category in the project's **⋯** menu, or drag the project onto a heading. A project is in one category at a time; those in none are under **Other** at the end.
+- **Fold one**: choose its heading. A folded category still shows the dot for running work and the number waiting for you. The project you have open stays in sight.
+- **Rename, move up or down, delete**: the **⋯** next to its heading. Deleting a category keeps its projects.
+
+Pinned projects stay above all categories; unpin one and it goes back to its category. In an organization you have a separate set of categories for its projects.
 
 ## Find your way around
 

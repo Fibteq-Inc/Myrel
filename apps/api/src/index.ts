@@ -21,6 +21,7 @@ import { adminRoutes } from "./routes/admin";
 import { fileLinkRoutes, knowledgeRoutes } from "./routes/knowledge";
 import { githubRoutes } from "./routes/github";
 import { artifactRoutes } from "./routes/artifacts";
+import { projectCategoryRoutes } from "./routes/project-categories";
 import { projectRoutes } from "./routes/projects";
 import { usageRoutes } from "./routes/usage";
 import { startTurnHistory } from "./projects/turn-history";
@@ -240,6 +241,7 @@ const app = new Hono<AppEnv>()
   .route("/projects", projectRoutes)
   // Shares the /projects base, whose auth middleware (in projectRoutes) also covers these routes.
   .route("/projects", knowledgeRoutes)
+  .route("/project-categories", projectCategoryRoutes)
   .route("/usage", usageRoutes)
   .route("/github", githubRoutes)
   .use("/runner/pair", authLimit)

@@ -456,6 +456,13 @@
       "when": 1797242677937,
       "tag": "0064_connector_sign_in",
       "breakpoints": true
+    },
+    {
+      "idx": 65,
+      "version": "6",
+      "when": 1797317770499,
+      "tag": "0065_project_categories",
+      "breakpoints": true
     }
   ]
 }

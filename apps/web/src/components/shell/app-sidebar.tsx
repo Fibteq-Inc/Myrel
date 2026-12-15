@@ -1,7 +1,7 @@
-import { DOCS_URL, type SessionUser } from "@myrel/client";
+import { DOCS_URL, groupProjects, projectCounts, type SessionUser } from "@myrel/client";
 import { LOCALE_NAMES, LOCALES, type MessageKey } from "@myrel/i18n";
 import { useI18n } from "@myrel/i18n/react";
-import type { LiveThread, Project } from "@myrel/protocol";
+import type { LiveThread, Project, ProjectCategory } from "@myrel/protocol";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import {
@@ -11,6 +11,7 @@ import {
   Check,
   ChevronRight,
   ChevronsUpDown,
+  FolderPlus,
   House,
   Languages,
   LogOut,
@@ -21,15 +22,17 @@ import {
   Server,
   Settings,
 } from "lucide-react";
-import { Fragment, type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import type { Organization } from "@myrel/protocol";
 import { api, canChooseServer, platform, projectsQuery, runnersQuery, server } from "../../lib/api";
 import { type OrgScope, scopeOf, useOrgScope } from "../../lib/org-scope";
+import { otherKey, setFolded, useCategoryActions, useFolded, useProjectCategories } from "../../lib/project-categories";
 import { cn, errorMessage, MyrelMark, UserAvatar } from "../../lib/ui";
 import { NotificationBell } from "../notifications";
 import { ProjectBadge } from "../project-badge";
-import { PinButton } from "../project-pin";
+import { PinButton, usePinProject } from "../project-pin";
 import { Menu, MenuItem, MenuLabel, MenuSeparator } from "../ui/menu";
+import { CategorySection, CountMarks, dragProject, NewCategory, ProjectMenu } from "./project-categories";
 
 type NavItem = {
   label: MessageKey;
@@ -209,17 +212,46 @@ function ScopeMark({ current, waiting }: { current: boolean; waiting: boolean })
 
 /**
  * The person's projects, each with its open threads under it: the one open on the page, and any they unfold.
- * Pinned ones come first, in the server's order, set apart from the rest by a line.
+ * Pinned ones come first, in the server's order, set apart from the rest by a line; the rest sit under the
+ * person's own categories, if they made any.
  */
 function SidebarProjects({ pathname }: { pathname: string }) {
   const { t } = useI18n();
   // Polled so each project's live work stays current; the home page shares the same query.
   const { data: all = [] } = useQuery({ ...projectsQuery, refetchInterval: 15_000 });
-  const { inScope, org } = useOrgScope();
+  const { inScope, org, scope } = useOrgScope();
   const projects = inScope(all);
+  const categories = useProjectCategories(scope);
+  const folded = useFolded();
+  const { assign } = useCategoryActions();
+  const pin = usePinProject();
   const current = pathname.startsWith("/projects/") ? pathname.split("/")[2] : undefined;
   const [unfolded, setUnfolded] = useState<Record<string, boolean>>({});
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState<"project" | { categoryFor: Project | null } | null>(null);
+  const done = () => setCreating(null);
+  const addClass = "flex size-6 items-center justify-center rounded-md text-subtle hover:bg-hover hover:text-fg";
+
+  const row = (p: Project) => (
+    <SidebarProject
+      key={p.id}
+      project={p}
+      categories={categories}
+      current={p.id === current}
+      open={unfolded[p.id] ?? p.id === current}
+      onToggle={(open) => setUnfolded((u) => ({ ...u, [p.id]: open }))}
+      onNewCategory={() => setCreating({ categoryFor: p })}
+      pathname={pathname}
+    />
+  );
+  // Dropped on a heading, a project shows there: a pinned one would stay above, so its pin goes.
+  const drop = (id: string, category: ProjectCategory | null) => {
+    const project = projects.find((p) => p.id === id);
+    if (!project) return;
+    if (project.pinned) pin.mutate({ id, pinned: false });
+    if ((project.categoryId ?? null) !== (category?.id ?? null)) assign.mutate({ projectId: id, categoryId: category?.id ?? null });
+  };
+  const { pinned, groups } = groupProjects(projects, categories ?? []);
+  const line = pinned.length > 0 && groups.length > 0 && <li aria-hidden="true" className="mx-2 my-1.5 border-t border-line" />;
 
   return (
     <section aria-labelledby="sidebar-projects" className="flex min-h-0 flex-1 flex-col">
@@ -227,31 +259,70 @@ function SidebarProjects({ pathname }: { pathname: string }) {
         <h2 id="sidebar-projects" className="text-[11.5px] font-medium uppercase tracking-[0.06em] text-subtle">
           {t("rail.projects")}
         </h2>
-        <button
-          type="button"
-          aria-label={t("sidebar.newProject")}
-          title={t("sidebar.newProject")}
-          aria-expanded={creating}
-          onClick={() => setCreating(!creating)}
-          className="flex size-6 items-center justify-center rounded-md text-subtle hover:bg-hover hover:text-fg"
-        >
-          <Plus size={15} aria-hidden="true" />
-        </button>
+        {categories ? (
+          <Menu label={t("categories.add")} className={addClass} trigger={<Plus size={15} aria-hidden="true" />}>
+            {(close) => (
+              <>
+                <MenuItem
+                  icon={<Plus size={15} />}
+                  onSelect={() => {
+                    close();
+                    setCreating("project");
+                  }}
+                >
+                  {t("sidebar.newProject")}
+                </MenuItem>
+                <MenuItem
+                  icon={<FolderPlus size={15} />}
+                  onSelect={() => {
+                    close();
+                    setCreating({ categoryFor: null });
+                  }}
+                >
+                  {t("categories.new")}
+                </MenuItem>
+              </>
+            )}
+          </Menu>
+        ) : (
+          <button
+            type="button"
+            aria-label={t("sidebar.newProject")}
+            title={t("sidebar.newProject")}
+            aria-expanded={creating === "project"}
+            onClick={() => setCreating(creating ? null : "project")}
+            className={addClass}
+          >
+            <Plus size={15} aria-hidden="true" />
+          </button>
+        )}
       </div>
-      {creating && <NewProject org={org} onDone={() => setCreating(false)} />}
+      {creating === "project" && <NewProject org={org} onDone={done} />}
+      {creating && creating !== "project" && (
+        <NewCategory key={creating.categoryFor?.id ?? "new"} organizationId={org?.id ?? null} project={creating.categoryFor} onDone={done} />
+      )}
       <ul className="min-h-0 flex-1 overflow-y-auto px-2 pb-2 pt-1">
-        {projects.map((p, i) => (
-          <Fragment key={p.id}>
-            <SidebarProject
-              project={p}
-              current={p.id === current}
-              open={unfolded[p.id] ?? p.id === current}
-              onToggle={(open) => setUnfolded((u) => ({ ...u, [p.id]: open }))}
-              pathname={pathname}
-            />
-            {p.pinned && projects[i + 1] && !projects[i + 1]?.pinned && <li aria-hidden="true" className="mx-2 my-1.5 border-t border-line" />}
-          </Fragment>
-        ))}
+        {pinned.map(row)}
+        {line}
+        {!categories?.length
+          ? groups.flatMap((g) => g.projects).map(row)
+          : groups.map((g) => {
+              const key = g.category?.id ?? otherKey(scope);
+              return (
+                <CategorySection
+                  key={key}
+                  group={g}
+                  siblings={categories}
+                  folded={folded.has(key)}
+                  onFold={(f) => setFolded(key, f)}
+                  current={current}
+                  pinnedHere={pinned.some((p) => g.category !== null && p.categoryId === g.category.id)}
+                  onDropProject={(id) => drop(id, g.category)}
+                >
+                  {row}
+                </CategorySection>
+              );
+            })}
       </ul>
     </section>
   );
@@ -259,24 +330,30 @@ function SidebarProjects({ pathname }: { pathname: string }) {
 
 function SidebarProject({
   project,
+  categories,
   current,
   open,
   onToggle,
+  onNewCategory,
   pathname,
 }: {
   project: Project;
+  /** The categories it can be put in; null when the server has none to offer. */
+  categories: ProjectCategory[] | null;
   current: boolean;
   open: boolean;
   onToggle: (open: boolean) => void;
+  onNewCategory: () => void;
   pathname: string;
 }) {
   const { t } = useI18n();
   const live = project.live ?? [];
-  const working = project.live ? live.filter((l) => l.state === "working").length : (project.activity?.working ?? 0);
-  const waiting = project.activity?.waiting ?? 0;
   return (
     <li>
-      <div className={cn("group flex h-9 items-center rounded-lg text-[13.5px] transition-colors hover:bg-hover", current && pathname === `/projects/${project.id}` && "bg-selected")}>
+      <div
+        {...(categories?.length ? dragProject(project) : undefined)}
+        className={cn("group flex h-9 items-center rounded-lg pr-1 text-[13.5px] transition-colors hover:bg-hover", current && pathname === `/projects/${project.id}` && "bg-selected")}
+      >
         <button
           type="button"
           aria-expanded={open}
@@ -289,20 +366,13 @@ function SidebarProject({
         <Link to="/projects/$projectId" params={{ projectId: project.id }} className={cn("flex h-full min-w-0 flex-1 items-center gap-2 pr-1", current ? "text-fg" : "text-muted group-hover:text-fg")}>
           <ProjectBadge name={project.name} icon={project.icon} color={project.color} size={20} />
           <span className="min-w-0 flex-1 truncate">{project.name}</span>
-          {working > 0 && (
-            <span className="size-1.5 flex-none animate-pulse rounded-full bg-accent" title={t("projects.working", { count: working })} aria-label={t("projects.working", { count: working })} />
-          )}
-          {waiting > 0 && (
-            <span
-              className="flex h-[18px] min-w-[18px] flex-none items-center justify-center rounded-full border border-warn-line bg-warn-soft px-1.5 text-[11px] font-medium text-warn"
-              title={t("projects.waiting", { count: waiting })}
-              aria-label={t("projects.waiting", { count: waiting })}
-            >
-              {waiting}
-            </span>
-          )}
+          <CountMarks {...projectCounts(project)} />
         </Link>
-        <PinButton project={project} className="mr-1" />
+        {categories && <ProjectMenu project={project} categories={categories} onNewCategory={onNewCategory} />}
+        {/* Without hover both tools would always show; there an unpinned project is pinned from its menu. */}
+        <span className={cn("flex flex-none", categories && !project.pinned && "[@media(hover:none)]:hidden")}>
+          <PinButton project={project} />
+        </span>
       </div>
       {open && (
         <ul className="mb-1 ml-[18px] flex flex-col gap-px border-l border-line pl-2">
