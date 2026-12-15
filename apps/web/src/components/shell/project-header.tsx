@@ -1,12 +1,14 @@
-import { type SocketStatus, workingCount } from "@myrel/client";
+import { groupProjects, type SocketStatus, workingCount } from "@myrel/client";
 import type { MessageKey, Translate } from "@myrel/i18n";
-import { type ProjectColor, type ProjectIcon, routineFinished } from "@myrel/protocol";
+import { type Project, type ProjectColor, type ProjectIcon, routineFinished } from "@myrel/protocol";
 import { useT } from "@myrel/i18n/react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { BarChart3, Blocks, Brain, Check, CircleDot, ChevronsUpDown, FolderOpen, List, MessageSquareText, Plus, Settings, WifiOff } from "lucide-react";
-import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { Fragment, type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { projectsQuery } from "../../lib/api";
+import { useOrgScope } from "../../lib/org-scope";
+import { useProjectCategories } from "../../lib/project-categories";
 import { useProjectContext } from "../../lib/project-context";
 import { cn, IconButton } from "../../lib/ui";
 import { WorkspaceButton } from "../local-folder";
@@ -240,23 +242,41 @@ function ProjectSwitcher({
 /**
  * The switcher's projects, each with how many agents work in it. Mounted only while the menu is open,
  * so it fetches fresh counts on opening and polls like the project list, without polling in the background.
- * Pinned projects come first, then working ones and the latest activity, in the server's order; each row has its own pin toggle.
+ * Pinned projects come first, then working ones and the latest activity, in the server's order and under the
+ * person's categories, as in the sidebar; each row has its own pin toggle.
  */
 function ProjectList({ current, working, onSelect }: { current: string; working: number; onSelect: (projectId: string) => void }) {
   const t = useT();
   const { data: projects = [] } = useQuery({ ...projectsQuery, refetchOnMount: "always", refetchInterval: 15_000 });
+  // Every scope's projects are here, so an organization's categories say whose they are.
+  const categories = useProjectCategories() ?? [];
+  const { orgs } = useOrgScope();
+  const { pinned, groups } = groupProjects(projects, categories);
+  const row = (p: Project) => (
+    <div key={p.id} className="group relative">
+      <MenuItem icon={<ProjectBadge name={p.name} icon={p.icon} color={p.color} size={22} />} onSelect={() => onSelect(p.id)} className="pr-10">
+        <span className="min-w-0 flex-1 truncate">{p.name}</span>
+        <WorkingBadge count={p.id === current ? working : (p.activity?.working ?? 0)} />
+        {p.id === current && <Check size={14} className="flex-none text-accent" aria-label={t("sidebar.current")} />}
+      </MenuItem>
+      <PinButton project={p} className="absolute right-1.5 top-1/2 -translate-y-1/2" />
+    </div>
+  );
   return (
     <div className="max-h-72 overflow-y-auto">
-      {projects.map((p) => (
-        <div key={p.id} className="group relative">
-          <MenuItem icon={<ProjectBadge name={p.name} icon={p.icon} color={p.color} size={22} />} onSelect={() => onSelect(p.id)} className="pr-10">
-            <span className="min-w-0 flex-1 truncate">{p.name}</span>
-            <WorkingBadge count={p.id === current ? working : (p.activity?.working ?? 0)} />
-            {p.id === current && <Check size={14} className="flex-none text-accent" aria-label={t("sidebar.current")} />}
-          </MenuItem>
-          <PinButton project={p} className="absolute right-1.5 top-1/2 -translate-y-1/2" />
-        </div>
-      ))}
+      {pinned.map(row)}
+      {groups
+        .filter((g) => g.projects.length > 0)
+        .map((g) => {
+          const org = orgs.find((o) => o.id === g.category?.organizationId);
+          const name = g.category?.name ?? t("categories.other");
+          return (
+            <Fragment key={g.category?.id ?? "other"}>
+              {categories.length > 0 && <MenuLabel>{org ? t("categories.inOrg", { name, org: org.name }) : name}</MenuLabel>}
+              {g.projects.map(row)}
+            </Fragment>
+          );
+        })}
     </div>
   );
 }

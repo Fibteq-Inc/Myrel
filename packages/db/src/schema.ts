@@ -292,6 +292,27 @@ export const projects = sqliteTable("projects", {
   ...timestamps,
 });
 
+/**
+ * The headings a person groups their project list under, each for one scope: their own projects or one
+ * organization's. Personal, like pins.
+ */
+export const projectCategories = sqliteTable(
+  "project_categories",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    /** The organization whose projects it groups; null = the person's own projects. */
+    organizationId: text("organization_id").references(() => organization.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    /** Its place in the person's list, lowest first. */
+    position: integer("position").notNull(),
+    createdAt: timestamps.createdAt,
+  },
+  (t) => [index("project_categories_user_id_idx").on(t.userId)],
+);
+
 export const projectMembers = sqliteTable(
   "project_members",
   {
@@ -304,6 +325,8 @@ export const projectMembers = sqliteTable(
     role: text("role", { enum: ["owner", "admin", "member"] }).notNull(),
     /** When this member pinned the project to the top of their own project lists; null = not pinned. */
     pinnedAt: integer("pinned_at", { mode: "timestamp_ms" }),
+    /** The category this member keeps the project in; null = none. Deleting the category keeps the project. */
+    categoryId: text("category_id").references(() => projectCategories.id, { onDelete: "set null" }),
     /**
      * The row mirrors the person's membership of the project's organization: it is added, changed and
      * removed with that membership (syncOrgAccess), never on its own.

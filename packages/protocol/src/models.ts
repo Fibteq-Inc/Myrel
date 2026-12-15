@@ -551,6 +551,11 @@ export const Project = z.object({
   /** Pinned to the top of this user's own project lists; every member pins for themselves. Missing from older servers. */
   pinned: z.boolean().optional(),
   /**
+   * The category (ProjectCategory) this user keeps the project in; null = none. Every member has their own.
+   * Missing from older servers.
+   */
+  categoryId: z.string().nullable().optional(),
+  /**
    * The organization the project belongs to; null = a person's own. Its members are the organization's
    * members and are managed there. Missing from older servers.
    */
@@ -560,6 +565,43 @@ export type Project = z.infer<typeof Project>;
 
 export const PinProjectInput = z.object({ pinned: z.boolean() });
 export type PinProjectInput = z.infer<typeof PinProjectInput>;
+
+/**
+ * A heading one person groups their project list under. Personal, like pins: nobody else sees it. It belongs
+ * to one scope, the person's own projects or one organization's, and holds only projects of that scope.
+ */
+export const ProjectCategory = z.object({
+  id: z.string(),
+  name: z.string(),
+  /** The organization whose projects it groups; null = the person's own projects. */
+  organizationId: z.string().nullable(),
+});
+export type ProjectCategory = z.infer<typeof ProjectCategory>;
+
+/** The most categories a person can have in one scope. */
+export const MAX_PROJECT_CATEGORIES = 50;
+
+const CategoryName = z.string().trim().min(1).max(60);
+
+export const CreateProjectCategoryInput = z.object({
+  name: CategoryName,
+  /** Missing = a category for the person's own projects. */
+  organizationId: z.string().min(1).max(100).nullable().optional(),
+});
+export type CreateProjectCategoryInput = z.infer<typeof CreateProjectCategoryInput>;
+
+export const RenameProjectCategoryInput = z.object({ name: CategoryName });
+export type RenameProjectCategoryInput = z.infer<typeof RenameProjectCategoryInput>;
+
+/** One scope's categories in their new order. Any left out keep their order after the ones named. */
+export const OrderProjectCategoriesInput = z.object({
+  organizationId: z.string().min(1).max(100).nullable().optional(),
+  ids: z.array(z.string().min(1).max(100)).max(MAX_PROJECT_CATEGORIES),
+});
+export type OrderProjectCategoriesInput = z.infer<typeof OrderProjectCategoriesInput>;
+
+export const SetProjectCategoryInput = z.object({ categoryId: z.string().min(1).max(100).nullable() });
+export type SetProjectCategoryInput = z.infer<typeof SetProjectCategoryInput>;
 
 export const CreateProjectInput = z.object({
   name: z.string().trim().min(1).max(120),

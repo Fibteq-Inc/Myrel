@@ -3,13 +3,14 @@ import { useT } from "@myrel/i18n/react";
 import type { Project } from "@myrel/protocol";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Pin, PinOff } from "lucide-react";
-import { api, projectsQuery } from "../lib/api";
+import { api, PROJECT_LIST_CHANGE, projectsQuery, refreshProjectList } from "../lib/api";
 import { cn } from "../lib/ui";
 
 /** Pins or unpins a project for the signed-in person, moving it in every cached project list at once. */
 export function usePinProject() {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: PROJECT_LIST_CHANGE,
     mutationFn: ({ id, pinned }: { id: string; pinned: boolean }) => api.pinProject(id, pinned),
     onMutate: async ({ id, pinned }) => {
       await queryClient.cancelQueries({ queryKey: projectsQuery.queryKey, exact: true });
@@ -20,7 +21,7 @@ export function usePinProject() {
     onError: (_error, _input, context) => {
       if (context?.before) queryClient.setQueryData(projectsQuery.queryKey, context.before);
     },
-    onSettled: () => queryClient.invalidateQueries({ queryKey: projectsQuery.queryKey, exact: true }),
+    onSettled: refreshProjectList,
   });
 }
 

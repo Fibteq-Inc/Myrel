@@ -27,6 +27,7 @@ import type {
   CreateConnectorInput,
   CreateSkillInput,
   CreateInviteInput,
+  CreateProjectCategoryInput,
   CreateProjectInput,
   CreateReportInput,
   Instructions,
@@ -46,6 +47,7 @@ import type {
   MemoryUpkeepState,
   Message,
   Project,
+  ProjectCategory,
   ProjectFile,
   ProjectRepo,
   ProjectIssueDetail,
@@ -402,6 +404,39 @@ export class ApiClient {
   /** Pins or unpins the project for the signed-in person only. */
   async pinProject(id: string, pinned: boolean) {
     return (await this.request<{ project: Project }>(`${projectPath(id)}/pin`, { method: "PUT", body: { pinned } })).project;
+  }
+
+  /** Puts the project in one of the signed-in person's own categories, or in none. */
+  async setProjectCategory(id: string, categoryId: string | null) {
+    return (await this.request<{ project: Project }>(`${projectPath(id)}/category`, { method: "PUT", body: { categoryId } })).project;
+  }
+
+  /** The signed-in person's project categories in their order, of every scope; null from a server without them. */
+  async listProjectCategories(): Promise<ProjectCategory[] | null> {
+    try {
+      return (await this.request<{ categories: ProjectCategory[] }>("/api/project-categories")).categories;
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) return null;
+      throw err;
+    }
+  }
+
+  async createProjectCategory(input: CreateProjectCategoryInput) {
+    return (await this.request<{ category: ProjectCategory }>("/api/project-categories", { method: "POST", body: input })).category;
+  }
+
+  async renameProjectCategory(id: string, name: string) {
+    return (await this.request<{ category: ProjectCategory }>(`/api/project-categories/${encodeURIComponent(id)}`, { method: "PATCH", body: { name } })).category;
+  }
+
+  /** Sets the order of one scope's categories. */
+  async orderProjectCategories(organizationId: string | null, ids: string[]) {
+    return (await this.request<{ categories: ProjectCategory[] }>("/api/project-categories/order", { method: "PUT", body: { organizationId, ids } })).categories;
+  }
+
+  /** Deletes a category; its projects stay, without one. */
+  async deleteProjectCategory(id: string) {
+    await this.request(`/api/project-categories/${encodeURIComponent(id)}`, { method: "DELETE" });
   }
 
   async getProject(id: string) {
