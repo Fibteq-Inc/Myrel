@@ -1,4 +1,4 @@
-import { keepEscapeInPage, openLinksExternally } from "@myrel/client";
+import { keepDropsInPage, keepEscapeInPage, openLinksExternally } from "@myrel/client";
 import { handleDeepLinks } from "./deep-link";
 import { desktopPlatform } from "./platform";
 import { startUpdateChecks } from "./updater";
@@ -11,6 +11,8 @@ const platform = desktopPlatform();
 openLinksExternally(window, platform.openExternal);
 // macOS: an Escape the page leaves alone takes a full-screen window out of full screen.
 if (navigator.userAgent.includes("Mac")) keepEscapeInPage(window);
+// Dragging works in the page as on the web; a file or link dropped beside its target must not open here.
+keepDropsInPage(window);
 
 await import("@myrel/web/main");
 
