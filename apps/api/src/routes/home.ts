@@ -106,11 +106,11 @@ export const homeRoutes = new Hono<AppEnv>()
     if (!home) return c.json({ error: "not_found" }, 404);
     return c.json(await home.writeSummary());
   })
-  // Cards waiting for people in the person's projects, oldest first. Only projects that say something
-  // waits on people are asked, so the others stay asleep.
+  // Cards waiting for people in the person's projects, oldest first. Only projects that say a card waits
+  // are asked (one that has not said yet: when something in it waits on people), so the others stay asleep.
   .get("/cards", async (c) => {
     const userId = c.get("user").id;
-    const projects = (await memberProjects(c.env, userId)).filter((p) => (p.activity?.waiting ?? 0) > 0).slice(0, CARD_PROJECTS);
+    const projects = (await memberProjects(c.env, userId)).filter((p) => (p.activity?.cards?.length ?? p.activity?.waiting ?? 0) > 0).slice(0, CARD_PROJECTS);
     const lists = await Promise.all(
       projects.map(async (p) => {
         try {

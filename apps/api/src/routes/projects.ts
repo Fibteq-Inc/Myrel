@@ -22,6 +22,7 @@ import {
   CloudCli,
   ProjectColor,
   LiveThread,
+  OpenCardRef,
   REPLIED_LIVE_DAYS,
   ProjectIcon,
   TaskTarget,
@@ -34,6 +35,7 @@ import {
   MoveProjectInput,
   type OutsideOrg,
 } from "@myrel/protocol";
+import type { ZodType } from "zod";
 import { getAgentByName } from "agents";
 import { and, desc, eq, isNull, ne, or, sql } from "drizzle-orm";
 import { Hono } from "hono";
@@ -76,6 +78,7 @@ const projectColumns = {
   waitingCount: projects.waitingCount,
   lastActivityAt: projects.lastActivityAt,
   liveThreads: projects.liveThreads,
+  openCards: projects.openCards,
   organizationId: projects.organizationId,
 };
 
@@ -147,6 +150,7 @@ export const projectRoutes = new Hono<AppEnv>()
           waitingCount: 0,
           lastActivityAt: null,
           liveThreads: null,
+          openCards: null,
           organizationId,
         }),
       },
@@ -968,10 +972,10 @@ async function findThread(env: Env, projectId: string, threadId: string, userId:
 }
 
 /** Null until the project first syncs; written by ProjectAgent, so a bad value only hides the list. */
-function parseLiveThreads(json: string | null): LiveThread[] | undefined {
+function parseList<T>(schema: ZodType<T[]>, json: string | null): T[] | undefined {
   if (!json) return undefined;
   try {
-    const parsed = LiveThread.array().safeParse(JSON.parse(json));
+    const parsed = schema.safeParse(JSON.parse(json));
     return parsed.success ? parsed.data : undefined;
   } catch {
     return undefined;
@@ -1001,17 +1005,19 @@ function toProject(row: {
   waitingCount: number;
   lastActivityAt: Date | null;
   liveThreads: string | null;
+  openCards: string | null;
   organizationId: string | null;
 }): Project {
-  const { activeCount, waitingCount, lastActivityAt, liveThreads, pinnedAt, icon, color, ...rest } = row;
+  const { activeCount, waitingCount, lastActivityAt, liveThreads, openCards, pinnedAt, icon, color, ...rest } = row;
+  const cards = parseList(OpenCardRef.array(), openCards);
   return {
     ...rest,
     icon: ProjectIcon.nullable().catch(null).parse(icon),
     color: ProjectColor.nullable().catch(null).parse(color),
     createdAt: row.createdAt.toISOString(),
     pinned: pinnedAt !== null,
-    activity: { working: activeCount, waiting: waitingCount },
-    ...splitLiveThreads(parseLiveThreads(liveThreads)),
+    activity: { working: activeCount, waiting: waitingCount, ...(cards && { cards }) },
+    ...splitLiveThreads(parseList(LiveThread.array(), liveThreads)),
     lastActivityAt: (lastActivityAt ?? row.createdAt).toISOString(),
   };
 }

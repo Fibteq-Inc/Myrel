@@ -130,6 +130,19 @@ export function useHistoryWindow<T extends { id: string }>(items: T[], earlier?:
   };
 }
 
+/**
+ * Fetches the pages above what is held while a card waiting for people is up there (`above`), so the
+ * pill that leads to it can: agents often write more than a page after asking. `oldest` is the oldest
+ * message held; a page that brings nothing new ends it.
+ */
+export function useCardsAbove(above: boolean, oldest: string | undefined, load: () => Promise<unknown>) {
+  const latest = useRef(load);
+  latest.current = load;
+  useEffect(() => {
+    if (above) latest.current().catch(() => {});
+  }, [above, oldest]);
+}
+
 export type HistoryWindow = ReturnType<typeof useHistoryWindow>;
 
 function scrollParent(node: HTMLElement): HTMLElement | null {

@@ -1,4 +1,4 @@
-import { conversationState, draftKey, projectChat, splitRoutines, threadByCard, threadChildren, threadReplyCount } from "@myrel/client";
+import { chatCardAbove, conversationState, draftKey, projectChat, splitRoutines, threadByCard, threadChildren, threadReplyCount } from "@myrel/client";
 import { useT } from "@myrel/i18n/react";
 import { useQuery } from "@tanstack/react-query";
 import { type Href, Stack, useRouter } from "expo-router";
@@ -135,7 +135,8 @@ function ChatTab({ owner, role }: { owner: boolean; role: string }) {
   const t = useT();
   const styles = useStyles();
   const colors = useColors();
-  const { user, api } = useSession();
+  const { user, api, server } = useSession();
+  const { data: projects } = useQuery({ queryKey: ["projects", server], queryFn: () => api.listProjects() });
   const { projectId, state, status, ready, send, emit, loadConversation } = useProject();
   const names = useNames(projectId);
   const threads = useMemo(() => threadByCard(state), [state]);
@@ -168,6 +169,7 @@ function ChatTab({ owner, role }: { owner: boolean; role: string }) {
       loading={!ready}
       hasEarlier={ready && conversationState(state, null).hasEarlier}
       onLoadEarlier={() => loadConversation(null, messages[0]?.seq)}
+      cardsAbove={() => chatCardAbove(projects?.find((p) => p.id === projectId), messages)}
       find={{
         key: `${projectId}:chat`,
         loadPage: (before, since) => loadConversation(null, before, since),

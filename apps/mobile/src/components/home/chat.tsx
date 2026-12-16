@@ -1,5 +1,6 @@
 import {
   awaitingHomeAnswer,
+  cardsStillWaiting,
   caretAfterEdit,
   followingHomeTracks,
   HOME_TRACK_POLL,
@@ -15,6 +16,7 @@ import {
   prependHomePage,
   recentThreads,
   typedTag,
+  waitingCardsKey,
   withoutTag,
 } from "@myrel/client";
 import { useT } from "@myrel/i18n/react";
@@ -35,7 +37,7 @@ import {
   type Project,
   type ProjectFile,
 } from "@myrel/protocol";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type Href, useRouter } from "expo-router";
 import {
   ArrowUp,
@@ -1167,13 +1169,12 @@ function SummaryList({ title, rows, tone }: { title: string; rows: HomeSummaryTh
   );
 }
 
-/** Cards waiting for the person across their projects; asked again as the projects' waiting counts change. */
+/** Cards waiting for the person across their projects: asked again as soon as the project list names other cards, and only those it names now. */
 function useHomeCards(projects: Project[]) {
   const { api, server } = useSession();
-  const waiting = projects.some((p) => (p.activity?.waiting ?? 0) > 0);
-  const signature = projects.map((p) => `${p.id}:${p.activity?.waiting ?? 0}`).join(",");
-  const cards = useQuery({ queryKey: [...homeCardsKey(server), signature], queryFn: () => api.homeCards(), enabled: waiting });
-  return waiting ? (cards.data ?? []) : [];
+  const { waiting, key } = waitingCardsKey(projects);
+  const { data } = useQuery({ queryKey: [...homeCardsKey(server), key], queryFn: () => api.homeCards(), enabled: waiting, placeholderData: keepPreviousData });
+  return useMemo(() => (waiting && data ? cardsStillWaiting(data, projects) : []), [waiting, data, projects]);
 }
 
 /**
@@ -1192,7 +1193,7 @@ function HomeCards({ projects, cards, onOpen }: { projects: Project[]; cards: Ho
     <View style={{ gap: 8 }}>
       <View style={styles.row}>
         <View style={[styles.dot, { backgroundColor: colors.warn }]} />
-        <Text style={styles.cardsTitle}>{t("home.cards.title", { count: cards.length })}</Text>
+        <Text style={styles.cardsTitle}>{t("home.cards.title", { count: groups.length })}</Text>
       </View>
       <View style={styles.strip}>
         {groups.map((group, i) => {

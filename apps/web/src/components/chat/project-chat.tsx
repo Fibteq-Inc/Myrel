@@ -1,9 +1,10 @@
-import { conversationState, draftKey, projectChat, threadByCard, threadChildren, threadReplyCount } from "@myrel/client";
+import { chatCardAbove, conversationState, draftKey, projectChat, threadByCard, threadChildren, threadReplyCount } from "@myrel/client";
 import { useT } from "@myrel/i18n/react";
-import { type CliId, decisionState, type Message } from "@myrel/protocol";
+import { type CliId, decisionState, type Message, waitingMessages } from "@myrel/protocol";
+import { useQuery } from "@tanstack/react-query";
 import { MessagesSquare, Target } from "lucide-react";
 import { type ReactNode, useCallback, useRef, useState } from "react";
-import { api } from "../../lib/api";
+import { api, projectsQuery } from "../../lib/api";
 import { useProjectContext } from "../../lib/project-context";
 import { cn } from "../../lib/ui";
 import { ArtifactCards } from "../artifacts";
@@ -12,13 +13,14 @@ import { Composer, type ComposerHandle, type SlashCommand } from "./composer";
 import { GoalForm } from "./goal-form";
 import { GoalBanner } from "./goal-banner";
 import { ConversationFind, type FindSource, MESSAGE_ATTR } from "./find";
-import { EarlierMessages, LaterMessages, useHistoryWindow } from "./history";
+import { EarlierMessages, LaterMessages, useCardsAbove, useHistoryWindow } from "./history";
 import { MessageView, Thinking } from "./message";
 import { ScrollToEnd } from "./scroll-to-end";
 import { ChatSkeleton } from "./skeleton";
 import { StarterExamples, StarterList } from "./starter";
 import { ThreadCard } from "./thread-card";
 import { ComputerTip } from "./tips";
+import { waitingAnchor } from "./waiting-cards";
 
 const NONE: Message[] = [];
 
@@ -40,6 +42,12 @@ export function ProjectChat({ me, className = "" }: { me: string; className?: st
   const checks = threadChildren(state);
   // Each card has its own answer; a tap on a card is shown on the card itself, not again as a bubble.
   const { answers, picks } = decisionState(chat);
+  // Cards still waiting for people: a pill over the end of the chat leads to them, as in a thread.
+  const waitingIds = waitingMessages(chat, answers);
+  const waitingCards = new Set(waitingIds);
+  const { data: projects } = useQuery(projectsQuery);
+  const hasEarlier = ready && conversationState(state, null).hasEarlier;
+  useCardsAbove(hasEarlier && chatCardAbove(projects?.find((p) => p.id === project.id), chat), chat[0]?.id, () => loadConversation(null, chat[0]?.seq));
   const thinking = !!state.active[""];
   const last = chat.at(-1);
   // The CLIs the next ask's thread may run with; each ask picks its own.
@@ -56,7 +64,7 @@ export function ProjectChat({ me, className = "" }: { me: string; className?: st
   const find: FindSource = {
     key: `${project.id}:chat`,
     messages: chat,
-    hasEarlier: ready && conversationState(state, null).hasEarlier,
+    hasEarlier,
     history,
     loadPage: (before, since) => loadConversation(null, before, since),
     outline: () => api.conversationOutline(project.id, null),
@@ -90,6 +98,7 @@ export function ProjectChat({ me, className = "" }: { me: string; className?: st
         busy={thinking}
         mine={last?.authorKind === "user" && last.authorId === me}
         className="flex-1 overflow-y-auto"
+        waiting={ready ? { ids: waitingIds, reveal: history.reveal } : undefined}
         detached={history.later ? history.toNewest : undefined}
         aside={ready && asked ? (scroller) => <ConversationFind source={find} scroller={scroller} /> : undefined}
       >
@@ -112,7 +121,7 @@ export function ProjectChat({ me, className = "" }: { me: string; className?: st
             // A pick that opened a thread keeps its bubble, which carries the thread's card.
             if (picks.has(m.id) && !thread) return null;
             return (
-              <div key={m.id} {...{ [MESSAGE_ATTR]: m.id }} className="transition-shadow">
+              <div key={m.id} id={waitingCards.has(m.id) ? waitingAnchor(m.id) : undefined} {...{ [MESSAGE_ATTR]: m.id }} className="scroll-my-6 transition-shadow">
                 <MessageView
                   message={m}
                   me={me}

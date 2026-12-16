@@ -36,12 +36,12 @@ describe("project activity", () => {
     const other = await agent.sendMessage({ threadId: null, authorKind: "user", authorId: "x", body: "and this" });
     const b = await agent.createThread(other.id, "Second");
     await agent.setActivity(null, true);
-    await vi.waitFor(async () => expect(await activity(token, project.id)).toEqual({ working: 3, waiting: 0 }));
+    await vi.waitFor(async () => expect(await activity(token, project.id)).toEqual({ working: 3, waiting: 0, cards: [] }));
 
     await agent.setActivity(null, false);
     await agent.updateThread(a.id, { status: "blocked" });
     await agent.updateThread(b.id, { status: "done", resolved: true });
-    await vi.waitFor(async () => expect(await activity(token, project.id)).toEqual({ working: 0, waiting: 1 }));
+    await vi.waitFor(async () => expect(await activity(token, project.id)).toEqual({ working: 0, waiting: 1, cards: [] }));
   });
 
   it("counts a thread as waiting only when a person has to act", async () => {
@@ -57,17 +57,17 @@ describe("project activity", () => {
     const thread = await agent.createThread(root.id, "First");
 
     await agent.updateThread(thread.id, { status: "review_ready" });
-    await vi.waitFor(async () => expect(await activity(token, project.id)).toEqual({ working: 0, waiting: 0 }));
+    await vi.waitFor(async () => expect(await activity(token, project.id)).toEqual({ working: 0, waiting: 0, cards: [] }));
 
     await agent.updateThread(thread.id, { status: "review_ready", needs: "decision" });
-    await vi.waitFor(async () => expect(await activity(token, project.id)).toEqual({ working: 0, waiting: 1 }));
+    await vi.waitFor(async () => expect(await activity(token, project.id)).toEqual({ working: 0, waiting: 1, cards: [] }));
 
     // Back at work, what it asked is settled.
     expect((await agent.updateThread(thread.id, { status: "working" }))?.needs).toBeNull();
-    await vi.waitFor(async () => expect(await activity(token, project.id)).toEqual({ working: 1, waiting: 0 }));
+    await vi.waitFor(async () => expect(await activity(token, project.id)).toEqual({ working: 1, waiting: 0, cards: [] }));
 
     await agent.updateThread(thread.id, { status: "failed" });
-    await vi.waitFor(async () => expect(await activity(token, project.id)).toEqual({ working: 0, waiting: 1 }));
+    await vi.waitFor(async () => expect(await activity(token, project.id)).toEqual({ working: 0, waiting: 1, cards: [] }));
   });
 
   it("lists threads at work and waiting on a person, without the coordinator, and those that replied apart", async () => {

@@ -1,4 +1,40 @@
-import type { HomeCard } from "@myrel/protocol";
+import type { HomeCard, Message, Project } from "@myrel/protocol";
+
+/**
+ * What the project list says of the cards waiting across projects: whether any does, and a key that changes
+ * with every card that comes or is answered, so the cards are asked for again exactly then. A project from
+ * an older server (or not synced yet) names no cards; its count of waiting threads stands in.
+ */
+export function waitingCardsKey(projects: readonly Project[]): { waiting: boolean; key: string } {
+  const parts = projects.flatMap(({ id, activity }) => {
+    if (!activity) return [];
+    if (!activity.cards) return activity.waiting > 0 ? [`${id}:${activity.waiting}`] : [];
+    return activity.cards.length > 0 ? [`${id}:${activity.cards.map((c) => `${c.messageId}/${c.card}`).join("+")}`] : [];
+  });
+  return { waiting: parts.length > 0, key: parts.join(",") };
+}
+
+/**
+ * The fetched cards that still wait, of the projects shown: one the project list no longer names was
+ * answered since, so it leaves the list and the count before the cards are fetched again.
+ */
+export function cardsStillWaiting(cards: readonly HomeCard[], projects: readonly Project[]): HomeCard[] {
+  const byId = new Map(projects.map((p) => [p.id, p]));
+  return cards.filter((card) => {
+    const project = byId.get(card.projectId);
+    if (!project) return false;
+    const named = project.activity?.cards;
+    return !named || named.some((c) => c.messageId === card.messageId && c.card === card.card);
+  });
+}
+
+/** Whether a card waits in the project chat above the messages held, so it has to be fetched to be reached. */
+export function chatCardAbove(project: Project | undefined, held: readonly Pick<Message, "id">[]): boolean {
+  const waiting = project?.activity?.cards?.filter((c) => c.threadId === null) ?? [];
+  if (!waiting.length) return false;
+  const ids = new Set<string>(held.map((m) => m.id));
+  return waiting.some((c) => !ids.has(c.messageId));
+}
 
 /** The open questions of one message: answered in turn, so the home page shows them as one card. */
 export type HomeCardGroup = {

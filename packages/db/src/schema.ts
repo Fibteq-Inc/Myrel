@@ -289,6 +289,8 @@ export const projects = sqliteTable("projects", {
   lastActivityAt: integer("last_activity_at", { mode: "timestamp_ms" }),
   /** Threads at work or waiting on a person, JSON LiveThread[] in @myrel/protocol, kept by ProjectAgent; null until it first syncs. */
   liveThreads: text("live_threads"),
+  /** The questions waiting on cards in its open threads and chat, JSON OpenCardRef[], kept by ProjectAgent; null until it first syncs. */
+  openCards: text("open_cards"),
   ...timestamps,
 });
 

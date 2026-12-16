@@ -246,6 +246,7 @@ import {
   type IssueCardReason,
   cardClosedMessage,
   cardOccupiedResult,
+  MAX_EXTERNAL_CARDS,
   cardStillOpen,
   cardWaitsResult,
   issueCardReason,
@@ -786,6 +787,7 @@ export class ThreadAgent extends Agent<Env> {
     // The agent is mid-turn; this wake waits for it (finishAgentTurn queues the next turn).
     if (this.runningTask()) return;
     this.setMeta("dirty", "0");
+    this.deleteMeta("resolve_after_cards");
     this.deleteMeta("wake_other");
     this.deleteMeta("wake_edit");
     this.deleteMeta("wake_note");
@@ -1468,7 +1470,9 @@ export class ThreadAgent extends Agent<Env> {
     if (!sentTail && last && (tail.inputTokens + tail.outputTokens > 0 || tail.modelMs)) {
       await project.setMessageStats(last.id, this.runStats(row, last.from).stats);
     }
-    const resolved = turn?.resolved ?? false;
+    // Also when only its cards held it open (see resolve) and they were answered before the turn ended.
+    const resolved = (turn?.resolved ?? false) || (!!this.getMeta("resolve_after_cards") && !this.externalApprovals().length && this.getMeta("dirty") !== "1");
+    if (resolved) this.deleteMeta("resolve_after_cards");
     // An evaluator that finishes without handing in its check would leave the thread that asked waiting.
     const role = this.visualCheckRole();
     if (resolved && role && !role.submitted) {
@@ -3069,6 +3073,20 @@ export class ThreadAgent extends Agent<Env> {
     return (JSON.parse(this.getMeta("agent_turn") ?? "null") as AgentTurn | null)?.language ?? this.getMeta("language") ?? "en";
   }
 
+  /** The guarded calls waiting on their cards, oldest first. */
+  private externalApprovals(): ExternalApproval[] {
+    // Threads from before several could wait at once hold the one that did here.
+    const one = JSON.parse(this.getMeta("external_approval") ?? "null") as ExternalApproval | null;
+    const list = JSON.parse(this.getMeta("external_approvals") ?? "[]") as ExternalApproval[];
+    return one ? [one, ...list] : list;
+  }
+
+  private saveExternalApprovals(list: ExternalApproval[]) {
+    this.deleteMeta("external_approval");
+    if (list.length) this.setMeta("external_approvals", JSON.stringify(list));
+    else this.deleteMeta("external_approvals");
+  }
+
   /**
    * A guarded tool's call in a marked thread: put to a person on a card instead of run. Myrel runs it
    * once they allow it (answerExternalApproval), so the agent does not call it again.
@@ -3076,19 +3094,20 @@ export class ThreadAgent extends Agent<Env> {
   private async askExternalApproval(name: string, input: Record<string, unknown>, reason: IssueCardReason | null = null): Promise<string> {
     const { projectId, threadId } = this.ids();
     const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
-    const open = JSON.parse(this.getMeta("external_approval") ?? "null") as ExternalApproval | null;
-    if (open) {
-      // Only a card people can still answer holds up another: one nobody can tap anymore (a person
-      // wrote after it, in a way that did not reach answerExternalApproval) is closed here.
-      const shown = await project.getMessage(open.messageId);
+    // Only cards people can still answer count: one nobody can tap anymore (a person wrote after it,
+    // in a way that did not reach answerExternalApproval) is closed here.
+    for (const card of this.externalApprovals()) {
+      const shown = await project.getMessage(card.messageId);
       const later = shown ? (await project.threadMessagesAfter(threadId, shown.seq)).messages : [];
-      if (cardStillOpen(shown, later)) return cardOccupiedResult(open, name, input);
-      await this.closeExternalCard(open);
+      if (!cardStillOpen(shown, later)) await this.closeExternalCard(card);
     }
+    const open = this.externalApprovals();
+    const same = open.find((c) => c.tool === name && JSON.stringify(c.input) === JSON.stringify(input));
+    if (same || open.length >= MAX_EXTERNAL_CARDS) return cardOccupiedResult(same ?? open[0]!, name, input);
     const body = approvalMessage(name, input, this.externalSources(), this.language(), reason === "not_connected");
     const m = await project.sendMessage({ threadId, authorKind: "agent", authorId: THREAD_AGENT_ID, body });
     if (m.seq === Number(this.getMeta("last_seen_seq") ?? 0) + 1) this.setMeta("last_seen_seq", String(m.seq));
-    this.setMeta("external_approval", JSON.stringify({ tool: name, input, requester: this.getMeta("requester") || null, messageId: m.id } satisfies ExternalApproval));
+    this.saveExternalApprovals([...this.externalApprovals(), { tool: name, input, requester: this.getMeta("requester") || null, messageId: m.id }]);
     await project.notifyThread(threadId, "decision", body.split("\n")[0]!);
     return cardWaitsResult(reason ?? (this.externalSources().length ? "marked" : null));
   }
@@ -3097,7 +3116,7 @@ export class ThreadAgent extends Agent<Env> {
   private async closeExternalCard(request: ExternalApproval): Promise<void> {
     const { projectId, threadId } = this.ids();
     const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
-    this.deleteMeta("external_approval");
+    this.saveExternalApprovals(this.externalApprovals().filter((c) => c.messageId !== request.messageId));
     await project.sendMessage({ threadId, authorKind: "system", authorId: SYSTEM_ID, body: cardClosedMessage(request.tool, request.input, this.language()) });
   }
 
@@ -3107,29 +3126,32 @@ export class ThreadAgent extends Agent<Env> {
    * refused. Neither needs a turn. Returns true when it was an answer.
    */
   private async answerExternalApproval(reason: Extract<ThreadWake, { kind: "message" }>): Promise<boolean> {
-    const request = JSON.parse(this.getMeta("external_approval") ?? "null") as ExternalApproval | null;
+    const open = this.externalApprovals();
+    // A tap answers its card alone, the others stay open on screen. A label without a tap (an older app's)
+    // answers the oldest, as clients show it (decisionState).
+    const request = reason.pick ? open.find((c) => c.messageId === reason.pick!.messageId) : open[0];
     if (!request) return false;
-    // A tap on another card answers that card alone; this one stays open on screen.
-    if (reason.pick && reason.pick.messageId !== request.messageId) return false;
     const answer = approvalAnswer(reason.body ?? "");
-    // Clients show a card as answered from a message in the person's own words after it, so nobody
-    // can tap it from here on. Keeping it on record would hold up every later card with none on
+    // Clients show every card as answered from a message in the person's own words after them, so nobody
+    // can tap them from here on. Keeping them on record would hold up later cards with none on
     // screen. The message itself carries on to the agent as usual.
     if (!answer) {
-      await this.closeExternalCard(request);
+      for (const card of open) await this.closeExternalCard(card);
       return false;
     }
     const { projectId, threadId } = this.ids();
     const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
     const language = this.language();
     let body: string;
-    this.deleteMeta("external_approval");
+    let settled = false;
+    this.saveExternalApprovals(open.filter((c) => c !== request));
     if (!(await this.mayAnswerFor(reason.authorId, request.requester))) {
       body = approvalResultMessage({ forbidden: true }, language);
     } else {
       // Clients compact the decision itself after an answer. Keep the original message so the
       // reason and exact change remain available after either answer.
       if (answer === "deny") {
+        settled = true;
         body = language === "tr" ? "Değişiklik yapılmadı." : "Nothing was changed.";
       } else {
         const t = (await this.agentToolset({ guarded: false, approver: reason.authorId })).find((x) => x.name === request.tool);
@@ -3137,6 +3159,7 @@ export class ThreadAgent extends Agent<Env> {
           if (!t) throw new Error("the tool is not available any more");
           const out = await t.run(t.input.parse(request.input));
           body = approvalResultMessage({ tool: request.tool, input: request.input, done: true, output: typeof out === "string" ? out : out.output }, language);
+          settled = true;
         } catch (err) {
           let failed = err instanceof Error ? err.message : String(err);
           if (err instanceof UnconnectedRepoError) {
@@ -3152,6 +3175,14 @@ export class ThreadAgent extends Agent<Env> {
     if (reason.seq !== undefined && reason.seq === Number(this.getMeta("last_seen_seq") ?? 0) + 1 && line.seq <= reason.seq + 1) {
       this.setMeta("last_seen_seq", String(line.seq));
       await project.updateThread(threadId, { seenSeq: line.seq });
+    }
+    // The agent was done and only its cards held the thread open (see resolve): closed with the last one,
+    // unless a change did not go through, which someone has to see.
+    if (!settled) this.deleteMeta("resolve_after_cards");
+    else if (this.getMeta("resolve_after_cards") && !this.externalApprovals().length && !this.runningTask() && this.getMeta("dirty") !== "1") {
+      this.deleteMeta("resolve_after_cards");
+      await project.updateThread(threadId, { status: "done", needs: null, resolved: true });
+      await project.notifyThread(threadId, "done", body);
     }
     return true;
   }
@@ -3306,6 +3337,11 @@ export class ThreadAgent extends Agent<Env> {
           if (!checker) {
             const held = await this.ciHeld();
             if (held) return held;
+          }
+          // A closed thread's cards are listed and counted nowhere, so it stays open until they are answered.
+          if (this.externalApprovals().length) {
+            this.setMeta("resolve_after_cards", "1");
+            return "Not resolved yet: a change you asked for still waits for a person's OK on its card. Myrel closes the thread itself once they answer, unless something else wakes you first. End your turn without resolving.";
           }
           save({ resolved: true });
           return null;
