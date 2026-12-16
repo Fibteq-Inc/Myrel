@@ -8,14 +8,17 @@ const { connectors } = schema;
 
 /**
  * Signing in to a remote MCP server the way MCP clients do (OAuth 2.1 with PKCE): find the server's
- * authorization server, register Myrel as a client there, send the person to sign in, and keep and
- * refresh the token. Everything lives sealed in the connector's `secret`; the agent never sees it.
+ * authorization server, make Myrel known there as a client (by registering, or with its client
+ * metadata document), send the person to sign in, and keep and refresh the token. Everything lives
+ * sealed in the connector's `secret`; the agent never sees it.
  */
 export type OAuthState = {
   clientId: string;
   clientSecret?: string;
   authorizationEndpoint: string;
   tokenEndpoint: string;
+  /** The authorization server's identifier, as the MCP server names it (sign-ins set up before it was kept have none). */
+  issuer?: string;
   /** The MCP server's URL, sent as the RFC 8707 resource so the token is for it alone. */
   resource: string;
   scope?: string;
@@ -39,6 +42,26 @@ export type SignInOptions = { back?: SignInReturn; app?: boolean };
 
 /** Where the authorization server sends the person back to. */
 export const CALLBACK_PATH = "/api/connectors/oauth/callback";
+
+/** Where this server publishes its client metadata document (see clientMetadata). */
+export const CLIENT_METADATA_PATH = "/api/connectors/oauth/client.json";
+
+/**
+ * Who Myrel is, for authorization servers that read it from the client instead of registering it
+ * (OAuth Client ID Metadata Documents, MCP's preferred way since 2025-11-25): the document's own
+ * address is the client id, so `origin` must be the one sign-ins start from.
+ */
+export function clientMetadata(origin: string) {
+  return {
+    client_id: `${origin}${CLIENT_METADATA_PATH}`,
+    client_name: "Myrel",
+    client_uri: origin,
+    redirect_uris: [`${origin}${CALLBACK_PATH}`],
+    grant_types: ["authorization_code", "refresh_token"],
+    response_types: ["code"],
+    token_endpoint_auth_method: "none",
+  };
+}
 
 const TIMEOUT_MS = 15_000;
 
@@ -65,9 +88,9 @@ async function saveOAuth(env: Env, id: string, state: OAuthState, extra: Partial
 }
 
 /**
- * Starts a sign-in: discovers and registers on first use, then returns the link that sends the
- * person to the server's sign-in page. `origin` is this server's public address; `by` is the person
- * signing in, whose account the answer must come back to (see pendingSignIn).
+ * Starts a sign-in: discovers the server and makes Myrel known to it on first use, then returns the
+ * link that sends the person to the server's sign-in page. `origin` is this server's public address;
+ * `by` is the person signing in, whose account the answer must come back to (see pendingSignIn).
  */
 export async function startAuthorization(
   env: Env,
@@ -81,7 +104,7 @@ export async function startAuthorization(
   const redirectUri = `${origin}${CALLBACK_PATH}`;
   let state = await readOAuth(env, row);
   if (!state || state.redirectUri !== redirectUri || state.resource !== row.url) {
-    state = await register(row.url, redirectUri, fetcher);
+    state = await identify(row.url, origin, fetcher);
   } else if (!state.refreshToken && !hasScope(state.scope, "offline_access")) {
     // A registration made before Myrel asked for offline_access (or before the server offered it)
     // is turned down when it asks for it now, and without it the server hands out no refresh
@@ -90,7 +113,7 @@ export async function startAuthorization(
     const found = await discover(row.url, fetcher).catch(() => null);
     if (found && hasScope(found.scope, "offline_access")) {
       const old = state;
-      state = await register(row.url, redirectUri, fetcher, found)
+      state = await identify(row.url, origin, fetcher, found)
         .then((fresh) => ({ ...fresh, accessToken: old.accessToken, expiresAt: old.expiresAt }))
         .catch(() => old);
     }
@@ -129,7 +152,7 @@ export async function pendingSignIn(env: Env, stateParam: string | undefined): P
  */
 export async function finishAuthorization(
   env: Env,
-  params: { code?: string; state?: string; error?: string },
+  params: { code?: string; state?: string; error?: string; iss?: string },
   fetcher: typeof fetch = fetch,
 ): Promise<
   | { ok: true; id: string; by?: string; back?: SignInReturn; app?: true }
@@ -146,6 +169,9 @@ export async function finishAuthorization(
     return { ok: false, id, error: params.error ?? "cancelled", back, app };
   }
   try {
+    if (params.iss && !answersFor(state, params.iss)) {
+      throw new Error("The sign-in came back from another server than the one it was started for. Sign in again.");
+    }
     const tokens = await tokenRequest(state, {
       grant_type: "authorization_code",
       code: params.code,
@@ -158,6 +184,21 @@ export async function finishAuthorization(
     const message = errorText(err);
     await saveOAuth(env, id, { ...state, pending: undefined }, { status: "needs_auth", lastError: message });
     return { ok: false, id, error: message, back, app };
+  }
+}
+
+/**
+ * Whether `iss`, the server that says it signed the person in (RFC 9207), is the one this sign-in
+ * was for. Every server that reads Myrel's metadata document knows it by the same client id, so one
+ * server could send the person on to another and get that one's code: the code only goes to the
+ * server that gave it. One whose metadata names it differently still passes on its own host.
+ */
+function answersFor(state: OAuthState, iss: string): boolean {
+  if (!state.issuer || iss.replace(/\/$/, "") === state.issuer.replace(/\/$/, "")) return true;
+  try {
+    return new URL(iss).origin === new URL(state.tokenEndpoint).origin;
+  } catch {
+    return false;
   }
 }
 
@@ -338,19 +379,32 @@ async function tokenRequest(state: OAuthState, params: Record<string, string>, f
     body,
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
-  const answer = (await res.json().catch(() => ({}))) as Partial<TokenAnswer> & { error?: string; error_description?: string };
+  type TokenError = { error?: unknown; error_description?: unknown };
+  const answer = ((await res.json().catch(() => null)) ?? {}) as Partial<TokenAnswer> & TokenError & { detail?: TokenError | null };
   if (!res.ok || typeof answer.access_token !== "string") {
+    // Some servers (FastAPI's error pages, as ElevenLabs sends them) wrap the error in `detail`.
+    const { error, error_description } = typeof answer.error === "string" ? answer : (answer.detail ?? {});
+    const said = [error_description, error].find((v): v is string => typeof v === "string");
     // Only the authorization server's own error answer (RFC 6749 §5.2: JSON with an `error`) says the
     // grant is no good. 408 and 429 ask to come back later, and a 4xx page without one (a firewall,
     // a proxy, a route that moved) says nothing about the sign-in.
-    const refused = res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429 && typeof answer.error === "string";
-    throw new (refused ? Refused : Error)(answer.error_description ?? answer.error ?? `The token endpoint answered HTTP ${res.status}.`);
+    const refused = res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429 && typeof error === "string";
+    throw new (refused ? Refused : Error)(said ?? `The token endpoint answered HTTP ${res.status}.`);
   }
   return answer as TokenAnswer;
 }
 
 /** Where and how a server signs people in, read from its metadata. */
-type Discovery = { authorizationEndpoint: string; tokenEndpoint: string; registration: string; scope?: string };
+type Discovery = {
+  issuer: string;
+  authorizationEndpoint: string;
+  tokenEndpoint: string;
+  /** Where new clients register (RFC 7591), if they can. */
+  registration: string | null;
+  /** Whether it reads clients' metadata documents (see clientMetadata). */
+  readsClientMetadata: boolean;
+  scope?: string;
+};
 
 /** Finds the server's authorization server (RFC 9728, RFC 8414) and the scopes Myrel asks for there. */
 async function discover(resource: string, fetcher: typeof fetch): Promise<Discovery> {
@@ -376,49 +430,73 @@ async function discover(resource: string, fetcher: typeof fetch): Promise<Discov
     if (url && blockedUrl(url)) throw new Error("This server's sign-in is at an address Myrel cannot use.");
   }
   if (!authorizationEndpoint || !tokenEndpoint) throw new Error("This server's sign-in settings are incomplete.");
-  if (!registration) throw new Error("This server does not let new apps register for sign-in. Add it with a header (an API key) instead.");
   const scopes = stringList(metadata?.scopes_supported) ?? stringList(server.scopes_supported) ?? [];
   // Servers that hand out refresh tokens only for offline_access list it on the authorization
   // server, not the resource: without it the sign-in ends with the first access token.
   if (stringList(server.scopes_supported)?.includes("offline_access") && !scopes.includes("offline_access")) scopes.push("offline_access");
-  return { authorizationEndpoint, tokenEndpoint, registration, scope: scopes.join(" ") || undefined };
+  return {
+    issuer,
+    authorizationEndpoint,
+    tokenEndpoint,
+    registration,
+    readsClientMetadata: server.client_id_metadata_document_supported === true,
+    scope: scopes.join(" ") || undefined,
+  };
+}
+
+/**
+ * Makes Myrel known to the server's authorization server: registers where that is offered, and
+ * otherwise goes by its client metadata document. MCP prefers the document, but it only works when
+ * the authorization server can reach this Myrel, which a self-hosted one may not allow.
+ */
+async function identify(resource: string, origin: string, fetcher: typeof fetch, found?: Discovery): Promise<OAuthState> {
+  const server = found ?? (await discover(resource, fetcher));
+  const client = clientMetadata(origin);
+  const publicClient = server.readsClientMetadata && !blockedUrl(client.client_id);
+  const known: { clientId: string; clientSecret?: string } = { clientId: client.client_id };
+  if (!server.registration && !publicClient) {
+    throw new Error(
+      server.readsClientMetadata
+        ? "To sign in, this server has to read Myrel's details from a public https:// address, and this Myrel does not have one."
+        : "This server only signs in apps it already knows, and Myrel is not one of them. If it offers an API key, add it with a header instead.",
+    );
+  }
+  const { clientId, clientSecret } = server.registration
+    ? await register(server.registration, client, server.scope, fetcher).catch((err) => {
+        if (publicClient) return known;
+        throw err;
+      })
+    : known;
+  return {
+    clientId,
+    ...(clientSecret && { clientSecret }),
+    issuer: server.issuer,
+    authorizationEndpoint: server.authorizationEndpoint,
+    tokenEndpoint: server.tokenEndpoint,
+    resource,
+    scope: server.scope,
+    redirectUri: client.redirect_uris[0]!,
+  };
 }
 
 /** Registers Myrel on the server's authorization server (RFC 7591). */
 async function register(
-  resource: string,
-  redirectUri: string,
+  endpoint: string,
+  { client_id: _, ...client }: ReturnType<typeof clientMetadata>,
+  scope: string | undefined,
   fetcher: typeof fetch,
-  found?: Discovery,
-): Promise<OAuthState> {
-  const { authorizationEndpoint, tokenEndpoint, registration, scope } = found ?? (await discover(resource, fetcher));
-  const res = await fetcher(registration, {
+): Promise<{ clientId: string; clientSecret?: string }> {
+  const res = await fetcher(endpoint, {
     method: "POST",
     headers: { "content-type": "application/json", accept: "application/json" },
-    body: JSON.stringify({
-      client_name: "Myrel",
-      client_uri: "https://myrel.fibteq.io",
-      redirect_uris: [redirectUri],
-      grant_types: ["authorization_code", "refresh_token"],
-      response_types: ["code"],
-      token_endpoint_auth_method: "none",
-      ...(scope && { scope }),
-    }),
+    body: JSON.stringify({ ...client, client_uri: "https://myrel.fibteq.io", ...(scope && { scope }) }),
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
-  const client = (await res.json().catch(() => ({}))) as { client_id?: unknown; client_secret?: unknown; error_description?: unknown };
-  if (!res.ok || typeof client.client_id !== "string") {
-    throw new Error(`Registering for sign-in failed: ${typeof client.error_description === "string" ? client.error_description : `HTTP ${res.status}`}`);
+  const given = (await res.json().catch(() => ({}))) as { client_id?: unknown; client_secret?: unknown; error_description?: unknown };
+  if (!res.ok || typeof given.client_id !== "string") {
+    throw new Error(`Registering for sign-in failed: ${typeof given.error_description === "string" ? given.error_description : `HTTP ${res.status}`}`);
   }
-  return {
-    clientId: client.client_id,
-    ...(typeof client.client_secret === "string" && { clientSecret: client.client_secret }),
-    authorizationEndpoint,
-    tokenEndpoint,
-    resource,
-    scope,
-    redirectUri,
-  };
+  return { clientId: given.client_id, ...(typeof given.client_secret === "string" && { clientSecret: given.client_secret }) };
 }
 
 /** The resource metadata address from an unauthenticated call's WWW-Authenticate header. */
