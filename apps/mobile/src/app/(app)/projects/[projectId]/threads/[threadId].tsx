@@ -213,6 +213,8 @@ export default function ThreadScreen() {
           loading={!ready || !held.loaded}
           hasEarlier={held.hasEarlier}
           onLoadEarlier={() => loadConversation(threadId, replies[0]?.seq)}
+          closed={thread?.resolved}
+          cardsAbove={(held) => (thread?.summary?.waiting ?? 0) > held}
           find={{
             key: `${projectId}:${threadId}`,
             loadPage: (before, since) => loadConversation(threadId, before, since),

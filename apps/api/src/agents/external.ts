@@ -158,12 +158,15 @@ export function cardWaitsResult(reason: IssueCardReason | null): string {
   return `Not done yet: ${reason ? CARD_WHY[reason] : "this change"} waits for a person's OK on a card in the thread. Myrel makes it exactly as you asked once they allow it; do not call the tool again. Carry on with the rest of the work and say in your reply that the change waits for their approval.`;
 }
 
-/** The tool's answer when a card is really on screen, unanswered, and another call comes. */
+/** At most this many approval cards wait in a thread at once, so a run of calls cannot bury the person in them. */
+export const MAX_EXTERNAL_CARDS = 5;
+
+/** The tool's answer when the same call already waits on a card, or as many cards wait as may. `open`: that card, or the oldest one. */
 export function cardOccupiedResult(open: Pick<ExternalApproval, "tool" | "input">, tool: string, input: Record<string, unknown>): string {
   const { what } = describeCall(open.tool, open.input, "en");
   return open.tool === tool && JSON.stringify(open.input) === JSON.stringify(input)
     ? `Not done yet: this same change already waits on its card in the thread (${what}). Do not call the tool again; Myrel makes it once a person allows it.`
-    : `Not done yet: a card for another change is already waiting for the person (${what}). Mention this change in your reply; it can be asked for once that card is answered.`;
+    : `Not done yet: ${MAX_EXTERNAL_CARDS} cards already wait for the person in this thread (the oldest: ${what}), and no card was posted for this change. Say in your reply that this change has no card yet; call the tool again once they answered one.`;
 }
 
 type CardMessage = { id: string; authorKind: string; body: string; attachments?: unknown[] | null; pick?: DecisionPick | null };
@@ -179,7 +182,7 @@ export function cardStillOpen(card: CardMessage | null, later: CardMessage[]): b
   return answers ? answers.every((a) => a === undefined) : !later.some((m) => m.authorKind === "user");
 }
 
-/** One call waiting on a person's card, kept on the thread until answered. `requester`: who may answer besides owners and admins. */
+/** One call waiting on a person's card, kept on the thread (with the others that wait) until answered. `requester`: who may answer besides owners and admins. */
 export type ExternalApproval = { tool: string; input: Record<string, unknown>; requester: string | null; messageId: string };
 
 export type ExternalAnswer = "allow" | "deny";

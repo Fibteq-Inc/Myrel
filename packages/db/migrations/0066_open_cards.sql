@@ -1,0 +1,1 @@
+ALTER TABLE `projects` ADD `open_cards` text;

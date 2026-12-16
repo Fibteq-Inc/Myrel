@@ -1,4 +1,4 @@
-import { createId, formatDecision, type HomeChat, type HomeSettings, type HomeThreadPeek, type Message, type Project } from "@myrel/protocol";
+import { createId, formatDecision, type HomeCard, type HomeChat, type HomeSettings, type HomeThreadPeek, type Message, type Project } from "@myrel/protocol";
 import { getAgentByName } from "agents";
 import { env } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
@@ -293,6 +293,54 @@ describe("home coordinator", () => {
       expect.objectContaining({ messageId: both.id, card: 0, total: 2, context: "Şunu çalıştıracağım:\n\n```\nrm -rf dist\n```" }),
       expect.objectContaining({ messageId: both.id, card: 1, total: 2 }),
     ]);
+  });
+
+  it("names the waiting cards in the project list as they come and are answered", async () => {
+    const token = await signUp();
+    const project = await newProject(token, "Bahçe");
+    const agent = await getAgentByName(env.PROJECT_AGENT, project.id);
+    const listed = async () => (await json<{ projects: Project[] }>(api("/api/projects", { token }))).projects.find((p) => p.id === project.id)!.activity!;
+    const named = (ids: string[]) =>
+      until(async () => {
+        const cards = (await listed()).cards?.map((c) => `${c.messageId}/${c.card}`) ?? [];
+        return JSON.stringify(cards) === JSON.stringify(ids) ? true : null;
+      }, `the cards ${ids.join(", ")}`);
+    const home = async () => (await json<{ cards: HomeCard[] }>(api("/api/home/cards", { token }))).cards.map((c) => `${c.messageId}/${c.card}`);
+    const card = (question: string) => formatDecision({ question, options: [{ label: "Evet" }, { label: "Hayır" }] });
+    const tap = (threadId: string | null, messageId: string, index = 0) =>
+      agent.sendMessage({ threadId, authorKind: "user", authorId: "someone", body: "Evet", pick: { messageId, card: index } });
+
+    // A card in the project chat alone, with no thread waiting, is listed too.
+    const root = await agent.sendMessage({ threadId: null, authorKind: "user", authorId: "someone", body: "Sula." });
+    const inChat = await agent.sendMessage({ threadId: null, authorKind: "agent", authorId: "coordinator", body: card("Sohbette?") });
+    await named([`${inChat.id}/0`]);
+    expect((await listed()).waiting).toBe(0);
+    expect(await home()).toEqual([`${inChat.id}/0`]);
+    await tap(null, inChat.id);
+    await named([]);
+
+    // Two cards in one thread: answering one keeps the thread waiting, and only the other listed.
+    const thread = await agent.createThread(root.id, "Sulama");
+    const ask = (body: string) => agent.sendMessage({ threadId: thread.id, authorKind: "agent", authorId: "thread-agent", body });
+    const first = await ask(card("Rutin silinsin mi?"));
+    const second = await ask(`${card("Hafızaya?")}\n\n${card("Hemen mi?")}`);
+    await named([`${first.id}/0`, `${second.id}/0`, `${second.id}/1`]);
+    await tap(thread.id, first.id);
+    await named([`${second.id}/0`, `${second.id}/1`]);
+    expect((await listed()).waiting).toBe(1);
+    // One question of two in the same message.
+    await tap(thread.id, second.id);
+    await named([`${second.id}/1`]);
+    expect(await home()).toEqual([`${second.id}/1`]);
+
+    // A card the server closes, and one in a thread that is closed, wait for nobody.
+    const third = await ask(card("Son bir şey?"));
+    await named([`${second.id}/1`, `${third.id}/0`]);
+    await agent.editMessage(third.id, "Cevap gelmedi.");
+    await named([`${second.id}/1`]);
+    agent.updateThread(thread.id, { resolved: true, status: "done" });
+    await named([]);
+    expect(await home()).toEqual([]);
   });
 
   it("previews a thread for the home page and takes a message to it from its quick window", async () => {

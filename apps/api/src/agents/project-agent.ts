@@ -29,6 +29,7 @@ import {
   HOME_CARD_CONTEXT,
   decisionState,
   openCards as openCardsOf,
+  type OpenCardRef,
   withoutDecisions,
   MAX_OWN_ANSWER,
   type MarkMemoryInput,
@@ -426,6 +427,8 @@ export function listedSince(now: Date): string {
 const LIVE_STEP_WRITE_MS = 15_000;
 /** Threads the project list carries per group (waiting on a person, at work), so a long backlog cannot crowd out the rest. */
 const MAX_LIVE_THREADS = 12;
+/** Waiting questions the project list carries per project: far more than anyone leaves open. */
+const MAX_OPEN_CARDS = 100;
 
 function toLiveThread(
   row: Pick<ThreadRow, "id" | "title" | "needs" | "status_text" | "updated_at">,
@@ -434,6 +437,11 @@ function toLiveThread(
 ): LiveThread {
   const { step, progress } = state === "working" && row.status_text ? checklistStep(row.status_text) : { step: null, progress: null };
   return { id: row.id, title: row.title.slice(0, 120), state, needs: row.needs ?? null, cards, step: step?.slice(0, 80) ?? null, progress, updatedAt: row.updated_at };
+}
+
+/** Whether a new message may bring a card or answer one: a person's, or an agent's with a card in it. */
+function touchesCards(message: Pick<Message, "authorKind" | "body">): boolean {
+  return message.authorKind === "user" || (message.authorKind === "agent" && /```(decision|connectors)\n/.test(message.body));
 }
 
 /** Each group capped: waiting on a person and at work in their order, the replied ones newest first. */
@@ -460,6 +468,8 @@ export class ProjectAgent extends Agent<Env> {
   private active = new Map<string | null, string | undefined>();
   /** Each thread's summary, added up from its messages when first asked for and kept up as they change. */
   private summaries = new Map<string, ThreadSummary>();
+  /** The questions waiting on cards in each conversation ("": the project chat), read when first asked for and again as its messages change. */
+  private cardRefs = new Map<string, OpenCardRef[]>();
 
   /** Activity counts last written to D1 for the project list, and the write in flight. */
   private syncedActivity: string | null = null;
@@ -991,6 +1001,10 @@ export class ProjectAgent extends Agent<Env> {
     };
     this.emit({ type: "message.created", message });
     if (message.threadId) this.threadMessageAdded(message);
+    else if (touchesCards(message)) {
+      this.cardRefs.delete("");
+      this.syncActivity();
+    }
     if (input.stats) this.countForGoal(message.threadId, input.stats);
     if (this.observable(message)) this.ctx.waitUntil(this.observeThread(message));
     // A person writing anywhere lets the coordinator look at idle threads again (see wakeForStall).
@@ -1072,11 +1086,25 @@ export class ProjectAgent extends Agent<Env> {
 
   /** Cards still waiting for people in open threads and the project chat, oldest first. Callable over RPC. */
   homeCards(): ProjectOpenCard[] {
-    const found = this.openCardsIn(null, null);
+    const found = this.openCardRefs(null).length > 0 ? this.openCardsIn(null, null) : [];
     for (const t of this.listThreads()) {
-      if (!t.resolved && (t.summary?.waiting ?? 0) > 0) found.push(...this.openCardsIn(t.id, t.title));
+      if (!t.resolved && this.openCardRefs(t.id).length > 0) found.push(...this.openCardsIn(t.id, t.title));
     }
     return found;
+  }
+
+  /** Which questions wait on cards in the project chat (threadId null) or one thread, oldest first. */
+  private openCardRefs(threadId: string | null): OpenCardRef[] {
+    if (threadId !== null && this.threadSummary(threadId).waiting === 0) return [];
+    let refs = this.cardRefs.get(threadId ?? "");
+    if (!refs) {
+      // Only what opens or answers a card: the rest of a long conversation stays unread.
+      const messages = this.sql<MessageRow>`SELECT * FROM messages WHERE thread_id IS ${threadId}
+        AND (author_kind = 'user' OR (author_kind = 'agent' AND instr(body, ${"```decision"}) > 0)) ORDER BY seq`.map((r) => this.toMessage(r));
+      refs = openCardsOf(decisionState(messages).answers).map((c) => ({ threadId, messageId: c.messageId, card: c.card }));
+      this.cardRefs.set(threadId ?? "", refs);
+    }
+    return refs;
   }
 
   /** The cards still waiting for people in the project chat (threadId null) or one thread, oldest first. */
@@ -1619,9 +1647,11 @@ export class ProjectAgent extends Agent<Env> {
   private threadMessageAdded(message: Message) {
     const threadId = message.threadId!;
     // A person's message may answer a card, and an agent's may bring one: the cards are counted again.
-    const cards = message.authorKind === "user" || (message.authorKind === "agent" && /```(decision|connectors)\n/.test(message.body));
-    const before = this.summaries.get(threadId)?.waiting;
-    if (cards) this.summaries.delete(threadId);
+    const cards = touchesCards(message);
+    if (cards) {
+      this.summaries.delete(threadId);
+      this.cardRefs.delete(threadId);
+    }
     const current = this.summaries.get(threadId);
     if (current) {
       const added = summarizeThread([message]);
@@ -1643,18 +1673,25 @@ export class ProjectAgent extends Agent<Env> {
     }
     const thread = this.getThread(threadId);
     if (thread) this.emit({ type: "thread.updated", thread });
-    if (cards && thread?.summary?.waiting !== before) this.syncActivity();
+    // Also when as many cards wait as before: one question of several answered, or one card in another's place.
+    if (cards) this.syncActivity();
   }
 
   /** A message in a thread changed (its text or stats): the summary is added up again, and clients hear when it moved. */
   private threadMessageChanged(threadId: string | null) {
-    if (!threadId) return;
+    const asked = JSON.stringify(this.cardRefs.get(threadId ?? ""));
+    this.cardRefs.delete(threadId ?? "");
+    if (!threadId) {
+      // A card of the project chat closed on the server's side (a goal's).
+      if (JSON.stringify(this.openCardRefs(null)) !== asked) this.syncActivity();
+      return;
+    }
     const before = this.summaries.get(threadId);
     this.summaries.delete(threadId);
     const thread = this.getThread(threadId);
     if (thread && JSON.stringify(thread.summary) !== JSON.stringify(before)) this.emit({ type: "thread.updated", thread });
     // A card answered on the server's side (a permission, a connector) stops waiting.
-    if (thread && thread.summary?.waiting !== before?.waiting) this.syncActivity();
+    if (thread && (thread.summary?.waiting !== before?.waiting || JSON.stringify(this.openCardRefs(threadId)) !== (asked ?? "[]"))) this.syncActivity();
   }
 
   addReaction(reaction: Reaction): void {
@@ -2030,11 +2067,13 @@ export class ProjectAgent extends Agent<Env> {
     for (const threadId of this.active.keys()) working.add(threadId ?? "coordinator");
     let waiting = 0;
     const live: LiveThread[] = [];
+    const openCards = [...this.openCardRefs(null)];
     const repliedSince = new Date(Date.now() - REPLIED_LIVE_DAYS * 24 * 60 * 60 * 1000).toISOString();
     for (const row of this.sql<Pick<ThreadRow, "id" | "title" | "status" | "needs" | "status_text" | "updated_at" | "parent_id">>`
       SELECT id, title, status, needs, status_text, updated_at, parent_id FROM threads WHERE resolved = 0 ORDER BY created_at`) {
       if (row.status === "working") working.add(row.id);
       const cards = this.threadSummary(row.id).waiting;
+      openCards.push(...this.openCardRefs(row.id));
       // One that answered and asks nothing is not done until it is closed, so it stays listed for a while.
       const state = this.liveState(row, cards) ?? (row.status === "review_ready" && row.updated_at >= repliedSince ? "replied" : null);
       if (state === "waiting" || state === "failed") waiting++;
@@ -2044,7 +2083,7 @@ export class ProjectAgent extends Agent<Env> {
     const activeCount = working.size;
     const counts = { activeCount, waitingCount: waiting };
     const rows = capLiveThreads(live);
-    const key = `${activeCount}/${waiting}/${JSON.stringify(rows.map((r) => [r.id, r.title, r.state, r.needs, r.cards]))}`;
+    const key = `${activeCount}/${waiting}/${JSON.stringify(rows.map((r) => [r.id, r.title, r.state, r.needs, r.cards]))}/${JSON.stringify(openCards)}`;
     const steps = JSON.stringify(rows.map((r) => [r.step, r.progress]));
     if (key === this.syncedActivity) {
       if (steps === this.syncedSteps) return;
@@ -2062,7 +2101,7 @@ export class ProjectAgent extends Agent<Env> {
     this.syncedAt = Date.now();
     const changed = this.syncedWorking !== null && this.syncedWorking !== activeCount;
     this.syncedWorking = activeCount;
-    const values = { ...counts, liveThreads: JSON.stringify(rows), ...(changed && { lastActivityAt: new Date() }) };
+    const values = { ...counts, liveThreads: JSON.stringify(rows), openCards: JSON.stringify(openCards.slice(0, MAX_OPEN_CARDS)), ...(changed && { lastActivityAt: new Date() }) };
     // Chained so an older count never lands after a newer one.
     this.activityWrite = this.activityWrite.then(async () => {
       try {

@@ -1,8 +1,9 @@
 import { useT } from "@myrel/i18n/react";
 import { type FindableMessage, HOME_ME, type HomeChat, MAX_ATTACHMENTS, type ProjectFile, type HomeForward, type HomeMessage, type HomeSummary, type HomeSummaryThread, type HomeTrack, type HomeTrackThread, MAX_FORWARD_TEXT, MAX_HOME_MESSAGE, type Project } from "@myrel/protocol";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   awaitingHomeAnswer,
+  cardsStillWaiting,
   followingHomeTracks,
   HOME_TRACK_POLL,
   homeActivity,
@@ -17,6 +18,7 @@ import {
   matchProjects,
   recentThreads,
   typedTag,
+  waitingCardsKey,
   withoutTag,
 } from "@myrel/client";
 import { Link } from "@tanstack/react-router";
@@ -136,7 +138,8 @@ export function HomeCoordinator({
   const pinned = useRef(true);
   const following = useRef(true);
   const last = chat?.messages.at(-1)?.id;
-  const [cardCount, setCardCount] = useState(0);
+  const cards = useHomeCards(projects);
+  const cardCount = cards.length;
   const later = history.later;
   /** Scrolls by what the conversation's end lies below the view (negative: above it). */
   const endBelow = () => {
@@ -190,6 +193,19 @@ export function HomeCoordinator({
       el.scrollTop = el.scrollHeight;
     }
   }, [later]);
+  // The waiting cards, brought into view from the status line, or on the way back from a thread opened in the chat's place.
+  const showCards = useCallback(() => {
+    const show = () => document.getElementById("home-cards")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    if (!later) return show();
+    backToNewest();
+    requestAnimationFrame(show);
+  }, [later, backToNewest]);
+  const toCards = useRef(false);
+  useEffect(() => {
+    if (open || !toCards.current) return;
+    toCards.current = false;
+    showCards();
+  }, [open, showCards]);
 
   // The strip beside the chat and search inside it; both reach messages not loaded yet through the server.
   // A project's answer copied here shows in the card of the message it answers, so it is left out.
@@ -290,7 +306,7 @@ export function HomeCoordinator({
               <div ref={end} aria-hidden="true" className="-mt-5" />
               {/* Kept while a stretch above is drawn, hidden, so the status bar still counts its cards. */}
               <div className={later ? "hidden" : "contents"}>
-                <HomeCards projects={projects} onCount={setCardCount} onOpen={openCard} />
+                <HomeCards projects={projects} groups={cards} onOpen={openCard} />
               </div>
             </div>
           </div>
@@ -314,12 +330,7 @@ export function HomeCoordinator({
             cards={cardCount}
             selected={open?.threadId ?? null}
             onPick={pickThread}
-            onCards={() => {
-              const show = () => document.getElementById("home-cards")?.scrollIntoView({ behavior: "smooth", block: "start" });
-              if (!later) return show();
-              backToNewest();
-              requestAnimationFrame(show);
-            }}
+            onCards={showCards}
           />
           <HomeComposer
             busy={busy}
@@ -346,7 +357,11 @@ export function HomeCoordinator({
           threadId={open.threadId}
           projects={projects}
           me={me}
-          cards={cardCount}
+          cards={cards.filter(({ cards: [card] }) => card!.threadId !== open.threadId).length}
+          onCards={() => {
+            toCards.current = true;
+            onClose();
+          }}
           onClose={onClose}
         />
       )}
@@ -1302,29 +1317,31 @@ function SummaryList({ title, rows, tone }: { title: string; rows: HomeSummaryTh
 }
 
 /**
+ * The cards waiting for the person across the projects shown (the org switcher's scope), one per message.
+ * Asked again as soon as the project list names other cards, and counted by what it names now.
+ */
+function useHomeCards(projects: Project[]): HomeCardGroup[] {
+  const { waiting, key } = waitingCardsKey(projects);
+  const { data } = useQuery({ ...homeCardsQuery, queryKey: [...homeCardsQuery.queryKey, key], enabled: waiting, placeholderData: keepPreviousData });
+  return useMemo(() => (waiting && data ? homeCardGroups(cardsStillWaiting(data, projects)) : []), [waiting, data, projects]);
+}
+
+/**
  * Cards waiting for the person's answer across their projects, at the end of the home chat, as one line
  * each: where it comes from and what it asks. A line opens that thread in the chat's place, where the card
  * is answered under the agent's own words; a card in a project chat opens that chat.
  */
-function HomeCards({ projects, onCount, onOpen }: { projects: Project[]; onCount: (count: number) => void; onOpen: (group: HomeCardGroup, project: Project | undefined) => void }) {
+function HomeCards({ projects, groups, onOpen }: { projects: Project[]; groups: HomeCardGroup[]; onOpen: (group: HomeCardGroup, project: Project | undefined) => void }) {
   const t = useT();
-  const waiting = projects.some((p) => (p.activity?.waiting ?? 0) > 0);
-  // Asked again as the projects' waiting counts change, so a card answered elsewhere goes away.
-  const signature = projects.map((p) => `${p.id}:${p.activity?.waiting ?? 0}`).join(",");
-  const { data: everyCard = [] } = useQuery({ ...homeCardsQuery, queryKey: [...homeCardsQuery.queryKey, signature], enabled: waiting });
-  // Only the projects shown (the org switcher's scope).
-  const cards = everyCard.filter((c) => projects.some((p) => p.id === c.projectId));
-  const count = waiting ? cards.length : 0;
-  useEffect(() => onCount(count), [count, onCount]);
-  if (count === 0) return null;
+  if (groups.length === 0) return null;
   return (
     <section id="home-cards" aria-labelledby="home-cards-title" className="flex scroll-mt-4 flex-col gap-2">
       <h2 id="home-cards-title" className="flex items-center gap-2 text-[13px] text-muted">
         <span className="size-1.5 rounded-full bg-warn" aria-hidden="true" />
-        {t("home.cards.title", { count })}
+        {t("home.cards.title", { count: groups.length })}
       </h2>
       <ul className="flex flex-col overflow-hidden rounded-xl border border-line bg-raised">
-        {homeCardGroups(cards).map((group) => (
+        {groups.map((group) => (
           <HomeCardRow key={group.key} group={group} project={projects.find((p) => p.id === group.cards[0]!.projectId)} onOpen={() => onOpen(group, projects.find((p) => p.id === group.cards[0]!.projectId))} />
         ))}
       </ul>

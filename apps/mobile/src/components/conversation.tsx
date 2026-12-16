@@ -49,6 +49,8 @@ export function Conversation({
   empty,
   tools,
   composer,
+  closed = false,
+  cardsAbove,
   find,
 }: {
   messages: Message[];
@@ -92,6 +94,10 @@ export function Conversation({
   tools?: ReactNode;
   /** Puts text in the composer from outside, e.g. a picked example task. */
   composer?: Ref<ComposerHandle>;
+  /** In a thread: it is closed, so its cards wait for nobody (as in the lists). */
+  closed?: boolean;
+  /** Whether a card waits further up than the messages held, told how many of those held do. */
+  cardsAbove?: (held: number) => boolean;
   /** The strip at the list's edge and search inside the conversation, reaching messages not loaded yet. */
   find?: Pick<FindSource, "key" | "loadPage" | "outline" | "search">;
 }) {
@@ -140,7 +146,14 @@ export function Conversation({
   };
   // Far from the newest message, a button takes the reader back down in one tap.
   const [away, setAway] = useState(false);
-  const waiting = useWaitingCards(messages, answers, data, list);
+  const waiting = useWaitingCards(closed ? NO_MESSAGES : messages, answers, data, list);
+  // Fetched down to a card that waits above the page held, so the button that leads to it can: agents
+  // often write more than a page after asking. A page that brings nothing new ends it.
+  const above = !drawing && hasEarlier && !closed && !!cardsAbove?.(waiting.count);
+  const fetchEarlier = useLatest(() => onLoadEarlier?.() ?? Promise.resolve());
+  useEffect(() => {
+    if (above) fetchEarlier().catch(() => {});
+  }, [above, messages.length, fetchEarlier]);
   // The strip and search: a message they go to is brought to the reading line once the list holds it.
   const scrollTo = useLatest((id: string) => {
     const index = data.findIndex((m) => m.id === id);

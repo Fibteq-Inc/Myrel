@@ -20,11 +20,14 @@ export function WaitingCards({
   ids,
   root,
   reveal,
+  onJump,
 }: {
   /** Messages with a card waiting for people, oldest first (waitingMessages). */
   ids: string[];
   root: RefObject<HTMLDivElement | null>;
   reveal?: (messageId: string) => void;
+  /** The view leaves the conversation's end for a card. */
+  onJump: () => void;
 }) {
   const t = useT();
   // The waiting cards out of view, and whether the first of them is below what is in view.
@@ -73,11 +76,16 @@ export function WaitingCards({
   const jump = useCallback((id: string) => {
     const card = document.getElementById(waitingAnchor(id));
     if (!card) return false;
-    card.scrollIntoView({ behavior: "smooth", block: "center" });
+    // Far away it goes at once: a smooth scroll starts at the conversation's end, which the view follows,
+    // so what is drawn meanwhile (the page above, a new message) would pull it back down.
+    const el = root.current;
+    const far = !!el && Math.abs(card.getBoundingClientRect().top - el.getBoundingClientRect().top) > el.clientHeight * 1.5;
+    onJump();
+    card.scrollIntoView({ behavior: far ? "auto" : "smooth", block: "center" });
     card.classList.add(...FLASH);
     setTimeout(() => card.classList.remove(...FLASH), 1600);
     return true;
-  }, []);
+  }, [root, onJump]);
 
   // A card that had to be drawn first is scrolled to once it is.
   useEffect(() => {

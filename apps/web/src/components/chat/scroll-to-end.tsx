@@ -1,6 +1,6 @@
 import { useT } from "@myrel/i18n/react";
 import { ArrowDown } from "lucide-react";
-import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { WaitingCards } from "./waiting-cards";
 
 /** How far from the end (in px) the reader has to be before the "jump to latest" button shows. */
@@ -43,6 +43,7 @@ export function ScrollToEnd({
   const t = useT();
   const ref = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
+  const unpin = useCallback(() => void (pinned.current = false), []);
   const [away, setAway] = useState(false);
   const seen = useRef(last);
   // Back at the newest page (from the pill, or a message sent): brought to its end once it is drawn.
@@ -113,7 +114,7 @@ export function ScrollToEnd({
       </div>
       {aside?.(ref)}
       <div className="pointer-events-none absolute inset-x-0 bottom-3 flex items-center justify-center gap-2 px-3 [&>*]:pointer-events-auto">
-        {waiting && waiting.ids.length > 0 && <WaitingCards ids={waiting.ids} root={ref} reveal={waiting.reveal} />}
+        {waiting && waiting.ids.length > 0 && <WaitingCards ids={waiting.ids} root={ref} reveal={waiting.reveal} onJump={unpin} />}
         {detached && (
           <button
             type="button"

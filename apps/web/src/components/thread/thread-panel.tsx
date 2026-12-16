@@ -36,6 +36,7 @@ import {
   PullRequestCards,
   ScrollToEnd,
   Thinking,
+  useCardsAbove,
   useHistoryWindow,
 } from "../chat";
 import { ThreadCliNote, ThreadRunnerNote, ThreadSettingsPicker, useOwnWorkspaces, usePickableClis } from "../chat/cli-picker";
@@ -440,6 +441,10 @@ function Conversation({
   // Cards still waiting for people: a pill over the end of the conversation leads to them.
   const waitingIds = waitingMessages(messages, answers);
   const waitingCards = new Set(waitingIds);
+  // The server counts over the whole thread: a card it knows of and this page does not is further up.
+  useCardsAbove(held.loaded && held.hasEarlier && !thread.resolved && (thread.summary?.waiting ?? 0) > waitingIds.length, messages[0]?.id, () =>
+    loadConversation(thread.id, messages[0]?.seq),
+  );
   const choose = useCallback(
     (messageId: string, card: number, label: string) => send(label, threadId, [], [], { messageId, card }),
     [send, threadId],
@@ -495,7 +500,8 @@ function Conversation({
         busy={active}
         mine={last?.authorKind === "user" && last.authorId === me}
         className="flex-1 overflow-y-auto"
-        waiting={held.loaded ? { ids: waitingIds, reveal: history.reveal } : undefined}
+        // A closed thread's cards wait for nobody, as in the lists.
+        waiting={held.loaded && !thread.resolved ? { ids: waitingIds, reveal: history.reveal } : undefined}
         detached={history.later ? history.toNewest : undefined}
         aside={held.loaded ? (scroller) => <ConversationFind source={find} scroller={scroller} /> : undefined}
       >

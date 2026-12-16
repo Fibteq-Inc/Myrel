@@ -2,7 +2,7 @@ export { Checklist, PlanCard, PlanProgress, PlanUpdateNote } from "./checklist";
 export { Composer } from "./composer";
 export { DecisionCard } from "./decision-card";
 export { ConversationFind, type FindSource, MESSAGE_ATTR } from "./find";
-export { EarlierMessages, type HistoryWindow, LaterMessages, useHistoryWindow } from "./history";
+export { EarlierMessages, type HistoryWindow, LaterMessages, useCardsAbove, useHistoryWindow } from "./history";
 export { CopyButton, MessageMarkdown, OutsideMarkdown } from "./markdown";
 export { MessageView, type Names, Thinking } from "./message";
 export { mentionedPullRequests, PullRequestCards } from "./pull-request-card";

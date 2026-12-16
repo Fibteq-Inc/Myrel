@@ -445,12 +445,27 @@ export type Reaction = z.infer<typeof Reaction>;
 export const ProjectRole = z.enum(["owner", "admin", "member"]);
 export type ProjectRole = z.infer<typeof ProjectRole>;
 
+/** A question on a card still waiting for a person's answer: where it is asked, and which card of the message it is. */
+export const OpenCardRef = z.object({
+  /** null: in the project chat. */
+  threadId: ThreadId.nullable(),
+  messageId: MessageId,
+  card: z.number().int().nonnegative(),
+});
+export type OpenCardRef = z.infer<typeof OpenCardRef>;
+
 /** What is going on in a project right now, for the project list. */
 export const ProjectActivity = z.object({
   /** Agents working now: the coordinator and threads mid-turn. */
   working: z.number().int().nonnegative(),
   /** Open threads waiting on a person: a decision, an approval or a blocker. */
   waiting: z.number().int().nonnegative(),
+  /**
+   * The questions waiting on cards in its open threads and its chat. The home page counts and
+   * lists cards by these, so an answered one leaves both at once. Missing from older servers and until the
+   * project next syncs.
+   */
+  cards: z.array(OpenCardRef).optional(),
 });
 export type ProjectActivity = z.infer<typeof ProjectActivity>;
 

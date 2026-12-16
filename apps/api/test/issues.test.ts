@@ -341,13 +341,52 @@ describe("open_issues", () => {
       return { me, thread, projectAgent, threadAgent, results, messages, close };
     }
 
-    it("says which card holds a call up, while it is really on screen", { timeout: 30_000 }, async () => {
+    it("gives each change its own card, and the same change only one", { timeout: 30_000 }, async () => {
       const t = await withCard();
       expect(t.results[0]).toContain("waits for a person's OK");
       expect(t.results[1]).toContain("this same change already waits on its card");
-      expect(t.results[2]).toContain("a card for another change");
-      expect(t.results[2]).toContain("open 1 issue on **acme/app**");
+      expect(t.results[2]).toContain("waits for a person's OK");
+      const cards = (await t.messages()).filter((x) => x.authorKind === "agent" && x.body.includes("```decision"));
+      expect(cards).toHaveLength(2);
+
+      // Allowing the second leaves the first open, on screen and in the project's list of waiting cards.
+      const tap = async (messageId: string, body: string) => {
+        const m = await t.projectAgent.sendMessage({ threadId: t.thread.id, authorKind: "user", authorId: t.me, body, pick: { messageId, card: 0 } });
+        await t.threadAgent.wake({ kind: "message", messageId: m.id, body: m.body, authorId: t.me, seq: m.seq, pick: m.pick });
+      };
+      await tap(cards[1]!.id, "Allow this change");
+      await until(async () => (await t.messages()).some((x) => x.authorKind === "system" && x.body.includes("**note**")), "the note written");
+      expect((await t.projectAgent.homeCards()).map((c) => c.messageId)).toEqual([cards[0]!.id]);
+      await tap(cards[0]!.id, "Don't change it");
+      await until(async () => (await t.messages()).some((x) => x.authorKind === "system" && x.body === "Nothing was changed."), "the refusal");
+      expect(await t.projectAgent.homeCards()).toEqual([]);
       t.close();
+    });
+
+    it("keeps a thread its agent is done with open until its card is answered, then closes it", { timeout: 30_000 }, async () => {
+      const results: string[] = [];
+      const token = await signUp();
+      const { project, close } = await agentProject(token, async (turn) => {
+        await (await getAgentByName(env.THREAD_AGENT, turn.threadId)).markExternal("connector:linear");
+        results.push((await turn.call("memory_write", { name: "note", description: "A note", content: "Text" })).text);
+        results.push((await turn.call("resolve_thread", {})).text);
+      });
+      const me = ((await (await api("/api/auth/get-session", { token })).json()) as { user: { id: string } }).user.id;
+      const projectAgent = await getAgentByName(env.PROJECT_AGENT, project.id);
+      const root = await projectAgent.sendMessage({ threadId: null, authorKind: "user", authorId: me, body: "Note it." });
+      const thread = await projectAgent.createThread(root.id, "Note");
+      const threadAgent = await getAgentByName(env.THREAD_AGENT, thread.id);
+      await threadAgent.start({ projectId: project.id, threadId: thread.id, brief: "Note it." });
+      await until(() => results.length === 2, "the calls");
+      await until(async () => (await projectAgent.getThread(thread.id))?.status !== "working", "the turn to end");
+      expect(results[1]).toContain("Not resolved yet");
+      expect((await projectAgent.getThread(thread.id))?.resolved).toBe(false);
+      const [card] = await projectAgent.homeCards();
+      const m = await projectAgent.sendMessage({ threadId: thread.id, authorKind: "user", authorId: me, body: "Allow this change", pick: { messageId: card!.messageId, card: 0 } });
+      await threadAgent.wake({ kind: "message", messageId: m.id, body: m.body, authorId: me, seq: m.seq, pick: m.pick });
+      await until(async () => !!(await projectAgent.getThread(thread.id))?.resolved, "the thread closed");
+      expect(await projectAgent.homeCards()).toEqual([]);
+      close();
     });
 
     it("closes the card when a person writes something else, and the next call gets its own card", { timeout: 30_000 }, async () => {
