@@ -16,7 +16,7 @@ import type { z } from "zod";
 import { createAuth } from "../auth";
 import { sameAddress, searchCatalog } from "../connectors/catalog";
 import { blockedUrl } from "../connectors/client";
-import { finishAuthorization, pendingSignIn, startAuthorization } from "../connectors/oauth";
+import { clientMetadata, finishAuthorization, pendingSignIn, startAuthorization } from "../connectors/oauth";
 import { closeSignInCards } from "../connectors/suggest";
 import {
   approveConnectorTools,
@@ -357,15 +357,17 @@ export function publicOrigin(c: Context<AppEnv>): string {
  * Ends on the settings page with the result; one an app started, on a page marked ?app.
  */
 export const connectorOAuthRoutes = new Hono<AppEnv>()
+  // Who Myrel is, read by authorization servers that do not register clients (CLIENT_METADATA_PATH).
+  .get("/client.json", (c) => c.json(clientMetadata(publicOrigin(c)), 200, { "cache-control": "public, max-age=300" }))
   .get("/callback", async (c) => {
-    const { code, state, error } = c.req.query();
-    return arrive(c, { code, state, error });
+    const { code, state, error, iss } = c.req.query();
+    return arrive(c, { code, state, error, iss });
   })
   // The confirmation page's button, or a server that posts its answer (response_mode=form_post),
   // which is checked like the GET.
   .post("/callback", async (c) => {
     const form = await c.req.parseBody();
-    const params = { code: String(form.code ?? ""), state: String(form.state ?? ""), error: form.error ? String(form.error) : undefined };
+    const params = { code: String(form.code ?? ""), state: String(form.state ?? ""), error: form.error ? String(form.error) : undefined, iss: form.iss ? String(form.iss) : undefined };
     if (form.confirmed !== "1") return arrive(c, params);
     const started = await pendingSignIn(c.env, params.state);
     const session = started?.by ? await createAuth(c.env).api.getSession({ headers: c.req.raw.headers }) : null;
@@ -376,19 +378,19 @@ export const connectorOAuthRoutes = new Hono<AppEnv>()
   });
 
 /** A sign-in came back: finish it for the person who started it, or ask a browser without a session to confirm. */
-async function arrive(c: Context<AppEnv>, { code, state, error }: { code?: string; state?: string; error?: string }) {
+async function arrive(c: Context<AppEnv>, { code, state, error, iss }: { code?: string; state?: string; error?: string; iss?: string }) {
   const started = await pendingSignIn(c.env, state);
   if (started?.by && code && !error) {
     const session = await createAuth(c.env).api.getSession({ headers: c.req.raw.headers });
     if (session && session.user.id !== started.by) {
       return finish(c, { state, error: "This sign-in was started from another Myrel account." });
     }
-    if (!session) return confirmPage(c, { code, state: state!, connectorId: started.id, by: started.by });
+    if (!session) return confirmPage(c, { code, state: state!, iss, connectorId: started.id, by: started.by });
   }
-  return finish(c, { code, state, error });
+  return finish(c, { code, state, error, iss });
 }
 
-async function finish(c: Context<AppEnv>, params: { code?: string; state?: string; error?: string }) {
+async function finish(c: Context<AppEnv>, params: { code?: string; state?: string; error?: string; iss?: string }) {
   const result = await finishAuthorization(c.env, params);
   const [row] = result.id ? await createDb(c.env.DB).select().from(connectors).where(eq(connectors.id, result.id)) : [];
   if (result.ok) {
@@ -433,7 +435,7 @@ function appMarked(to: URL, app: boolean | undefined): string {
 }
 
 /** Asks the person to confirm the connector and the Myrel account the sign-in will go to. */
-async function confirmPage(c: Context<AppEnv>, p: { code: string; state: string; connectorId: string; by: string }) {
+async function confirmPage(c: Context<AppEnv>, p: { code: string; state: string; iss?: string; connectorId: string; by: string }) {
   const db = createDb(c.env.DB);
   const [row] = await db.select({ name: connectors.name }).from(connectors).where(eq(connectors.id, p.connectorId));
   const [owner] = await db.select({ email: schema.user.email }).from(schema.user).where(eq(schema.user.id, p.by));
@@ -445,7 +447,7 @@ async function confirmPage(c: Context<AppEnv>, p: { code: string; state: string;
 <p style="line-height:1.5">This sign-in goes to the Myrel account <b>${email}</b>. Its agents will act with the account you just signed in with.
 Continue only if <b>${email}</b> is you and you started this from Myrel.</p>
 <p style="line-height:1.5;color:#52525b">Bu oturum <b>${email}</b> Myrel hesabına bağlanacak. Bu hesap senin değilse ve bağlantıyı Myrel'den sen başlatmadıysan devam etme.</p>
-<form method="post"><input type="hidden" name="confirmed" value="1"><input type="hidden" name="code" value="${esc(p.code)}"><input type="hidden" name="state" value="${esc(p.state)}">
+<form method="post"><input type="hidden" name="confirmed" value="1"><input type="hidden" name="code" value="${esc(p.code)}"><input type="hidden" name="state" value="${esc(p.state)}">${p.iss ? `<input type="hidden" name="iss" value="${esc(p.iss)}">` : ""}
 <button type="submit" style="background:#5b6cff;color:#fff;border:0;padding:10px 16px;border-radius:8px;font-size:15px">Connect · Bağla</button></form>
 </body></html>`;
   return c.html(html, 200, { "cache-control": "no-store", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'", "referrer-policy": "no-referrer" });

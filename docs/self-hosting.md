@@ -442,7 +442,10 @@ There are two kinds:
 - **Remote** (`https://…`, with OAuth or headers): the Worker proxies each call
   and adds the stored credentials, so the agent never holds them. Private and
   local addresses are refused. The OAuth redirect is
-  `<your origin>/api/connectors/oauth/callback`.
+  `<your origin>/api/connectors/oauth/callback`. Some servers (ElevenLabs) do
+  not register clients and read Myrel's details from
+  `<your origin>/api/connectors/oauth/client.json` instead, so signing in to
+  those needs an `https://` origin they can reach.
 - **Command** (stdio): runs next to the agent, in the cloud sandbox or on the
   person's own computer through the runner.
 

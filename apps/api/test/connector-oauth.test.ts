@@ -3,7 +3,7 @@ import { createDb, schema } from "@myrel/db";
 import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import { proxyMcp } from "../src/connectors/gateway";
-import { accessToken, type OAuthState, readOAuth, RENEW_AHEAD_MS, renewExpiringConnectors, startAuthorization } from "../src/connectors/oauth";
+import { accessToken, finishAuthorization, type OAuthState, readOAuth, RENEW_AHEAD_MS, renewExpiringConnectors, startAuthorization } from "../src/connectors/oauth";
 import { refusedCredentials } from "../src/connectors/store";
 import { encryptSecret } from "../src/crypto";
 
@@ -205,6 +205,103 @@ function authorizationServer(scopes: string[]) {
   }) as unknown as typeof fetch;
   return { fetcher, discoveries: () => discoveries, registrations: () => registrations };
 }
+
+/**
+ * Signs in as ElevenLabs does: the authorization server is on another host, reads the client's
+ * metadata document, and wraps its errors in `detail`. `metadata` changes what it says about itself.
+ */
+function documentServer(metadata: Record<string, unknown> = {}) {
+  const tokenCalls: URLSearchParams[] = [];
+  let registrations = 0;
+  const fetcher = (async (input: string, init?: RequestInit) => {
+    const url = new URL(input);
+    if (url.href === "https://docs.example.com/.well-known/oauth-protected-resource/v1/mcp") {
+      return Response.json({ authorization_servers: ["https://as.docs.example.com"], scopes_supported: ["read", "write"] });
+    }
+    if (url.href === "https://as.docs.example.com/.well-known/oauth-authorization-server") {
+      return Response.json({
+        issuer: "https://as.docs.example.com",
+        authorization_endpoint: "https://docs.example.com/app/authorize",
+        token_endpoint: "https://as.docs.example.com/token",
+        client_id_metadata_document_supported: true,
+        ...metadata,
+      });
+    }
+    if (url.pathname === "/register") {
+      registrations++;
+      return Response.json({ error: "access_denied" }, { status: 403 });
+    }
+    if (url.pathname === "/token") {
+      const form = new URLSearchParams(String(init?.body));
+      tokenCalls.push(form);
+      return form.get("code") === "good-code"
+        ? Response.json({ access_token: "t1", refresh_token: "r1", expires_in: 3600 })
+        : Response.json({ detail: { error: "invalid_grant", error_description: "Invalid refresh token" } }, { status: 400 });
+    }
+    return new Response("not found", { status: 404 });
+  }) as unknown as typeof fetch;
+  return { fetcher, tokenCalls, registrations: () => registrations };
+}
+
+/** A connector to documentServer nobody signed in to yet. */
+async function newConnector() {
+  const id = `con_${crypto.randomUUID()}`;
+  const now = new Date();
+  await db.insert(schema.connectors).values({
+    id, name: "Docs", slug: `docs-${id.slice(-8)}`, transport: "http", url: "https://docs.example.com/v1/mcp", auth: "oauth", status: "needs_auth", createdAt: now, updatedAt: now,
+  });
+  return { id, row: () => db.select().from(schema.connectors).where(eq(schema.connectors.id, id)).then((r) => r[0]!) };
+}
+
+describe("signing in with Myrel's client metadata document", () => {
+  const CLIENT = "https://myrel.test/api/connectors/oauth/client.json";
+
+  it("goes by the document where the server registers no clients", async () => {
+    const c = await newConnector();
+    const server = documentServer();
+    const link = new URL(await startAuthorization(env, await c.row(), "https://myrel.test", "usr_1", server.fetcher));
+    expect(link.origin + link.pathname).toBe("https://docs.example.com/app/authorize");
+    expect(link.searchParams.get("client_id")).toBe(CLIENT);
+    expect(link.searchParams.get("redirect_uri")).toBe("https://myrel.test/api/connectors/oauth/callback");
+    expect(link.searchParams.get("scope")).toBe("read write");
+
+    const state = link.searchParams.get("state")!;
+    expect(await finishAuthorization(env, { code: "good-code", state, iss: "https://as.docs.example.com" }, server.fetcher)).toMatchObject({ ok: true });
+    expect(server.tokenCalls[0]!.get("client_id")).toBe(CLIENT);
+    expect(server.tokenCalls[0]!.has("client_secret")).toBe(false);
+    expect(await readOAuth(env, await c.row())).toMatchObject({ accessToken: "t1", refreshToken: "r1" });
+
+    // The server's refusal, wrapped in `detail`, ends the sign-in as a plain one does.
+    expect(await accessToken(env, await c.row(), server.fetcher, { rejected: "t1" })).toBeNull();
+    expect(await c.row()).toMatchObject({ status: "needs_auth", lastError: expect.stringContaining("Invalid refresh token") });
+  });
+
+  it("falls back to the document when the server turns the registration down", async () => {
+    const c = await newConnector();
+    const server = documentServer({ registration_endpoint: "https://as.docs.example.com/register" });
+    const link = new URL(await startAuthorization(env, await c.row(), "https://myrel.test", "usr_1", server.fetcher));
+    expect(server.registrations()).toBe(1);
+    expect(link.searchParams.get("client_id")).toBe(CLIENT);
+  });
+
+  it("says why when neither way is open", async () => {
+    const c = await newConnector();
+    const local = startAuthorization(env, await c.row(), "http://localhost:8787", "usr_1", documentServer().fetcher);
+    await expect(local).rejects.toThrow(/public https/);
+    const closed = documentServer({ client_id_metadata_document_supported: undefined });
+    await expect(startAuthorization(env, await c.row(), "https://myrel.test", "usr_1", closed.fetcher)).rejects.toThrow(/already knows/);
+  });
+
+  it("sends no code to a server other than the one that gave it", async () => {
+    const c = await newConnector();
+    const server = documentServer();
+    const link = new URL(await startAuthorization(env, await c.row(), "https://myrel.test", "usr_1", server.fetcher));
+    const state = link.searchParams.get("state")!;
+    expect(await finishAuthorization(env, { code: "good-code", state, iss: "https://other.example.com" }, server.fetcher)).toMatchObject({ ok: false });
+    expect(server.tokenCalls).toHaveLength(0);
+    expect(await c.row()).toMatchObject({ status: "needs_auth", lastError: expect.stringContaining("another server") });
+  });
+});
 
 describe("OAuth connector renewal across threads", () => {
   it("waits for the renewal another caller holds instead of sending the same refresh token", async () => {

@@ -486,6 +486,38 @@ describe("connectors API", () => {
     expect(replay.headers.get("location")).toContain("result=error");
   });
 
+  it("publishes who it is, for servers that read it instead of registering clients", async () => {
+    const res = await api("/api/connectors/oauth/client.json");
+    expect(res.headers.get("content-type")).toContain("application/json");
+    expect(await json(res)).toMatchObject({
+      client_id: `${BASE}/api/connectors/oauth/client.json`,
+      client_name: "Myrel",
+      redirect_uris: [`${BASE}/api/connectors/oauth/callback`],
+      token_endpoint_auth_method: "none",
+    });
+  });
+
+  it("keeps the answering server's name through the confirmation page", async () => {
+    const me = await signUp();
+    const created = await json<{ authorizeUrl: string }>(
+      api("/api/account/connectors", { method: "POST", token: me.token, body: { transport: "http", name: "Flow", url: "https://oauth.example.com/mcp", auth: "oauth" } }),
+      201,
+    );
+    const state = new URL(created.authorizeUrl).searchParams.get("state")!;
+    const iss = "https://elsewhere.example.com";
+    const ask = await api(`/api/connectors/oauth/callback?code=good-code&state=${encodeURIComponent(state)}&iss=${encodeURIComponent(iss)}`);
+    expect(await ask.text()).toContain(`name="iss" value="${iss}"`);
+    const confirmed = await exports.default.fetch(
+      new Request(`${BASE}/api/connectors/oauth/callback`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ confirmed: "1", code: "good-code", state, iss }),
+        redirect: "manual",
+      }),
+    );
+    expect(confirmed.headers.get("location")).toContain("result=error");
+  });
+
   it("marks the page a sign-in ends on ?app only when an app started it", async () => {
     const me = await signUp();
     const created = await json<{ connector: Connector; authorizeUrl: string }>(
