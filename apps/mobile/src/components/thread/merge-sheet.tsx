@@ -12,7 +12,8 @@ import { Button } from "../ui";
 
 /**
  * Merge for a person who can merge into the repository on GitHub themselves; nobody else sees it.
- * While the pull request cannot be merged (CI, conflicts, review, branch rules) it says why.
+ * While the pull request cannot be merged (CI, conflicts, review, branch rules) it says why; when only
+ * running CI is in the way, they can have it merged once that passes. Everyone sees that one waits.
  * The sheet is the person's go-ahead: merging cannot be undone from Myrel.
  */
 export function MergeButton({ projectId, threadId, pr }: { projectId: string; threadId: string; pr: PullRequest }) {
@@ -26,8 +27,11 @@ export function MergeButton({ projectId, threadId, pr }: { projectId: string; th
     queryFn: () => api.pullRequestMergeState(projectId, threadId, pr.repo, pr.number),
     enabled: pr.state === "open",
   });
-  if (pr.state !== "open" || !data?.permitted) return null;
-  const blocked = data.blocked !== null;
+  if (pr.state !== "open") return null;
+  if (pr.autoMerge) return <WaitingMerge projectId={projectId} threadId={threadId} pr={pr} by={pr.autoMerge.by} blocked={data?.blocked ?? null} />;
+  if (!data?.permitted) return null;
+  const whenGreen = data.whenGreen;
+  const blocked = data.blocked !== null && !whenGreen;
   return (
     <View style={styles.row}>
       {data.blocked && <Text style={styles.reason}>{t(`pr.blocked.${data.blocked}`)}</Text>}
@@ -39,9 +43,53 @@ export function MergeButton({ projectId, threadId, pr }: { projectId: string; th
         style={({ pressed }) => [styles.button, blocked && { opacity: 0.4 }, pressed && { opacity: 0.8 }]}
       >
         <GitMerge size={13} color={colors.ground} />
-        <Text style={styles.buttonText}>{t("pr.merge")}</Text>
+        <Text style={styles.buttonText}>{t(whenGreen ? "pr.whenGreen" : "pr.merge")}</Text>
       </Pressable>
       {open && <MergeSheet projectId={projectId} threadId={threadId} pr={pr} state={data} onClose={() => setOpen(false)} />}
+    </View>
+  );
+}
+
+/** Someone chose "merge when CI passes": who, what else is in the way, and a way to call it off for any member. */
+function WaitingMerge({
+  projectId,
+  threadId,
+  pr,
+  by,
+  blocked,
+}: {
+  projectId: string;
+  threadId: string;
+  pr: PullRequest;
+  by: string;
+  blocked: PullMergeState["blocked"];
+}) {
+  const colors = useColors();
+  const styles = useStyles();
+  const t = useT();
+  const { api, server } = useSession();
+  const queryClient = useQueryClient();
+  const cancel = useMutation({
+    mutationFn: () => api.cancelMergeWhenGreen(projectId, threadId, pr.repo, pr.number),
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: ["pullMerge", server, projectId, threadId, pr.repo, pr.number] }),
+  });
+  return (
+    <View style={styles.row}>
+      <Text accessibilityRole={cancel.error ? "alert" : undefined} style={[styles.reason, cancel.error && { color: colors.bad }]}>
+        {cancel.error
+          ? t("pr.whenGreenCancelFailed", { message: cancel.error.message })
+          : `${t("pr.whenGreenSet", { name: by })}${blocked && blocked !== "checks_pending" ? ` · ${t(`pr.blocked.${blocked}`)}` : ""}`}
+      </Text>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t("pr.whenGreenCancel")}
+        accessibilityState={{ disabled: cancel.isPending, busy: cancel.isPending }}
+        disabled={cancel.isPending}
+        onPress={() => cancel.mutate()}
+        style={({ pressed }) => [styles.cancel, cancel.isPending && { opacity: 0.6 }, pressed && { backgroundColor: colors.hover }]}
+      >
+        <Text style={styles.cancelText}>{t("common.cancel")}</Text>
+      </Pressable>
     </View>
   );
 }
@@ -67,12 +115,19 @@ function MergeSheet({
   const queryClient = useQueryClient();
   const [method, setMethod] = useState<MergeMethod>(state.methods.includes("merge") ? "merge" : state.methods[0]!);
   const [deleteBranch, setDeleteBranch] = useState(false);
+  // As it was when they opened it: CI passing meanwhile does not change what the button does.
+  const [whenGreen] = useState(state.whenGreen);
   const [kept, setKept] = useState<MergePullResult["branchKept"]>(null);
   const merge = useMutation({
-    mutationFn: () => api.mergePullRequest(projectId, threadId, pr.repo, pr.number, { method, sha: state.sha, deleteBranch }),
+    mutationFn: async () => {
+      const input = { method, sha: state.sha, deleteBranch };
+      if (!whenGreen) return api.mergePullRequest(projectId, threadId, pr.repo, pr.number, input);
+      await api.mergeWhenGreen(projectId, threadId, pr.repo, pr.number, input);
+      return null;
+    },
     onSuccess: (result) => {
       void queryClient.invalidateQueries({ queryKey: ["pullMerge", server, projectId, threadId, pr.repo, pr.number] });
-      if (result.branchKept && deleteBranch) setKept(result.branchKept);
+      if (result?.branchKept && deleteBranch) setKept(result.branchKept);
       else onClose();
     },
     onError: (err) => {
@@ -95,12 +150,12 @@ function MergeSheet({
       <Pressable style={styles.backdrop} accessibilityLabel={t("common.close")} onPress={close} />
       <View style={[styles.sheet, { paddingBottom: insets.bottom + 12 }]}>
         <View style={{ gap: 4 }}>
-          <Text style={styles.title}>{t("pr.mergeTitle", { number: pr.number })}</Text>
+          <Text style={styles.title}>{t(whenGreen ? "pr.whenGreenTitle" : "pr.mergeTitle", { number: pr.number })}</Text>
           <Text style={styles.body} numberOfLines={2}>
             {pr.title}
           </Text>
           <Text style={styles.hint}>
-            {t("pr.mergeBody", { files, additions: pr.additions ?? 0, deletions: pr.deletions ?? 0, sha: state.sha.slice(0, 7) })}
+            {t(whenGreen ? "pr.whenGreenBody" : "pr.mergeBody", { files, additions: pr.additions ?? 0, deletions: pr.deletions ?? 0, sha: state.sha.slice(0, 7) })}
           </Text>
         </View>
         {kept ? (
@@ -169,7 +224,7 @@ function MergeSheet({
             disabled={headMoved && !kept}
             style={{ flex: 1 }}
           >
-            {kept ? t("common.close") : t("pr.merge")}
+            {t(kept ? "common.close" : whenGreen ? "pr.whenGreen" : "pr.merge")}
           </Button>
         </View>
       </View>
@@ -190,6 +245,8 @@ const useStyles = makeStyles((colors) =>
       paddingHorizontal: 10,
       paddingVertical: 6,
     },
+    cancel: { borderRadius: 8, borderWidth: 1, borderColor: colors.edge, paddingHorizontal: 10, paddingVertical: 6 },
+    cancelText: { color: colors.fg, fontSize: 12 },
     buttonText: { color: colors.ground, fontSize: 12, fontWeight: "600" },
     backdrop: { flex: 1, backgroundColor: colors.scrim },
     sheet: {

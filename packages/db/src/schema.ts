@@ -650,6 +650,15 @@ export const pullRequests = sqliteTable(
     additions: integer("additions"),
     deletions: integer("deletions"),
     changedFiles: integer("changed_files"),
+    /** A person's "merge when CI passes" at the commit they saw (apps/api github/auto-merge.ts); null: none waits. */
+    autoMerge: text("auto_merge", { mode: "json" }).$type<{
+      userId: string;
+      name: string;
+      method: "merge" | "squash" | "rebase";
+      sha: string;
+      deleteBranch: boolean;
+      at: string;
+    }>(),
     ...timestamps,
   },
   (t) => [primaryKey({ columns: [t.repoId, t.number] }), index("pull_requests_project_id_idx").on(t.projectId, t.threadId)],
