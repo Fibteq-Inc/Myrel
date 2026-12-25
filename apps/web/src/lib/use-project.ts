@@ -139,6 +139,12 @@ export function useProject(projectId: string) {
     [projectId],
   );
 
+  /** Loads the project's open pull requests, which the Threads tab groups by. */
+  const loadPullRequests = useCallback(
+    async () => dispatch({ type: "pullRequests", pullRequests: await api.listProjectPullRequests(projectId) }),
+    [projectId],
+  );
+
   /**
    * Fetches a conversation's newest page (null: the project chat), or the page before `beforeSeq`;
    * with `sinceSeq`, everything from that message up to `beforeSeq` (a page at most).
@@ -152,5 +158,5 @@ export function useProject(projectId: string) {
     [projectId],
   );
 
-  return { state, status, ready, send, emit, loadTasks, loadConversation };
+  return { state, status, ready, send, emit, loadTasks, loadPullRequests, loadConversation };
 }

@@ -11,6 +11,7 @@ import type { ComposerHandle } from "../../../../components/composer";
 import { Conversation } from "../../../../components/conversation";
 import { ArtifactsTab } from "../../../../components/project/artifacts-tab";
 import { FilesTab } from "../../../../components/project/files-tab";
+import { KnowledgeTab } from "../../../../components/project/knowledge-tab";
 import { IssuesTab } from "../../../../components/project/issues-tab";
 import { ProjectBadge } from "../../../../components/project-badge";
 import { GoalBanner } from "../../../../components/project/goal-banner";
@@ -27,9 +28,9 @@ import { useSession } from "../../../../lib/session";
 import { useNames } from "../../../../lib/use-names";
 import { makeStyles, useColors } from "../../../../theme";
 
-type Tab = "chat" | "threads" | "issues" | "artifacts" | "files" | "usage";
+type Tab = "chat" | "threads" | "issues" | "artifacts" | "files" | "knowledge" | "usage";
 
-/** A project: its conversation and the Threads, Issues, Artifacts, Files and Usage tabs, as on the web. */
+/** A project: its conversation and the Threads, Issues, Artifacts, Files, Memory and Usage tabs, as on the web. */
 export default function ProjectScreen() {
   const t = useT();
   const styles = useStyles();
@@ -111,6 +112,7 @@ export default function ProjectScreen() {
           { key: "issues", label: t("tabs.issues") },
           { key: "artifacts", label: t("sidebar.artifacts") },
           { key: "files", label: t("tabs.files") },
+          { key: "knowledge", label: t("mobile.knowledge") },
           { key: "usage", label: t("tabs.usage") },
         ]}
       />
@@ -124,6 +126,8 @@ export default function ProjectScreen() {
         <ArtifactsTab />
       ) : tab === "files" ? (
         <FilesTab />
+      ) : tab === "knowledge" ? (
+        <KnowledgeTab />
       ) : (
         <UsageTab />
       )}

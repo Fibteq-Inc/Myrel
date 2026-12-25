@@ -43,7 +43,7 @@ import { Hono } from "hono";
 import { SESSION_HEADER, USER_ID_HEADER } from "../agents/project-agent";
 import { GithubError, githubConfigured, installationToken } from "../github/app";
 import { projectIssue, projectIssues } from "../github/issues";
-import { listPullRequests, MergeError, mergePullRequest, pageOfFiles, pullFiles, pullMergeState } from "../github/pulls";
+import { currentPullRequests, listPullRequests, MergeError, mergePullRequest, pageOfFiles, pullFiles, pullMergeState } from "../github/pulls";
 import { freshGithubGrant } from "../github/grant";
 import { canUseInstallation, listProjectRepos, userCanReachRepo } from "../github/store";
 import { type AppEnv, requireUser } from "../middleware";
@@ -702,6 +702,12 @@ export const projectRoutes = new Hono<AppEnv>()
     const agent = await getAgentByName(c.env.THREAD_AGENT, thread);
     const log = await agent.getTaskLog(c.req.param("taskId"));
     return log ? c.json({ log }) : c.json({ error: "not_found" }, 404);
+  })
+  // The project's open pull requests and the ones that changed lately, for the Threads tab's groups.
+  .get("/:id/pull-requests", async (c) => {
+    const id = c.req.param("id");
+    if (!(await findMembership(c.env, id, c.get("user").id))) return c.json({ error: "not_found" }, 404);
+    return c.json({ pullRequests: await currentPullRequests(c.env.DB, id) });
   })
   // Pull requests the thread's tasks opened, with their live state.
   .get("/:id/threads/:threadId/pull-requests", async (c) => {

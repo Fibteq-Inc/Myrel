@@ -13,7 +13,7 @@ import { type CliId, type ClientEventInput, CONVERSATION_PAGE_SIZE, type Convers
 import { createContext, type ReactNode, use, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { AppState } from "react-native";
-import { filesQueryKey, runnersQueryKey, workspaceQueryKey } from "./queries";
+import { filesQueryKey, instructionsQueryKey, memoryQueryKey, runnersQueryKey, workspaceQueryKey } from "./queries";
 import { useSession } from "./session";
 
 type Action =
@@ -45,6 +45,8 @@ type ProjectValue = {
   emit(event: ClientEventInput): void;
   /** Loads a thread's tasks (the open ones with their terminal output) and the pull requests they opened. */
   loadTasks(threadId: string): Promise<void>;
+  /** Loads the project's open pull requests, which the Threads tab groups by. */
+  loadPullRequests(): Promise<void>;
   /** Fetches a conversation's newest page (null: the project chat), or the page before `beforeSeq`. */
   /** A conversation's newest page, the page before `beforeSeq`, or (`sinceSeq`) everything from that message up to it. */
   /** Fetches a page of a conversation into the project's state, and hands it back. */
@@ -94,8 +96,9 @@ export function ProjectProvider({ projectId, children }: { projectId: string; ch
       // A sync page lands in one update instead of one per message.
       onMessages: (messages) => dispatch({ type: "messages", messages }),
       onEvent: (event) => {
-        if (event.type === "knowledge.changed" && event.kind === "files") {
-          void queryClient.invalidateQueries({ queryKey: filesQueryKey(server, projectId) });
+        if (event.type === "knowledge.changed") {
+          const key = event.kind === "files" ? filesQueryKey : event.kind === "memory" ? memoryQueryKey : instructionsQueryKey;
+          void queryClient.invalidateQueries({ queryKey: key(server, projectId) });
         }
         if (event.type === "project.archived") {
           void queryClient.invalidateQueries({ queryKey: ["projects", server], exact: true });
@@ -150,6 +153,10 @@ export function ProjectProvider({ projectId, children }: { projectId: string; ch
     },
     [api, projectId],
   );
+  const loadPullRequests = useCallback(
+    async () => dispatch({ type: "pullRequests", pullRequests: await api.listProjectPullRequests(projectId) }),
+    [api, projectId],
+  );
   const loadConversation = useCallback(
     async (threadId: string | null, beforeSeq?: number, sinceSeq?: number) => {
       const page = await api.getConversationPage(projectId, threadId, beforeSeq, sinceSeq);
@@ -159,8 +166,8 @@ export function ProjectProvider({ projectId, children }: { projectId: string; ch
     [api, projectId],
   );
   const value = useMemo<ProjectValue>(
-    () => ({ projectId, state, status, ready, send, emit, loadTasks, loadConversation }),
-    [projectId, state, status, ready, send, emit, loadTasks, loadConversation],
+    () => ({ projectId, state, status, ready, send, emit, loadTasks, loadPullRequests, loadConversation }),
+    [projectId, state, status, ready, send, emit, loadTasks, loadPullRequests, loadConversation],
   );
   return (
     <ProjectIdContext value={projectId}>
