@@ -1,5 +1,5 @@
 import { useT } from "@myrel/i18n/react";
-import { DECISION_LANG, hiddenByBlock, type Message, parseConnectorInput, parseConnectorSuggestion, parseResearch, parseVisualCheck, type Reaction } from "@myrel/protocol";
+import { DECISION_LANG, hiddenByBlock, type Message, parseConnectorInput, parseConnectorSuggestion, parseResearch, parseThreadSuggestions, parseVisualCheck, type Reaction, threadSuggestionsText } from "@myrel/protocol";
 import { AlarmClock, Ban, CircleAlert, Clock, House, LoaderCircle, Pencil } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { useProjectContext } from "../../lib/project-context";
@@ -9,6 +9,7 @@ import { MessageMenu } from "../moderation";
 import { Collapsible } from "./collapsible";
 import { ConnectorInputCard } from "./connector-input-card";
 import { ConnectorSuggestionCard } from "./connector-suggestion-card";
+import { ThreadSuggestionsCard } from "./thread-suggestions-card";
 import { CopyButton, type DecisionHandlers, MessageMarkdown } from "./markdown";
 import { MessageStatsLine } from "./message-stats";
 import { QueuedLine } from "./queued-line";
@@ -81,6 +82,7 @@ export function MessageView({
     const check = message.threadId && !suggestion ? parseVisualCheck(message.body) : null;
     const research = message.threadId && !suggestion && !check ? parseResearch(message.body) : null;
     const input = message.threadId && !suggestion && !check && !research ? parseConnectorInput(message.body) : null;
+    const threads = parseThreadSuggestions(message.body);
     return (
       <div className="group flex gap-3.5">
         <CliMark cli={message.threadId ? (message.stats?.task?.harness ?? message.stats?.harness) : null} tile />
@@ -93,6 +95,8 @@ export function MessageView({
             <ResearchCard card={research} projectId={message.projectId} />
           ) : input ? (
             <ConnectorInputCard card={input} projectId={message.projectId} threadId={message.threadId!} />
+          ) : threads ? (
+            <ThreadSuggestionsCard card={threads} projectId={message.projectId} messageId={message.id} />
           ) : (
             <FoldIfLong body={message.body}>
               <MessageMarkdown body={message.body} decision={decision} />
@@ -105,7 +109,7 @@ export function MessageView({
           <div className="-ml-1.5 -mt-1 flex items-center gap-1">
             <Reactions reactions={reactions} />
             <span className="flex items-center gap-1 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
-              {!suggestion && !research && !input && <CopyButton text={message.body} label={t("message.copy")} />}
+              {!suggestion && !research && !input && <CopyButton text={threadSuggestionsText(message.body) ?? message.body} label={t("message.copy")} />}
               <MessageMenu message={message} me={me} />
               <time dateTime={message.createdAt} className="px-1 text-xs text-subtle">
                 {relativeTime(message.createdAt)}

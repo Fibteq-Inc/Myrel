@@ -43,3 +43,13 @@ When the project works in a folder on [your computer](/computer/connect/), the c
 ## Several asks at once
 
 Send as many asks as you like. Each gets its own thread and they run side by side. The **Threads** tab lists them all with their status.
+
+## Start suggested threads
+
+Myrel sometimes finds work nobody asked for yet: the open items of a report, a bug next to the one it fixed, or an answer to "what could we do next?". It offers these on a **Suggested threads** card, up to six at a time, in the conversation or in the thread that found them.
+
+- Read what each one would do, then choose **Start** next to it, or **Start all** for every one that is left. Nothing runs until someone does.
+- Each starts as your own ask: it appears under your name in the **Conversation** with its own thread, and works for you. The card then links the thread with **Open thread**.
+- **Not now** sets the rest aside. To change what one would do, write the ask yourself instead.
+
+Any member of the project can start them; one that already started cannot be started twice.

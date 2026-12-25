@@ -16,6 +16,7 @@ import {
   decisionsIn,
   decisionState,
   formatConnectorSuggestion,
+  formatThreadSuggestions,
   formatDecision,
   formatVisualCheck,
   parseVisualCheck,
@@ -215,6 +216,7 @@ import { answeredSshMessage, sshAnswer, sshMessage, sshToolOutput } from "./ssh-
 import { matchSshHost, projectSshHostRows, recordSshAudit, type SshHostRow, sshTarget } from "../ssh/store";
 import { type Author, editInstructions, fileKey, instructionTools, knowledgeTools, signFileLink } from "./knowledge";
 import { suggestionTools } from "./connector-suggestions";
+import { suggestThreadsTool } from "./thread-suggestions";
 import { composeStatus, hasChanges, mergePlanUpdates, type Plan, planChanges } from "./plan";
 import {
   decideResume,
@@ -3453,6 +3455,12 @@ export class ThreadAgent extends Agent<Env> {
         known: () => knownConnectors(this.env, projectId, this.getMeta("requester") || null),
         declined: () => new Set(JSON.parse(this.getMeta("declined_connectors") ?? "[]") as string[]),
         post: (reason, offers) => this.postSuggestion(reason, offers),
+      }),
+      suggestThreadsTool(async (intro, threads) => {
+        const m = await project.sendMessage({ threadId, authorKind: "agent", authorId: THREAD_AGENT_ID, body: formatThreadSuggestions({ intro, threads }) });
+        // Not news for the next turn, unless someone wrote in between.
+        if (m.seq === Number(this.getMeta("last_seen_seq") ?? 0) + 1) this.setMeta("last_seen_seq", String(m.seq));
+        return m.id;
       }),
       ...knowledgeTools({
         memoryRead: (name: string) => project.getMemory(name),

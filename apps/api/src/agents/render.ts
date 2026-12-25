@@ -1,4 +1,4 @@
-import { type DecisionPick, type Message, parseConnectorSuggestion, parsePlanUpdate, parseResearch, parseVisualCheck, planChecklist, type Thread } from "@myrel/protocol";
+import { type DecisionPick, type Message, parseConnectorSuggestion, parsePlanUpdate, parseResearch, parseThreadSuggestions, parseVisualCheck, planChecklist, type Thread } from "@myrel/protocol";
 
 /** How a message's author reads in a prompt. */
 export function authorLabel(m: Message, names: Record<string, string>): string {
@@ -25,6 +25,12 @@ export function renderMessage(m: Message, names: Record<string, string>, opts: {
           : "waiting for the person";
     const what = card.signIn ? `sign-in-again card for ${names}, whose sign-in ended` : `connector card offering ${names}`;
     return `${head}\n${indent(`(${what}: ${state})`)}`;
+  }
+  const suggested = parseThreadSuggestions(m.body);
+  if (suggested) {
+    const rest = suggested.state === "dismissed" ? "the person said not now" : "not started";
+    const lines = suggested.threads.map((s, i) => `${i + 1}. ${s.title} (${s.threadId ? `started as ${s.threadId}` : rest}): ${s.brief}`);
+    return `${head}\n${indent(`(card of suggested threads people start with a tap: ${suggested.intro})\n${lines.join("\n")}`)}`;
   }
   // A visual check's card: its findings reach the thread as a note, so the state is enough here.
   const check = parseVisualCheck(m.body);

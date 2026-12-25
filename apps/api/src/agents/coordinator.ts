@@ -1,6 +1,7 @@
 import {
   CLI_NAMES,
   CLOUD_RUNNER,
+  formatThreadSuggestions,
   type CliId,
   type Message,
   type MessageRelay,
@@ -21,6 +22,7 @@ import { GOAL_GUIDE, GOAL_MAX_IDLE, type Goal, renderGoal } from "./goal";
 import { renderRoutine, ROUTINE_GUIDE } from "./routine-tools";
 import { COORDINATOR_ID } from "./names";
 import { wrapExternal } from "./external";
+import { suggestThreadsTool } from "./thread-suggestions";
 
 /** Something the coordinator has not seen yet. */
 export type InboxItem =
@@ -143,6 +145,8 @@ export type CoordinatorHost = {
     runner?: ThreadRunner;
     /** It carries the standing goal on: it works for the person who set the goal. */
     forGoal?: boolean;
+    /** The entry of a card of suggested threads it carries out; the card then links it. */
+    suggestion?: { messageId: string; index: number };
   }): Promise<Thread>;
   /** A recent thread the same person opened with the same ask, if this message repeats one. */
   findDuplicate(messageId: string): Thread | null;
@@ -197,6 +201,8 @@ Picking a CLI: a person can offer CLIs from their computer with their ask, shown
 Working in the cloud: a thread works on the asking person's computer when the project has a folder there and it is online, else in the cloud. Pass cloud: true to start_thread, with cloud_reason (one short sentence in the person's language, which people see in the thread), only when the person asks for the cloud or the work cannot be done on their computer (a thread there already failed for lack of something only the cloud has). Otherwise leave it out: on the computer the CLI keeps its session and the person's own logins. A cloud thread ignores the CLIs offered from the computer and runs with the project's cloud CLI.
 
 Several unrelated asks in one message: start a thread on that message for the first ask, with a project_ack. For each other ask, post one line naming it with post_message, then start a thread on that post (no project_ack needed; your post is the receipt).
+
+Suggesting threads: when a person asks what could be done next, or shares a list of possible work without asking for it to be done, and the chat, memory and thread list already show separate pieces of work, offer them with suggest_threads (one card, no post_message besides it). When finding out needs looking into the code or the web, start a thread for that instead; its agent can suggest threads itself. Work a person asks for is never suggested back: start it. People start suggested threads from the card, and those work for whoever tapped. When someone asks in words for ones on a card ("start the second one", "hepsini başlat"), start them as asks of theirs, each with suggestion set to its card and number.
 
 ${ROUTINE_GUIDE} A routine that targets the project chat posts its prompt there as a ⏰ notice when it runs; treat that notice as a new ask and start a thread on it. Creating, pausing and deleting routines is part of routing, so you do it yourself.
 
@@ -634,6 +640,7 @@ export function coordinatorTools(
         return `Posted ${m.id}.`;
       },
     }),
+    suggestThreadsTool((intro, threads) => host.post(formatThreadSuggestions({ intro, threads })).id),
     tool({
       name: "start_thread",
       description:
@@ -674,6 +681,10 @@ export function coordinatorTools(
           .describe(
             "On your own post, when this thread is the standing goal's next piece of work in a turn something else also woke you (a person's message, a routine): it then runs with the goal's CLIs and works for the person who set the goal.",
           ),
+        suggestion: z
+          .object({ message_id: z.string(), number: z.number().int().min(1) })
+          .optional()
+          .describe("When a person asks in words for a thread a suggestion card lists: the card's message and the thread's number on it, so the card shows it as started."),
         cloud: z.boolean().optional().describe("Only when the work has to run in the cloud, not on the person's computer (see Working in the cloud)."),
         cloud_reason: z
           .string()
@@ -681,7 +692,7 @@ export function coordinatorTools(
           .optional()
           .describe("With cloud: one short sentence in the person's language on why the cloud, shown in the thread."),
       }),
-      run: async ({ message_id, title, instructions, ack, project_ack, allow_duplicate, new_work, cli, cli_reason, for_goal, cloud, cloud_reason }) => {
+      run: async ({ message_id, title, instructions, ack, project_ack, allow_duplicate, new_work, cli, cli_reason, for_goal, suggestion, cloud, cloud_reason }) => {
         const root = host.getMessage(message_id);
         if (!root || root.threadId) throw new Error(`${message_id} is not a project-chat message.`);
         const existing = host.threadForRoot(message_id);
@@ -721,6 +732,7 @@ export function coordinatorTools(
           ...(threadCli && { cli: threadCli }),
           ...(cloud && { runner: { id: CLOUD_RUNNER, by: "coordinator" as const, reason: why! } }),
           ...(forGoal && { forGoal }),
+          ...(suggestion && { suggestion: { messageId: suggestion.message_id, index: suggestion.number - 1 } }),
         });
         return `Started thread ${thread.id}.`;
       },
