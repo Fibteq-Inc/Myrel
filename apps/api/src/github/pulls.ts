@@ -1,7 +1,7 @@
 import { createDb, schema } from "@myrel/db";
 import type { MergeMethod, MergePullInput, MergePullResult, PullFile, PullFiles, PullMergeState, PullRequest } from "@myrel/protocol";
 import { getAgentByName } from "agents";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, gte, inArray, or } from "drizzle-orm";
 import { GithubError, githubFetch, installationToken, type RepoPermissions } from "./app";
 import { wrapExternal } from "../agents/external";
 import { AUTO_MERGE_SETTLE_SEC } from "./auto-merge";
@@ -101,6 +101,27 @@ export async function listPullRequests(db: D1Database, projectId: string, thread
     .select()
     .from(pullRequests)
     .where(threadId ? and(eq(pullRequests.projectId, projectId), eq(pullRequests.threadId, threadId)) : eq(pullRequests.projectId, projectId))
+    .orderBy(pullRequests.createdAt);
+  return rows.map(toPullRequest);
+}
+
+/** How far back currentPullRequests goes for merged and closed ones. */
+const SETTLED_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * The project's open pull requests, and the ones that changed lately: an app that still holds one of
+ * those as open from before it lost its connection learns that it is not.
+ */
+export async function currentPullRequests(db: D1Database, projectId: string): Promise<PullRequest[]> {
+  const rows = await createDb(db)
+    .select()
+    .from(pullRequests)
+    .where(
+      and(
+        eq(pullRequests.projectId, projectId),
+        or(eq(pullRequests.state, "open"), gte(pullRequests.updatedAt, new Date(Date.now() - SETTLED_WINDOW_MS))),
+      ),
+    )
     .orderBy(pullRequests.createdAt);
   return rows.map(toPullRequest);
 }
