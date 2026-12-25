@@ -1,6 +1,7 @@
 import { createDb, schema } from "@myrel/db";
 import {
   AddProjectRepoInput,
+  ArchiveProjectInput,
   MergePullInput,
   type CliModelDefaults,
   CreateInviteInput,
@@ -37,7 +38,7 @@ import {
 } from "@myrel/protocol";
 import type { ZodType } from "zod";
 import { getAgentByName } from "agents";
-import { and, desc, eq, isNull, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { SESSION_HEADER, USER_ID_HEADER } from "../agents/project-agent";
 import { GithubError, githubConfigured, installationToken } from "../github/app";
@@ -80,16 +81,17 @@ const projectColumns = {
   liveThreads: projects.liveThreads,
   openCards: projects.openCards,
   organizationId: projects.organizationId,
+  archivedAt: projects.archivedAt,
 };
 
-/** The projects a person is a member of, in the project list's order, with what is going on in each. */
-function memberProjectRows(env: Env, userId: string) {
+/** The projects a person is a member of (the archived ones apart), in the project list's order, with what is going on in each. */
+function memberProjectRows(env: Env, userId: string, archived = false) {
   return (
     createDb(env.DB)
       .select(projectColumns)
       .from(projectMembers)
       .innerJoin(projects, eq(projects.id, projectMembers.projectId))
-      .where(eq(projectMembers.userId, userId))
+      .where(and(eq(projectMembers.userId, userId), archived ? isNotNull(projects.archivedAt) : isNull(projects.archivedAt)))
       // Pinned first (in the order they were pinned), then the rest: working ones, then latest activity.
       // Mirrored by compareUnpinnedProjects in @myrel/client.
       .orderBy(
@@ -101,7 +103,7 @@ function memberProjectRows(env: Env, userId: string) {
   );
 }
 
-/** The projects a person is a member of, as the project list has them (without costs). */
+/** The projects a person is a member of, as the project list has them (without costs or archived ones). */
 export async function memberProjects(env: Env, userId: string): Promise<Project[]> {
   return (await memberProjectRows(env, userId)).map(toProject);
 }
@@ -110,7 +112,8 @@ export const projectRoutes = new Hono<AppEnv>()
   .use(requireUser)
   .get("/", async (c) => {
     const userId = c.get("user").id;
-    const [rows, costs] = await Promise.all([memberProjectRows(c.env, userId), projectCosts(c.env.DB, userId)]);
+    const archived = c.req.query("archived") === "true";
+    const [rows, costs] = await Promise.all([memberProjectRows(c.env, userId, archived), projectCosts(c.env.DB, userId)]);
     return c.json({ projects: rows.map((row) => ({ ...toProject(row), cost: costs.get(row.id) ?? emptyCost })) });
   })
   .post("/", async (c) => {
@@ -152,6 +155,7 @@ export const projectRoutes = new Hono<AppEnv>()
           liveThreads: null,
           openCards: null,
           organizationId,
+          archivedAt: null,
         }),
       },
       201,
@@ -194,6 +198,26 @@ export const projectRoutes = new Hono<AppEnv>()
   .get("/:id", async (c) => {
     const project = await findMembership(c.env, c.req.param("id"), c.get("user").id);
     return project ? c.json({ project }) : c.json({ error: "not_found" }, 404);
+  })
+  // Reversible, unlike deleting: out of everyone's lists and read-only until restored (projects/archive.ts).
+  .put("/:id/archive", async (c) => {
+    const id = c.req.param("id");
+    const me = c.get("user");
+    const input = ArchiveProjectInput.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return c.json({ error: "invalid_input", issues: input.error.issues }, 400);
+    const project = await findMembership(c.env, id, me.id);
+    if (!project) return c.json({ error: "not_found" }, 404);
+    if (!canManage(project.role)) return c.json({ error: "forbidden", message: "Only owners and admins can archive a project." }, 403);
+    const { archived } = input.data;
+    const archivedAt = archived ? (project.archivedAt ? new Date(project.archivedAt) : new Date()) : null;
+    // The row first when archiving, so nothing new comes in while its work is stopped; when restoring,
+    // last, so nobody writes to a project that still refuses.
+    const save = () => createDb(c.env.DB).update(projects).set({ archivedAt }).where(eq(projects.id, id));
+    const agent = await getAgentByName(c.env.PROJECT_AGENT, id);
+    if (archived) await save();
+    await agent.setArchived(archived, me.name);
+    if (!archived) await save();
+    return c.json({ project: { ...project, archivedAt: archivedAt?.toISOString() ?? null } });
   })
   .delete("/:id", async (c) => {
     const id = c.req.param("id");
@@ -1008,6 +1032,7 @@ function toProject(row: {
   liveThreads: string | null;
   openCards: string | null;
   organizationId: string | null;
+  archivedAt: Date | null;
 }): Project {
   const { activeCount, waitingCount, lastActivityAt, liveThreads, openCards, pinnedAt, icon, color, ...rest } = row;
   const cards = parseList(OpenCardRef.array(), openCards);
@@ -1016,6 +1041,7 @@ function toProject(row: {
     icon: ProjectIcon.nullable().catch(null).parse(icon),
     color: ProjectColor.nullable().catch(null).parse(color),
     createdAt: row.createdAt.toISOString(),
+    archivedAt: row.archivedAt?.toISOString() ?? null,
     pinned: pinnedAt !== null,
     activity: { working: activeCount, waiting: waitingCount, ...(cards && { cards }) },
     ...splitLiveThreads(parseList(LiveThread.array(), liveThreads)),

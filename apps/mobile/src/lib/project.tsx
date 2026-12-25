@@ -97,6 +97,11 @@ export function ProjectProvider({ projectId, children }: { projectId: string; ch
         if (event.type === "knowledge.changed" && event.kind === "files") {
           void queryClient.invalidateQueries({ queryKey: filesQueryKey(server, projectId) });
         }
+        if (event.type === "project.archived") {
+          void queryClient.invalidateQueries({ queryKey: ["projects", server], exact: true });
+          void queryClient.invalidateQueries({ queryKey: ["projects", server, "archived"] });
+          void queryClient.invalidateQueries({ queryKey: ["projects", server, projectId], exact: true });
+        }
         // The folder, its computer or that computer's CLIs changed: the CLI picker follows.
         if (event.type === "workspace.changed") {
           void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(server, projectId) });

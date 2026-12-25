@@ -115,7 +115,7 @@ export default function ProjectScreen() {
         ]}
       />
       {tab === "chat" ? (
-        <ChatTab owner={project.data?.role === "owner"} role={project.data?.role ?? "member"} />
+        <ChatTab owner={project.data?.role === "owner"} role={project.data?.role ?? "member"} archived={!!project.data?.archivedAt} />
       ) : tab === "threads" ? (
         <ThreadsTab />
       ) : tab === "issues" ? (
@@ -131,7 +131,7 @@ export default function ProjectScreen() {
   );
 }
 
-function ChatTab({ owner, role }: { owner: boolean; role: string }) {
+function ChatTab({ owner, role, archived }: { owner: boolean; role: string; archived: boolean }) {
   const t = useT();
   const styles = useStyles();
   const colors = useColors();
@@ -182,6 +182,7 @@ function ChatTab({ owner, role }: { owner: boolean; role: string }) {
       artifacts={state.artifacts}
       working={state.active[""] ? (state.progress[""] ?? t("message.thinking")) : null}
       placeholder={t("chat.placeholder")}
+      archived={archived}
       onSend={onSend}
       onPick={onPick}
       onEdit={(messageId, body) => emit({ type: "message.edit", messageId, body })}

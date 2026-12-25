@@ -56,6 +56,7 @@ import {
 } from "../lib/api";
 import { cliName } from "./chat/cli-picker";
 import { Button, errorMessage, GhostButton, IconButton, initials, Input } from "../lib/ui";
+import { ArchiveSection } from "./project-archive";
 import { useConfirm } from "./ui/confirm";
 
 export const roleKey = (role: ProjectRole) => `role.${role}` as const;
@@ -127,6 +128,7 @@ export function ProjectSettings({
             <>
               <GeneralTab projectId={projectId} canManage={canManage} />
               {project.role === "owner" && !project.organizationId && <MoveToOrg project={project} />}
+              {canManage && <ArchiveSection project={project} />}
               {project.role === "owner" && <DangerZone projectId={projectId} name={project.name} />}
             </>
           )}

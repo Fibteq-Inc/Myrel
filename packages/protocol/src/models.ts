@@ -581,8 +581,13 @@ export const Project = z.object({
    * members and are managed there. Missing from older servers.
    */
   organizationId: z.string().nullable().optional(),
+  /** When it was archived: out of the lists, read-only, nothing runs in it. Null = in use. Missing from older servers. */
+  archivedAt: Timestamp.nullable().optional(),
 });
 export type Project = z.infer<typeof Project>;
+
+export const ArchiveProjectInput = z.object({ archived: z.boolean() });
+export type ArchiveProjectInput = z.infer<typeof ArchiveProjectInput>;
 
 export const PinProjectInput = z.object({ pinned: z.boolean() });
 export type PinProjectInput = z.infer<typeof PinProjectInput>;

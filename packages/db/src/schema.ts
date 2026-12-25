@@ -222,6 +222,8 @@ export const projects = sqliteTable("projects", {
   /** Model settings; null = the server default (LLM_PROVIDER / LLM_MODEL). */
   llmProvider: text("llm_provider"),
   llmModel: text("llm_model"),
+  /** When it was archived: out of the lists, read-only, nothing runs in it. Null = in use. */
+  archivedAt: integer("archived_at", { mode: "timestamp_ms" }),
   /** How the project is marked in lists (ProjectIcon / ProjectColor in @myrel/protocol); null = first letter / accent. */
   icon: text("icon"),
   color: text("color"),

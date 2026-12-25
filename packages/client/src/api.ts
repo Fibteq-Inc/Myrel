@@ -397,6 +397,16 @@ export class ApiClient {
     return (await this.request<{ projects: Project[] }>("/api/projects")).projects;
   }
 
+  /** The archived projects, which listProjects leaves out; none from a server older than archiving. */
+  async listArchivedProjects() {
+    return (await this.request<{ projects: Project[] }>("/api/projects?archived=true")).projects.filter((p) => p.archivedAt);
+  }
+
+  /** Archives the project for everyone, or restores it. Owners and admins only. */
+  async archiveProject(id: string, archived: boolean) {
+    return (await this.request<{ project: Project }>(`${projectPath(id)}/archive`, { method: "PUT", body: { archived } })).project;
+  }
+
   async createProject(input: CreateProjectInput) {
     return (await this.request<{ project: Project }>("/api/projects", { method: "POST", body: input })).project;
   }
