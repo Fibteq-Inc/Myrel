@@ -3,10 +3,8 @@ import { useQuery } from "@tanstack/react-query";
 import { Stack, useLocalSearchParams } from "expo-router";
 import { ScrollView, StyleSheet, View } from "react-native";
 import { CoordinatorSettingsSection } from "../../../../../components/project-settings/coordinator";
-import { UpkeepSettingsSection } from "../../../../../components/project-settings/upkeep";
 import { ConnectorSettings } from "../../../../../components/project-settings/connectors";
-import { FolderSettings } from "../../../../../components/project-settings/folders";
-import { ChecksSettings, DeleteProject, GeneralSettings, WorktreeSettings } from "../../../../../components/project-settings/general";
+import { ChecksSettings, DeleteProject, GeneralSettings, ParallelSettings } from "../../../../../components/project-settings/general";
 import { GithubSettings } from "../../../../../components/project-settings/github";
 import { PermissionRulesSettings } from "../../../../../components/project-settings/permission-rules";
 import { InviteSettings, MemberSettings } from "../../../../../components/project-settings/members";
@@ -51,16 +49,14 @@ export default function ProjectSettingsSectionScreen() {
           )}
           {known === "model" && (
             <>
-              <ThreadsSettings projectId={projectId} canManage={canManage} />
               <CoordinatorSettingsSection projectId={projectId} canManage={canManage} />
-              <UpkeepSettingsSection projectId={projectId} canManage={canManage} />
               <AdvancedModelSettings projectId={projectId} canManage={canManage} />
             </>
           )}
           {known === "work" && (
             <>
-              <FolderSettings project={p} canManage={canManage} />
-              <WorktreeSettings projectId={projectId} canManage={canManage} />
+              <ThreadsSettings projectId={projectId} canManage={canManage} />
+              <ParallelSettings projectId={projectId} canManage={canManage} />
               <PermissionRulesSettings projectId={projectId} canManage={canManage} />
             </>
           )}

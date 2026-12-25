@@ -15,7 +15,7 @@ import { makeStyles } from "../../theme";
 import { Option, Sheet } from "../cli-picker";
 import { Notice, Section, ValueRow } from "../settings-section";
 import { Button, errorMessage, Input } from "../ui";
-import { useProjectSettings } from "./general";
+import { HowItWorks, useProjectSettings } from "./general";
 
 type Draft = { action: PermissionAction; tool: PermissionTool; pattern: string };
 
@@ -47,7 +47,7 @@ export function PermissionRulesSettings({ projectId, canManage }: { projectId: s
   };
 
   return (
-    <Section title={t("permissionRules.title")} hint={`${t("permissionRules.description")} ${t("permissionRules.clis")}`}>
+    <Section title={t("permissionRules.title")} hint={t("permissionRules.description")}>
       {rules.length === 0 && <Text style={styles.empty}>{t("permissionRules.empty")}</Text>}
       {rules.map((r, i) => (
         <ValueRow key={i} label={`${i + 1}. ${label(r)}`} value={r.pattern} onPress={canManage ? () => setOpen({ index: i, draft: { ...r } }) : undefined} />
@@ -55,6 +55,7 @@ export function PermissionRulesSettings({ projectId, canManage }: { projectId: s
       {canManage && rules.length < MAX_PERMISSION_RULES && (
         <ValueRow label={t("permissionRules.add")} value="" onPress={() => setOpen({ index: rules.length, draft: { action: "deny", tool: "bash", pattern: "" } })} />
       )}
+      <HowItWorks texts={[t("permissionRules.how"), t("permissionRules.clis")]} />
       {save.error && <Notice tone="bad">{errorMessage(save.error, t("common.error"))}</Notice>}
 
       <Sheet open={!!open} onClose={() => setOpen(null)} title={isNew ? t("permissionRules.add") : t("permissionRules.title")}>

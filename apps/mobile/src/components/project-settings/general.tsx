@@ -1,3 +1,4 @@
+import { PARALLEL_MODES, parallelInput, parallelMode } from "@myrel/client";
 import { useT } from "@myrel/i18n/react";
 import { type CheckModels, DEFAULT_GOAL_BUDGET, DEFAULT_THREAD_BUDGET, ProjectColor, ProjectIcon, type UpdateProjectSettingsInput } from "@myrel/protocol";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -11,7 +12,8 @@ import { PROJECT_ICONS, ProjectBadge } from "../project-badge";
 import { EvaluatorList } from "../evaluator-picker";
 import { BudgetSetting } from "../budget-inputs";
 import { runnersQueryKey, workspaceQueryKey } from "../../lib/queries";
-import { Notice, Section, ValueRow } from "../settings-section";
+import { Option } from "../cli-picker";
+import { Notice, Section } from "../settings-section";
 import { Button, errorMessage, Input } from "../ui";
 
 export const projectSettingsKey = (server: string, projectId: string) => ["project-settings", server, projectId] as const;
@@ -147,13 +149,12 @@ export function HowItWorks({ texts }: { texts: string[] }) {
 }
 
 /**
- * Whether the project's threads work in their own worktree on a computer (the default) or in the
- * project's folder itself (ProjectSettings.worktrees), and there one at a time or side by side
- * (ProjectSettings.folderQueue), as on the web's Work tab. A change saves.
+ * What happens when several threads work on a computer at once: each in its own worktree (the default),
+ * or in the project's folder itself, one at a time or side by side (ProjectSettings.worktrees and
+ * folderQueue as one choice), as on the web's Work tab. A change saves.
  */
-export function WorktreeSettings({ projectId, canManage }: { projectId: string; canManage: boolean }) {
+export function ParallelSettings({ projectId, canManage }: { projectId: string; canManage: boolean }) {
   const t = useT();
-  const colors = useColors();
   const styles = useStyles();
   const { api, server } = useSession();
   const { settings, save } = useProjectSettings(projectId);
@@ -162,46 +163,33 @@ export function WorktreeSettings({ projectId, canManage }: { projectId: string; 
   const { data: runners } = useQuery({ queryKey: runnersQueryKey(server), queryFn: () => api.listRunners(), enabled: !!workspace });
   const computer = workspace ? runners?.find((r) => r.id === workspace.runnerId) : undefined;
   if (!settings.data) return null;
-  const on = save.isPending && save.variables.worktrees !== undefined ? save.variables.worktrees : settings.data.worktrees;
-  const queue = save.isPending && save.variables.folderQueue !== undefined ? save.variables.folderQueue : settings.data.folderQueue;
+  const mode = parallelMode(save.isPending ? { ...settings.data, ...parallelOnly(save.variables) } : settings.data);
   return (
-    <Section title={t("projectFolders.copies")}>
-      <View style={styles.toggle}>
-        <View style={{ flex: 1, gap: 2 }}>
-          <Text style={styles.toggleTitle}>{t("projectFolders.worktrees")}</Text>
-          <Text style={styles.label}>{t(on ? "projectFolders.worktreesOn" : "projectFolders.worktreesOff")}</Text>
-        </View>
-        <Switch
-          value={on}
-          disabled={!canManage || save.isPending}
-          onValueChange={(worktrees) => save.mutate({ worktrees })}
-          accessibilityLabel={t("projectFolders.worktrees")}
-          trackColor={{ false: colors.edge, true: colors.accent }}
-          thumbColor={colors.raised}
-        />
-      </View>
-      {!on && (
-        <View style={styles.toggle}>
-          <View style={{ flex: 1, gap: 2 }}>
-            <Text style={styles.toggleTitle}>{t("projectFolders.folderQueue")}</Text>
-            <Text style={styles.label}>{t(queue ? "projectFolders.folderQueueOn" : "projectFolders.folderQueueOff")}</Text>
-          </View>
-          <Switch
-            value={queue}
+    <Section title={t("projectSettings.parallel")} hint={t("projectSettings.parallelDescription")}>
+      {PARALLEL_MODES.map((value) => (
+        <View key={value}>
+          <Option
+            kind="radio"
+            wrap
+            checked={mode === value}
             disabled={!canManage || save.isPending}
-            onValueChange={(folderQueue) => save.mutate({ folderQueue })}
-            accessibilityLabel={t("projectFolders.folderQueue")}
-            trackColor={{ false: colors.edge, true: colors.accent }}
-            thumbColor={colors.raised}
+            title={t(`projectSettings.parallel.${value}`)}
+            onPress={() => mode !== value && save.mutate(parallelInput(value))}
           />
+          <Text style={[styles.label, styles.optionHint]}>{t(`projectSettings.parallel.${value}Hint`)}</Text>
         </View>
-      )}
-      {!on && computer && !computer.features.includes("shared-folder") && (
+      ))}
+      {mode !== "copies" && computer && !computer.features.includes("shared-folder") && (
         <Notice>{t("projectFolders.worktreesUpdate", { computer: computer.name, command: "npx myrel-runner@latest update" })}</Notice>
       )}
       {save.error && <Notice tone="bad">{errorMessage(save.error, t("common.error"))}</Notice>}
     </Section>
   );
+}
+
+/** The part of a save that is the parallel choice, shown while it is on its way. */
+function parallelOnly({ worktrees, folderQueue }: UpdateProjectSettingsInput) {
+  return { ...(worktrees !== undefined && { worktrees }), ...(folderQueue !== undefined && { folderQueue }) };
 }
 
 /** The CLIs that may judge the project's visual checks, from its folder's computer (which only its owner's list has). */
@@ -405,6 +393,7 @@ export function DeleteProject({ projectId, name }: { projectId: string; name: st
 
 const useStyles = makeStyles((colors) =>
   StyleSheet.create({
+    optionHint: { paddingLeft: 40, paddingRight: 8, paddingBottom: 6 },
     label: { color: colors.subtle, fontSize: 13, lineHeight: 18 },
     toggle: { flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 4 },
     toggleTitle: { color: colors.fg, fontSize: 15, fontWeight: "500" },

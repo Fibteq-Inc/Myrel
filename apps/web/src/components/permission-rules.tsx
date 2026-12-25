@@ -11,7 +11,7 @@ import {
 import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button, GhostButton, IconButton, Input } from "../lib/ui";
-import { Notice, Section, Select } from "./settings";
+import { HowItWorks, Notice, Section, Select } from "./settings";
 
 type Draft = { action: PermissionAction; tool: PermissionTool; pattern: string };
 
@@ -137,7 +137,10 @@ export function PermissionRulesSection({
         </div>
       )}
       {changed && errors.some(Boolean) && <Notice>{t("permissionRules.invalid")}</Notice>}
-      <p className="text-xs text-subtle">{t("permissionRules.clis")}</p>
+      <HowItWorks>
+        <p>{t("permissionRules.how")}</p>
+        <p>{t("permissionRules.clis")}</p>
+      </HowItWorks>
       {status}
     </Section>
   );

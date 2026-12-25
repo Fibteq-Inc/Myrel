@@ -1,45 +1,47 @@
+import { threadStart } from "@myrel/client";
 import type { MessageKey } from "@myrel/i18n";
 import { useT } from "@myrel/i18n/react";
-import { type CliId, type CliModelDefault, CloudCli, DEFAULT_CLOUD_HOSTS, parseCloudHosts, type RunnerCli, TaskTarget } from "@myrel/protocol";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
-import { StyleSheet, Text } from "react-native";
+import { CloudCli, DEFAULT_CLOUD_HOSTS, parseCloudHosts, type ProjectSettings, type ProjectWorkspace, type Runner, TaskTarget } from "@myrel/protocol";
+import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { StyleSheet, Text, View } from "react-native";
 import { runnersQueryKey, workspaceQueryKey } from "../../lib/queries";
 import { useSession } from "../../lib/session";
-import { makeStyles } from "../../theme";
-import { cliName, Option, Sheet } from "../cli-picker";
+import { makeStyles, radius } from "../../theme";
+import { Option, Sheet } from "../cli-picker";
 import { Notice, Section, ValueRow } from "../settings-section";
-import { Button, errorMessage, Input } from "../ui";
-import { CliDefaultSheet, cliDefaultSummary } from "./cli-models";
+import { Button, errorMessage, Input, Spinner } from "../ui";
+import { computerSummary } from "./cli-models";
+import { PlaceList } from "./folders";
 import { useProjectSettings } from "./general";
 
 /**
- * "Threads: where and with what", first on the Models page as on the web: where threads run
- * (ProjectSettings.taskTarget), one row per computer of the project with its CLI (the folder's) and
- * that CLI's model, effort and login (the project's defaults), and one row for the cloud. A
- * computer's row opens only for its owner: the lists come from their runner.
+ * Where the project's threads run, with what and in which order, first on the Work page as on the web:
+ * where a new thread would start right now, the choice of place (ProjectSettings.taskTarget), then the
+ * computers and the cloud in the order a new thread tries them (PlaceList).
  */
 export function ThreadsSettings({ projectId, canManage }: { projectId: string; canManage: boolean }) {
   const t = useT();
   const styles = useStyles();
   const { api, server } = useSession();
-  const queryClient = useQueryClient();
   const { settings, save } = useProjectSettings(projectId);
-  const { data: workspaces = [] } = useQuery({
+  const { data: workspaces = [], isPending } = useQuery({
     queryKey: [...workspaceQueryKey(server, projectId), "all"],
     queryFn: () => api.getWorkspaces(projectId),
   });
-  const { data: runners = [] } = useQuery({ queryKey: runnersQueryKey(server), queryFn: () => api.listRunners() });
+  // Only the person's own computers: the ones that take their threads.
+  const { data: runners = [], isPending: runnersPending } = useQuery({ queryKey: runnersQueryKey(server), queryFn: () => api.listRunners() });
   const providers = useQuery({ queryKey: ["providers", server], queryFn: () => api.listProviders() });
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<"where" | "cloud" | "network" | null>(null);
   const [hosts, setHosts] = useState("");
   const [invalidHosts, setInvalidHosts] = useState<string[]>([]);
-  // The folder's CLI is sent with its folder, as Work › Folders always did.
-  const setCli = useMutation({
-    mutationFn: (input: { runnerId: string; path: string; cli: CliId }) => api.setWorkspace(projectId, { ...input, add: true }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: workspaceQueryKey(server, projectId) }),
-  });
-  if (!settings.data) return null;
+  if (!settings.data || isPending || runnersPending) {
+    return (
+      <View style={styles.center}>
+        <Spinner />
+      </View>
+    );
+  }
   const s = settings.data;
   // What a cloud turn really runs with: the server's cloud model on its own provider, else the project's.
   const list = providers.data;
@@ -48,67 +50,73 @@ export function ThreadsSettings({ projectId, canManage }: { projectId: string; c
   const onServerProvider = !!list && effective === list.serverDefault;
   const short = (id: string) => id.split("/").pop() ?? id;
   const cloudModel = !list ? "" : onServerProvider ? t("projectSettings.cloudServerModel") : info ? short(s.model?.trim() || info.defaultModel) : "";
-  const several = workspaces.length > 1;
-  const openComputer = workspaces.find((w) => `computer:${w.runnerId}` === open);
-  const openRunner = openComputer && runners.find((r) => r.id === openComputer.runnerId);
-  const openCli = openComputer && openRunner?.clis.find((c) => c.id === openComputer.cli);
+  const cloudSummary = [
+    t(`projectSettings.cloudCli.${s.cloudCli}` as MessageKey),
+    cloudModel,
+    s.cloudNetwork.mode === "limited" && t("projectSettings.cloudNetwork.limited"),
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   return (
-    <Section title={t("projectSettings.threads")} hint={t("projectSettings.threadsDescription")}>
-      <ValueRow
-        label={t("projectSettings.tasks")}
-        value={`${t(`projectSettings.where.${s.taskTarget}` as MessageKey)} · ${t(`projectSettings.where.${s.taskTarget}Hint` as MessageKey)}`}
-        onPress={canManage ? () => setOpen("where") : undefined}
-      />
-      {workspaces.map((w) => {
-        const runner = runners.find((r) => r.id === w.runnerId);
-        const cli = runner?.clis.find((c) => c.id === w.cli);
-        const rest = cli ? cliDefaultSummary(cli, s.cliModels[w.cli], t) : "";
-        return (
-          <ValueRow
-            key={w.runnerId}
-            label={several && w.isDefault ? `🖥 ${w.runnerName} · ${t("localFolder.default")}` : `🖥 ${w.runnerName}`}
-            value={[cliName(w.cli), rest].filter(Boolean).join(" · ")}
-            // Only the computer's owner has its lists, and only they change its CLI.
-            onPress={canManage && runner ? () => setOpen(`computer:${w.runnerId}`) : undefined}
-          />
-        );
-      })}
-      <ValueRow
-        label={`☁ ${t("projectSettings.cloudRow")}`}
-        value={[t(`projectSettings.cloudCli.${s.cloudCli}` as MessageKey), cloudModel].filter(Boolean).join(" · ")}
-        onPress={canManage ? () => setOpen("cloud") : undefined}
-      />
-      <ValueRow
-        label={t("projectSettings.cloudNetwork")}
-        value={t(`projectSettings.cloudNetwork.${s.cloudNetwork.mode}`)}
-        onPress={
-          canManage
-            ? () => {
-                setHosts(s.cloudNetwork.mode === "limited" ? s.cloudNetwork.hosts.join("\n") : "");
-                setInvalidHosts([]);
-                setOpen("network");
+    <View style={{ gap: 12 }}>
+      <Section title={t("projectSettings.threads")} hint={t(`projectSettings.where.${s.taskTarget}Hint`)}>
+        <StartBox settings={s} workspaces={workspaces} runners={runners} cloudSummary={cloudSummary} />
+        <ValueRow
+          label={t("projectSettings.tasks")}
+          value={t(`projectSettings.where.${s.taskTarget}`)}
+          onPress={canManage ? () => setOpen("where") : undefined}
+        />
+      </Section>
+      {!canManage && <Text style={styles.hint}>{t("projectFolders.readOnly")}</Text>}
+      <PlaceList
+        projectId={projectId}
+        canManage={canManage}
+        settings={s}
+        onSave={(input) => save.mutate(input)}
+        workspaces={workspaces}
+        runners={runners}
+        cloudSummary={cloudSummary}
+        cloudRows={
+          <>
+            <ValueRow
+              label={t("projectSettings.cloudCli")}
+              value={[t(`projectSettings.cloudCli.${s.cloudCli}` as MessageKey), cloudModel].filter(Boolean).join(" · ")}
+              onPress={canManage ? () => setOpen("cloud") : undefined}
+            />
+            <ValueRow
+              label={t("projectSettings.cloudNetwork")}
+              value={t(`projectSettings.cloudNetwork.${s.cloudNetwork.mode}`)}
+              onPress={
+                canManage
+                  ? () => {
+                      setHosts(s.cloudNetwork.mode === "limited" ? s.cloudNetwork.hosts.join("\n") : "");
+                      setInvalidHosts([]);
+                      setOpen("network");
+                    }
+                  : undefined
               }
-            : undefined
+            />
+          </>
         }
       />
-      {workspaces.length === 0 && <Text style={styles.hint}>{t("projectSettings.noComputers")}</Text>}
-      {(save.error ?? setCli.error) && <Notice tone="bad">{errorMessage(save.error ?? setCli.error, t("common.error"))}</Notice>}
+      {save.error && <Notice tone="bad">{errorMessage(save.error, t("common.error"))}</Notice>}
 
-      <Sheet open={open === "where"} onClose={() => setOpen(null)} title={t("projectSettings.tasks")} hint={t("projectSettings.tasksDescription")}>
+      <Sheet open={open === "where"} onClose={() => setOpen(null)} title={t("projectSettings.tasks")} hint={t("projectSettings.threadsDescription")}>
         {TaskTarget.options.map((target) => (
-          <Option
-            key={target}
-            kind="radio"
-            wrap
-            checked={s.taskTarget === target}
-            title={t(`projectSettings.where.${target}` as MessageKey)}
-            note={t(`projectSettings.where.${target}Hint` as MessageKey)}
-            onPress={() => {
-              if (target !== s.taskTarget) save.mutate({ taskTarget: target });
-              setOpen(null);
-            }}
-          />
+          <View key={target}>
+            <Option
+              kind="radio"
+              wrap
+              checked={s.taskTarget === target}
+              title={t(`projectSettings.where.${target}`)}
+              onPress={() => {
+                if (target !== s.taskTarget) save.mutate({ taskTarget: target });
+                setOpen(null);
+              }}
+            />
+            <Text style={[styles.hint, styles.optionHint]}>{t(`projectSettings.where.${target}Hint`)}</Text>
+          </View>
         ))}
       </Sheet>
       <Sheet
@@ -167,68 +175,74 @@ export function ThreadsSettings({ projectId, canManage }: { projectId: string; c
           </>
         )}
       </Sheet>
-      {openComputer && openRunner && (
-        <ComputerSheet
-          title={openComputer.runnerName}
-          top={
-            <>
-              <Text style={styles.part}>{t("threadSettings.cli")}</Text>
-              {openRunner.clis.map((c) => (
-                <Option
-                  key={c.id}
-                  kind="radio"
-                  cli={c.id}
-                  checked={c.id === openComputer.cli}
-                  title={cliName(c.id)}
-                  onPress={() => {
-                    if (c.id !== openComputer.cli) setCli.mutate({ runnerId: openComputer.runnerId, path: openComputer.path, cli: c.id });
-                    setOpen(null);
-                  }}
-                />
-              ))}
-            </>
-          }
-          cli={openCli}
-          value={s.cliModels[openComputer.cli]}
-          onChange={(next) => save.mutate({ cliModels: { ...s.cliModels, [openComputer.cli]: next } })}
-          onClose={() => setOpen(null)}
-        />
-      )}
-    </Section>
+    </View>
   );
 }
 
-/** A computer's sheet: its CLI choice, then that CLI's default model, effort and login. */
-function ComputerSheet({
-  title,
-  top,
-  cli,
-  value,
-  onChange,
-  onClose,
+/** Where a thread the person opens now would start, with what, and what takes over when that is off. */
+function StartBox({
+  settings,
+  workspaces,
+  runners,
+  cloudSummary,
 }: {
-  title: string;
-  top: ReactNode;
-  cli: RunnerCli | undefined;
-  value: CliModelDefault | undefined;
-  onChange: (next: CliModelDefault) => void;
-  onClose: () => void;
+  settings: ProjectSettings;
+  workspaces: ProjectWorkspace[];
+  runners: Runner[];
+  cloudSummary: string;
 }) {
-  // The folder's CLI is no longer installed there: only the CLI choice.
-  if (!cli) {
-    return (
-      <Sheet open onClose={onClose} title={title}>
-        {top}
-      </Sheet>
-    );
-  }
-  return <CliDefaultSheet title={title} cli={cli} value={value} onChange={onChange} onClose={onClose} top={top} />;
+  const t = useT();
+  const styles = useStyles();
+  const start = threadStart(
+    settings.taskTarget,
+    workspaces,
+    runners.map((r) => r.id),
+  );
+  const names = (list: ProjectWorkspace[]) => list.map((w) => w.runnerName);
+  const next = start.kind === "computer" ? [...names(start.next), ...(start.thenCloud ? [t("projectSettings.cloudRow")] : [])] : [];
+  const notes = [
+    start.skipped.length > 0 && t("projectSettings.start.skipped", { names: names(start.skipped).join(", ") }),
+    start.kind === "computer" && (next.length > 0 ? t("projectSettings.start.next", { names: next.join(", ") }) : t("projectSettings.start.nextNone")),
+    start.kind !== "computer" && start.why === "notOwn" && t("projectSettings.start.notOwn"),
+    start.kind !== "computer" && start.why === "noComputer" && t("projectSettings.start.noComputer"),
+  ].filter((note) => note !== false);
+  const runsWith =
+    start.kind === "computer"
+      ? computerSummary(
+          start.workspace,
+          runners.find((r) => r.id === start.workspace.runnerId),
+          settings.cliModels[start.workspace.cli],
+          t,
+        )
+      : cloudSummary;
+  return (
+    <View style={[styles.start, start.kind === "none" && styles.startNone]}>
+      <Text style={styles.hint}>{t(start.kind === "none" ? "projectSettings.start.none" : "projectSettings.start.title")}</Text>
+      {start.kind !== "none" && (
+        <Text style={styles.startLine}>
+          <Text style={styles.startPlace}>{start.kind === "computer" ? start.workspace.runnerName : t("projectSettings.cloudRow")}</Text>
+          {` · ${runsWith}`}
+        </Text>
+      )}
+      {notes.map((note) => (
+        <Text key={note} style={styles.hint}>
+          {note}
+        </Text>
+      ))}
+    </View>
+  );
 }
 
 const useStyles = makeStyles((colors) =>
   StyleSheet.create({
+    center: { alignItems: "center", paddingVertical: 16 },
     hint: { color: colors.subtle, fontSize: 13, lineHeight: 18 },
+    optionHint: { paddingLeft: 40, paddingRight: 8, paddingBottom: 6 },
     part: { color: colors.subtle, fontSize: 13, fontWeight: "600" },
     hosts: { minHeight: 72, paddingTop: 8, textAlignVertical: "top" },
+    start: { gap: 2, borderRadius: radius.sm, borderWidth: 1, borderColor: colors.accentBorderSoft, backgroundColor: colors.accentSoft, padding: 12 },
+    startNone: { borderColor: colors.warnLine, backgroundColor: colors.warnSoft },
+    startLine: { color: colors.body, fontSize: 15, lineHeight: 21 },
+    startPlace: { color: colors.fg, fontWeight: "600" },
   }),
 );

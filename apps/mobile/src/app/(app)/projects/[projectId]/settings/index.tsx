@@ -1,3 +1,4 @@
+import { threadStart } from "@myrel/client";
 import { useT } from "@myrel/i18n/react";
 import { useQuery } from "@tanstack/react-query";
 import { type Href, Stack, useRouter } from "expo-router";
@@ -7,6 +8,7 @@ import { ProjectBadge } from "../../../../../components/project-badge";
 import { useProjectSettings } from "../../../../../components/project-settings/general";
 import { PROJECT_SETTINGS_SECTIONS, type ProjectSettingsSection, SECTION_INFO } from "../../../../../components/project-settings/sections";
 import { Spinner } from "../../../../../components/ui";
+import { runnersQueryKey, workspaceQueryKey } from "../../../../../lib/queries";
 import { useProject } from "../../../../../lib/project";
 import { useSession } from "../../../../../lib/session";
 import { makeStyles, radius, useColors } from "../../../../../theme";
@@ -25,10 +27,16 @@ export default function ProjectSettingsScreen() {
   const project = useQuery({ queryKey: ["projects", server, projectId], queryFn: () => api.getProject(projectId) });
   const p = project.data;
   const s = useProjectSettings(projectId).settings.data;
+  // Where a new thread would start right now, as the Work page says it.
+  const { data: workspaces } = useQuery({ queryKey: [...workspaceQueryKey(server, projectId), "all"], queryFn: () => api.getWorkspaces(projectId) });
+  const { data: runners } = useQuery({ queryKey: runnersQueryKey(server), queryFn: () => api.listRunners() });
+  const start = s && workspaces && runners ? threadStart(s.taskTarget, workspaces, runners.map((r) => r.id)) : null;
+  const startsOn = start?.kind === "computer" ? start.workspace.runnerName : start?.kind === "cloud" && start.why !== "chosen" ? t("projectSettings.cloudRow") : null;
   const summary: Partial<Record<ProjectSettingsSection, string>> = s
     ? {
         general: s.name,
-        model: `${t(`projectSettings.where.${s.taskTarget}`)} · ${t("coordinator.title")}: ${t(s.coordinator.mode === "cli" ? "coordinator.modeCli" : "coordinator.modeModel")}`,
+        work: [t(`projectSettings.where.${s.taskTarget}`), startsOn].filter(Boolean).join(" · "),
+        model: `${t("coordinator.title")}: ${t(s.coordinator.mode === "cli" ? "coordinator.modeCli" : "coordinator.modeModel")}`,
         checks:
           [s.visualCheck && t("projectSettings.visualCheck"), s.codeReview && t("projectSettings.codeReview"), (s.threadBudget || s.goalBudget) && t("budget.title")]
             .filter(Boolean)
