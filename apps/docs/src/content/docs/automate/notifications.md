@@ -24,6 +24,16 @@ At the bottom of the bell's panel:
 
 Some self-hosted servers don't send email; then the email switch isn't shown.
 
+## Per project
+
+By default you hear about every thread in every project you are in. To change that for one project, open its settings → **General** → **Notifications for you**:
+
+- **Everything**: every thread in the project.
+- **Only mine**: threads you started, wrote in or that work for you. A thread that is nobody's, such as one Myrel started itself, still reaches you.
+- **Off**: nothing from this project.
+
+The choice is yours alone; other members make their own. It covers the bell's count, email, browser and phone notifications. What you leave out is still in the list under the bell, marked as read.
+
 ## Phone and desktop
 
 The Android app sends push notifications once you allow them. The desktop app uses your system's notifications.

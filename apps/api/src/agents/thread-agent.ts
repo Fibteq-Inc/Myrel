@@ -825,6 +825,7 @@ export class ThreadAgent extends Agent<Env> {
         : // Someone who has left the project since writing here gets no more turns.
           await member(lastWriter ?? (this.getMeta("start_actor") || null));
     this.setMeta("requester", requester ?? "");
+    if (requester) await project.threadWorksFor(threadId, requester);
     // A thread at its full budget starts no turn: the person it works for decides on the card.
     const budget = await this.refreshBudget(ctx.thread.budget);
     const lastAsk = ctx.messages.findLast((m) => m.authorKind === "user")?.seq ?? 0;

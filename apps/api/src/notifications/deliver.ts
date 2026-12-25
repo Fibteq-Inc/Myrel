@@ -19,6 +19,8 @@ export type NotifyInput = {
   origin: string | null;
   /** Keeps the record only, already read: no badge, push or email. For news the person made themselves. */
   quiet?: boolean;
+  /** Who the thread is about, for members who only hear of their own (ProjectNotify). Empty: nobody known, so it goes to them too. */
+  involved?: string[];
 };
 
 export const KIND_LABELS: Record<NotificationKind, string> = {
@@ -33,22 +35,26 @@ export const KIND_LABELS: Record<NotificationKind, string> = {
 const EMAIL_KINDS = new Set<NotificationKind>(["done", "decision", "blocked", "failed"]);
 
 /**
- * Notifies every member of the project: always in the app's list, plus push
- * and email per their settings and what this server has configured. Delivery
+ * Notifies the project's members: always in the app's list, plus push and email
+ * per their settings and what this server has configured. A member who left this
+ * out for the project (ProjectNotify) gets the record only, already read. Delivery
  * failures are logged, never thrown, so they cannot break an agent turn.
  */
 export async function deliverNotification(env: Env, input: NotifyInput): Promise<void> {
   const db = createDb(env.DB);
-  const members = await db
-    .select({ id: user.id, email: user.email })
+  const everyone = await db
+    .select({ id: user.id, email: user.email, notify: projectMembers.notify })
     .from(projectMembers)
     .innerJoin(user, eq(user.id, projectMembers.userId))
     .where(eq(projectMembers.projectId, input.projectId));
-  if (members.length === 0) return;
+  if (everyone.length === 0) return;
+  const involved = new Set(input.involved);
+  const members = everyone.filter((m) => m.notify === "all" || (m.notify === "mine" && (involved.size === 0 || involved.has(m.id))));
   const ids = members.map((m) => m.id);
+  const told = new Set(ids);
 
   const createdAt = new Date();
-  const rows = members.map((m) => ({
+  const rows = everyone.map((m) => ({
     id: createId("notification"),
     userId: m.id,
     projectId: input.projectId,
@@ -57,12 +63,12 @@ export async function deliverNotification(env: Env, input: NotifyInput): Promise
     title: input.title,
     body: input.body,
     url: input.path,
-    readAt: input.quiet ? createdAt : null,
+    readAt: input.quiet || !told.has(m.id) ? createdAt : null,
     createdAt,
   }));
   // One statement per row keeps each under D1's bound-parameter limit.
   await db.batch(rows.map((r) => db.insert(notifications).values(r)) as [never, ...never[]]);
-  if (input.quiet) return;
+  if (input.quiet || members.length === 0) return;
 
   const settings = new Map(
     (await db.select().from(notificationSettings).where(inArray(notificationSettings.userId, ids))).map((s) => [
