@@ -5,7 +5,7 @@ description: Short answers to common questions.
 
 ### Does a task run in the cloud or on my computer?
 
-It depends on the project's **Run tasks** setting. Under each reply, **Cloud** or **Your computer** shows where it ran. See [Folders and where tasks run](/computer/folders/).
+It depends on **Where threads run** in **Project settings** → **Work**. Under each reply, **Cloud** or **Your computer** shows where it ran. See [Folders and where threads run](/computer/folders/).
 
 ### What does "Estimated cost" mean?
 
@@ -13,7 +13,7 @@ The model usage of that reply at list prices. Work on your own computer uses you
 
 ### Can I use my own model key?
 
-Yes. **Settings** → **Model keys** → **Add a key**, then pick it in **Project settings** → **Models**.
+Yes. **Settings** → **Model keys** → **Add a key**, then pick it in **Project settings** → **Models**, under **Advanced**.
 
 ### What language does Myrel answer in?
 

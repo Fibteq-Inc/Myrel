@@ -45,10 +45,11 @@ On the right of the header are the project's folder (when [your computer](/compu
 
 The gear icon opens the project's settings:
 
-- **General**: the project's name, where tasks run, and deleting the project
-- **Models**: how the coordinator works, the default model and effort of each CLI on the computer, and the provider, key and CLI used on the server and in the cloud
-- **Folders**: the folders on your computer the project may use
-- **GitHub**, **Connectors** and **Skills**: what the project's agents can reach
+- **General**: the project's name, icon and color, and deleting the project
+- **Work**: where threads run and in which order, the CLI, model and folders on each computer, the cloud, what happens when several threads work at once, and permission rules
+- **Models**: how the coordinator works; under **Advanced**, memory upkeep and the provider, key and model used on Myrel's server and in the cloud
+- **Checks**: the visual check, code review and spending limits
+- **Tools**: GitHub, connectors and skills, which are what the project's agents can reach
 - **Members**: who is in the project
 
 ![Project settings, General section](../../../assets/screenshots/project-settings.png)

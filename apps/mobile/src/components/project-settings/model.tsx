@@ -10,11 +10,12 @@ import { Notice, Section, ValueRow } from "../settings-section";
 import { Button, errorMessage, Input } from "../ui";
 import { CliModelSettings } from "./cli-models";
 import { useProjectSettings } from "./general";
+import { UpkeepSettingsSection } from "./upkeep";
 
 /**
- * "Server and cloud" under Advanced of the web's Models tab: the provider and key the coordinator (on
+ * "Myrel's server and cloud" under Advanced of the web's Models tab: the provider and key the coordinator (on
  * the server) and cloud threads use, and the coordinator's model. The CLI in the cloud is on the
- * threads' cloud row. Keys are added under the
+ * Work page's cloud row. Keys are added under the
  * web's Settings → Model keys; here a project picks among the ones the person can see.
  */
 export function ModelSettings({ projectId, canManage }: { projectId: string; canManage: boolean }) {
@@ -148,8 +149,8 @@ const useStyles = makeStyles((colors) =>
 );
 
 /**
- * Advanced on the Models page, as on the web: the provider and key, the coordinator's model and the
- * other CLIs' defaults, folded away until asked for (or while the provider has no key).
+ * Advanced on the Models page, as on the web: memory upkeep, the provider and key, the coordinator's
+ * model and the other CLIs' defaults, folded away until asked for (or while the provider has no key).
  */
 export function AdvancedModelSettings({ projectId, canManage }: { projectId: string; canManage: boolean }) {
   const t = useT();
@@ -168,6 +169,7 @@ export function AdvancedModelSettings({ projectId, canManage }: { projectId: str
       </Section>
       {shown && (
         <>
+          <UpkeepSettingsSection projectId={projectId} canManage={canManage} />
           <ModelSettings projectId={projectId} canManage={canManage} />
           <CliModelSettings projectId={projectId} canManage={canManage} />
         </>

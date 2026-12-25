@@ -392,10 +392,10 @@ a container.
 - Cloning private repositories and opening pull requests uses the project's
   GitHub connection. Public repositories clone without it.
 - Containers sleep after 10 idle minutes; a thread's next turn wakes its own.
-- Each project chooses where its threads work under **Settings → Tasks**:
-  automatic (on the computer with the project's local folder while
-  `myrel-runner` is online there, otherwise in this sandbox), always on that
-  computer, or always in the cloud.
+- Each project chooses where its threads work under **Project settings → Work**:
+  computer first (on a computer with the project's local folder while
+  `myrel-runner` is online there, otherwise in this sandbox), computer only,
+  or cloud only.
 
 To run without a sandbox, remove the `SANDBOX` binding and the `containers`
 block from `apps/api/wrangler.jsonc` (keep the migrations). Threads of projects

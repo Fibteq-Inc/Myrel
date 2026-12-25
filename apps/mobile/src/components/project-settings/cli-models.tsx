@@ -1,5 +1,5 @@
 import { useT } from "@myrel/i18n/react";
-import { type CliId, type CliModelDefault, cliLogins, effortsFor, REVIEW_CLIS, type RunnerCli } from "@myrel/protocol";
+import { type CliId, type CliModelDefault, cliLogins, effortsFor, type ProjectWorkspace, REVIEW_CLIS, type Runner, type RunnerCli } from "@myrel/protocol";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { ScrollView, StyleSheet, Text } from "react-native";
@@ -24,6 +24,21 @@ export function cliDefaultSummary(cli: RunnerCli, value: CliModelDefault | undef
   const login = own.account ? (cli.accounts?.find((a) => a.id === own.account)?.name ?? own.account) : null;
   const model = own.model ? (models.find((m) => m.id === own.model)?.name ?? own.model) : t("modelPicker.cliDefault");
   return [login, models.length > 0 && model, efforts.length > 0 && own.effort && effortName(own.effort, t)].filter(Boolean).join(" · ");
+}
+
+/** What a computer's threads run with, in one line: its CLI, that CLI's login when not its own, model and effort. */
+export function computerSummary(workspace: ProjectWorkspace, runner: Runner | undefined, value: CliModelDefault | undefined, t: ReturnType<typeof useT>): string {
+  const cli = runner?.clis.find((c) => c.id === workspace.cli);
+  const models = cli?.models ?? [];
+  const efforts = effortsFor(models, value?.model ?? null);
+  return [
+    cliName(workspace.cli),
+    value?.account && (cli?.accounts?.find((a) => a.id === value.account)?.name ?? value.account),
+    value?.model ? (models.find((m) => m.id === value.model)?.name ?? value.model) : t("projectSettings.cliPicksModel", { cli: cliName(workspace.cli) }),
+    value?.effort && (efforts.length === 0 || efforts.includes(value.effort)) && effortName(value.effort, t),
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 /**
