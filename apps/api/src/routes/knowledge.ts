@@ -2,6 +2,7 @@ import {
   isValidFilePath,
   MarkMemoryInput,
   MAX_FILE_SIZE,
+  MAX_TEXT_FILE_SIZE,
   MemoryName,
   MoveFileInput,
   normalizeFilePath,
@@ -217,13 +218,16 @@ async function store(c: Ctx, projectId: string, path: string, author: Author, st
   if (!c.env.FILES) return c.json({ error: "files_not_configured" }, 501);
   const declared = Number(c.req.header("content-length") ?? 0);
   if (declared > MAX_FILE_SIZE) return c.json({ error: "too_large", maxBytes: MAX_FILE_SIZE }, 413);
-  const bytes = await c.req.arrayBuffer();
-  if (bytes.byteLength > MAX_FILE_SIZE) return c.json({ error: "too_large", maxBytes: MAX_FILE_SIZE }, 413);
+  // With its length known, the file goes to R2 as it arrives: held in memory, a few large uploads at
+  // once would be more than a Worker has. Without one (chunked), it is read first, up to a smaller limit.
+  const whole = c.req.header("content-length") === undefined || !c.req.raw.body ? await readUpTo(c.req.raw.body, MAX_TEXT_FILE_SIZE) : null;
+  if (whole === "too_large") return c.json({ error: "too_large", maxBytes: MAX_TEXT_FILE_SIZE }, 413);
+  const size = whole ? whole.byteLength : declared;
 
   const project = await getAgentByName(c.env.PROJECT_AGENT, projectId);
   // Storage is the service's to pay for: a person stores files once they have shown the address is theirs.
   if (author.kind === "user" && !c.get("user").verified) return c.json({ error: "email_not_verified", message: UNVERIFIED_MESSAGE }, 403);
-  const room = await canStoreFile(c.env, projectId, (await project.filesBytes(path)) + bytes.byteLength);
+  const room = await canStoreFile(c.env, projectId, (await project.filesBytes(path)) + size);
   if (!room.ok) return c.json({ error: "limit_reached", message: room.reason }, 402);
 
   const sent = c.req.header("content-type")?.split(";")[0]?.trim().toLowerCase();
@@ -231,9 +235,31 @@ async function store(c: Ctx, projectId: string, path: string, author: Author, st
   // sends a form type for any file; the extension knows better than either.
   const contentType =
     sent && !UNTYPED.has(sent) ? (c.req.header("content-type") as string) : contentTypeFor(path, "application/octet-stream");
-  await c.env.FILES.put(fileKey(projectId, path), bytes, { httpMetadata: { contentType } });
-  const file = await project.recordFile({ path, size: bytes.byteLength, contentType }, author, marked);
+  const body = whole ?? c.req.raw.body!.pipeThrough(new FixedLengthStream(size));
+  await c.env.FILES.put(fileKey(projectId, path), body, { httpMetadata: { contentType } });
+  const file = await project.recordFile({ path, size, contentType }, author, marked);
   return c.json({ file }, status);
+}
+
+/** A body of unknown length, read whole; gives up as soon as it passes `max`. */
+async function readUpTo(body: ReadableStream<Uint8Array> | null, max: number): Promise<Uint8Array | "too_large"> {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  if (body) {
+    // Leaving the loop early cancels the rest of the body.
+    for await (const chunk of body) {
+      size += chunk.byteLength;
+      if (size > max) return "too_large";
+      chunks.push(chunk);
+    }
+  }
+  const whole = new Uint8Array(size);
+  let at = 0;
+  for (const chunk of chunks) {
+    whole.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return whole;
 }
 
 /** Content types that say nothing about the file itself. */

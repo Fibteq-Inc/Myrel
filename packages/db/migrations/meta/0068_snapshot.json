@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "b67dd36c-7560-4b37-9eb1-980169b63290",
+  "id": "187da03a-37e0-4f5b-adcc-278237a7d72c",
   "prevId": "b7204d5d-27bd-4ff0-a6a7-89bbe46112bf",
   "tables": {
     "account": {
@@ -2394,6 +2394,14 @@
           "notNull": false,
           "autoincrement": false
         },
+        "notify": {
+          "name": "notify",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'all'"
+        },
         "via_org": {
           "name": "via_org",
           "type": "integer",
@@ -3084,20 +3092,6 @@
         },
         "cloud_network": {
           "name": "cloud_network",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "cloud_env": {
-          "name": "cloud_env",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "cloud_secrets": {
-          "name": "cloud_secrets",
           "type": "text",
           "primaryKey": false,
           "notNull": false,

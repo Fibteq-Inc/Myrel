@@ -10,8 +10,15 @@ import { FilePath } from "./paths";
 
 export const MAX_INSTRUCTIONS_LENGTH = 16_000;
 export const MAX_MEMORY_LENGTH = 16_000;
-/** Largest file a member can upload or an agent can write. */
-export const MAX_FILE_SIZE = 25 * 1024 * 1024;
+/**
+ * Largest file in the project files. Cloudflare takes request bodies up to 100 MB (100,000,000 bytes)
+ * on its Free and Pro plans, and an upload is one request.
+ */
+export const MAX_FILE_SIZE = 95 * 1024 * 1024;
+/** Largest file read or written as text, which holds all of it in memory. */
+export const MAX_TEXT_FILE_SIZE = 25 * 1024 * 1024;
+/** Most files one folder upload takes. */
+export const MAX_FOLDER_UPLOAD = 1000;
 /** Most attachments on one message. */
 export const MAX_ATTACHMENTS = 10;
 /** Folder message uploads land in, inside the project files. */

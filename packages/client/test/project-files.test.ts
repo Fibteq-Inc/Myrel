@@ -7,6 +7,7 @@ import {
   fileKind,
   filterFileTree,
   findFolder,
+  folderUploadPaths,
   freePath,
   inertMediaType,
   isSvgFile,
@@ -114,6 +115,25 @@ describe("paths", () => {
     expect(freePath(taken, "notes", "plan.md")).toBe("notes/plan (3).md");
     expect(freePath(taken, "", "x")).toBe("x (2)");
     expect(freePath(taken, "", "y.md")).toBe("y.md");
+  });
+});
+
+describe("folderUploadPaths", () => {
+  const place = (taken: string[], target: string, paths: string[]) => {
+    const { files, skipped } = folderUploadPaths(new Set(taken), target, paths.map((path) => ({ path })));
+    return { paths: files.map((f) => f.path), skipped };
+  };
+  it("keeps the folder's shape under the target", () => {
+    expect(place([], "ekip", ["docs/a.md", "docs/x/b.md", "c.md"]).paths).toEqual(["ekip/docs/a.md", "ekip/docs/x/b.md", "ekip/c.md"]);
+  });
+  it("puts a folder whose name is taken next to the old one, whole", () => {
+    expect(place(["v1.2/a.md", "v1.2 (2)/a.md"], "", ["v1.2/a.md", "v1.2/new.md"]).paths).toEqual(["v1.2 (3)/a.md", "v1.2 (3)/new.md"]);
+  });
+  it("gives loose files a free name, also among themselves", () => {
+    expect(place(["a.md"], "", ["a.md", "a.md"]).paths).toEqual(["a (2).md", "a (3).md"]);
+  });
+  it("leaves out version control, packages and system files", () => {
+    expect(place([], "", ["app/.git/HEAD", "app/node_modules/x/i.js", "app/.DS_Store", "app/.env.example"])).toEqual({ paths: ["app/.env.example"], skipped: 3 });
   });
 });
 

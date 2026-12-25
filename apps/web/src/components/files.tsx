@@ -1,6 +1,6 @@
 import { useT } from "@myrel/i18n/react";
 import { ApiError, codeLanguage, displayName, fileKind, formatFileSize, subtitleFor } from "@myrel/client";
-import type { Attachment, ProjectFile } from "@myrel/protocol";
+import { type Attachment, MAX_TEXT_FILE_SIZE, type ProjectFile } from "@myrel/protocol";
 import { useNavigate } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { Check, ChevronLeft, ChevronRight, Copy, Download, LoaderCircle, Maximize2, Paperclip, X } from "lucide-react";
@@ -150,13 +150,16 @@ function useFileContent({ projectId, path, contentType, local }: FileSource) {
     retry: local ? false : undefined,
   });
   const type = contentType ?? blob.data?.type ?? "";
-  const kind = fileKind(path, type);
   const data = blob.data;
+  const named = fileKind(path, type);
+  // Showing tens of megabytes of text would freeze the page; the file is offered as a download.
+  const tooLarge = !!data && data.size > MAX_TEXT_FILE_SIZE && TEXT_KINDS.has(named);
+  const kind = tooLarge ? "other" : named;
   // For <img>, <video> and <audio>; media stored with another type still plays: it gets its type
   // from the name. Links people can open or save use downloadUrl (see useMediaUrl).
   const url = useMediaUrl(data, path, type);
   const downloadUrl = useDownloadUrl(data);
-  return { blob, data, type, kind, url, downloadUrl };
+  return { blob, data, type, kind, tooLarge, url, downloadUrl };
 }
 
 function loadError(t: ReturnType<typeof useT>, error: unknown) {
@@ -209,7 +212,7 @@ export function FilePreview({
 }) {
   const t = useT();
   const relative = useRelativeTime();
-  const { blob, data, type, kind, url, downloadUrl } = useFileContent({ projectId, path, contentType: contentType ?? file?.contentType, local });
+  const { blob, data, type, kind, tooLarge, url, downloadUrl } = useFileContent({ projectId, path, contentType: contentType ?? file?.contentType, local });
   const members = useQuery({ ...membersQuery(projectId), enabled: !!file && file.updatedByKind === "user" });
   // The text stays on screen while a refetch (on window focus too) reads the file again: clearing it
   // first emptied the preview for a moment and its scroll went back to the top.
@@ -376,7 +379,7 @@ export function FilePreview({
           )}
           {data && (kind === "office" || kind === "other") && (
             <div className="mx-auto max-w-xl p-5">
-              <FileCard path={path} kind={kind} meta={meta} hint={kind === "office" ? t("files.officeHint") : t("files.noPreviewShort")} download={download} />
+              <FileCard path={path} kind={kind} meta={meta} hint={kind === "office" ? t("files.officeHint") : tooLarge ? t("files.noPreviewLarge") : t("files.noPreviewShort")} download={download} />
             </div>
           )}
         </div>

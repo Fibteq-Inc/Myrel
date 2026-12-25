@@ -7,6 +7,8 @@ import {
   CreateProjectInput,
   createId,
   PinProjectInput,
+  type ProjectNotify,
+  SetProjectNotifyInput,
   SetProjectCategoryInput,
   type Invite,
   type Member,
@@ -75,6 +77,7 @@ const projectColumns = {
   createdAt: projects.createdAt,
   pinnedAt: projectMembers.pinnedAt,
   categoryId: projectMembers.categoryId,
+  notify: projectMembers.notify,
   activeCount: projects.activeCount,
   waitingCount: projects.waitingCount,
   lastActivityAt: projects.lastActivityAt,
@@ -147,6 +150,7 @@ export const projectRoutes = new Hono<AppEnv>()
           createdAt,
           pinnedAt: null,
           categoryId: null,
+          notify: "all",
           activeCount: 0,
           waitingCount: 0,
           lastActivityAt: null,
@@ -173,6 +177,20 @@ export const projectRoutes = new Hono<AppEnv>()
         .where(and(eq(projectMembers.projectId, id), eq(projectMembers.userId, userId)));
     }
     return c.json({ project: { ...project, pinned: input.data.pinned } });
+  })
+  // Personal like the pin: what the caller is notified about in the project.
+  .put("/:id/notify", async (c) => {
+    const id = c.req.param("id");
+    const userId = c.get("user").id;
+    const input = SetProjectNotifyInput.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return c.json({ error: "invalid_input", issues: input.error.issues }, 400);
+    const project = await findMembership(c.env, id, userId);
+    if (!project) return c.json({ error: "not_found" }, 404);
+    await createDb(c.env.DB)
+      .update(projectMembers)
+      .set({ notify: input.data.notify })
+      .where(and(eq(projectMembers.projectId, id), eq(projectMembers.userId, userId)));
+    return c.json({ project: { ...project, notify: input.data.notify } });
   })
   // Personal like the pin: which of the caller's own categories the project sits in.
   .put("/:id/category", async (c) => {
@@ -1012,6 +1030,7 @@ function toProject(row: {
   createdAt: Date;
   pinnedAt: Date | null;
   categoryId: string | null;
+  notify: ProjectNotify;
   activeCount: number;
   waitingCount: number;
   lastActivityAt: Date | null;

@@ -8,14 +8,14 @@ import {
   type FileTreeNode,
   filterFileTree,
   findFolder,
+  folderUploadPaths,
   formatFileSize,
-  freePath,
   parentFolders,
   recentFiles,
   treeFiles,
 } from "@myrel/client";
 import { useI18n, useT } from "@myrel/i18n/react";
-import { MAX_FILE_SIZE, type ProjectFile, UPLOADS_FOLDER } from "@myrel/protocol";
+import { MAX_FILE_SIZE, MAX_FOLDER_UPLOAD, type ProjectFile, UPLOADS_FOLDER } from "@myrel/protocol";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ChevronRight,
@@ -26,6 +26,7 @@ import {
   Folder,
   FolderInput,
   FolderOpen,
+  FolderUp,
   LoaderCircle,
   MoreHorizontal,
   Pencil,
@@ -36,6 +37,7 @@ import {
 } from "lucide-react";
 import { type DragEvent, type KeyboardEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, filesQuery } from "../lib/api";
+import { droppedFiles, type PickedFile, pickedFiles } from "../lib/dropped-files";
 import { Button, cn, errorMessage, GhostButton, IconButton, Input, useRelativeTime } from "../lib/ui";
 import { FileIcon } from "./file-previews/file-icon";
 import { useMediaUrl } from "./file-previews/views";
@@ -50,6 +52,9 @@ const MIN_WIDTH = 220;
 const MAX_WIDTH = 560;
 /** Pictures larger than this get an icon in the folder grid, not a thumbnail (it would download them whole). */
 const THUMB_LIMIT = 4 * 1024 * 1024;
+/** Files uploaded side by side, and the rows shown for those still on their way. */
+const UPLOADS_AT_ONCE = 4;
+const UPLOAD_ROWS = 5;
 /** What a row being dragged inside the tree carries. */
 const DRAG_TYPE = "application/x-myrel-file";
 
@@ -93,10 +98,11 @@ export function ProjectFiles({ projectId, file, onOpen }: { projectId: string; f
   const [open, setOpen] = useState(() => readOpen(projectId));
   const [width, setWidth] = useState(() => Number(localStorage.getItem(WIDTH_KEY)) || 300);
   const [error, setError] = useState<string | null>(null);
-  const [uploading, setUploading] = useState<{ name: string; folder: string }[]>([]);
+  const [uploading, setUploading] = useState<string[]>([]);
   const [dialog, setDialog] = useState<{ mode: "rename" | "move"; path: string; isFolder: boolean } | null>(null);
   const search = useRef<HTMLInputElement>(null);
   const picker = useRef<HTMLInputElement>(null);
+  const folderPicker = useRef<HTMLInputElement>(null);
   const uploadTarget = useRef("");
 
   const tree = useMemo(() => buildFileTree(files), [files]);
@@ -159,32 +165,51 @@ export function ProjectFiles({ projectId, file, onOpen }: { projectId: string; f
   /** The folder an upload goes to: the selected one, else the open file's, else the top. */
   const currentFolder = folder ?? (file?.includes("/") ? file.slice(0, file.lastIndexOf("/")) : "");
 
-  async function upload(picked: File[], target: string) {
+  /** Uploads files, or folders with everything in them, into `target`; nothing already there is replaced. */
+  async function upload(picked: PickedFile[], target: string) {
     setError(null);
-    const taken = new Set(files.map((f) => f.path));
-    const tooBig = picked.filter((f) => f.size > MAX_FILE_SIZE);
-    if (tooBig.length) setError(t("files.tooLarge", { name: tooBig[0]!.name, max: formatFileSize(MAX_FILE_SIZE) }));
-    const ok = picked.filter((f) => f.size <= MAX_FILE_SIZE);
-    setUploading((u) => [...u, ...ok.map((f) => ({ name: f.name, folder: target }))]);
-    if (target) reveal(target);
-    let last: string | null = null;
-    for (const f of ok) {
-      const path = freePath(taken, target, f.name);
-      taken.add(path);
-      try {
-        await api.putFile(projectId, path, f);
-        last = path;
-      } catch (err) {
-        setError(errorMessage(err, t));
-      } finally {
-        setUploading((u) => {
-          const i = u.findIndex((x) => x.name === f.name && x.folder === target);
-          return i < 0 ? u : [...u.slice(0, i), ...u.slice(i + 1)];
-        });
-      }
+    const { files: placed, skipped } = folderUploadPaths(new Set(files.map((f) => f.path)), target, picked);
+    if (placed.length > MAX_FOLDER_UPLOAD) {
+      return setError(t("files.tooMany", { count: String(placed.length), max: String(MAX_FOLDER_UPLOAD) }));
     }
+    const tooBig = placed.filter(({ item }) => item.file.size > MAX_FILE_SIZE);
+    const notes: string[] = [];
+    if (tooBig.length === 1) notes.push(t("files.tooLarge", { name: tooBig[0]!.item.file.name, max: formatFileSize(MAX_FILE_SIZE) }));
+    if (tooBig.length > 1) notes.push(t("files.tooLargeMany", { count: String(tooBig.length), max: formatFileSize(MAX_FILE_SIZE) }));
+    if (skipped) notes.push(t("files.leftOut", { count: String(skipped) }));
+    const ok = placed.filter(({ item }) => item.file.size <= MAX_FILE_SIZE);
+    const waiting = ok.map(({ path }) => path);
+    setUploading((u) => [...u, ...waiting]);
+    if (target) reveal(target);
+    const queue = [...ok];
+    let failed = 0;
+    let why = "";
+    let full = false;
+    const work = async () => {
+      for (let next = queue.shift(); next; next = queue.shift()) {
+        const { item, path } = next;
+        try {
+          await api.putFile(projectId, path, item.file);
+        } catch (err) {
+          failed++;
+          why = errorMessage(err, t);
+          // Out of storage, or not allowed to upload: the rest would be refused too.
+          if (err instanceof ApiError && (err.status === 402 || err.status === 403)) {
+            full = true;
+            failed += queue.length;
+            queue.length = 0;
+          }
+        } finally {
+          setUploading((u) => u.filter((p) => p !== path));
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: UPLOADS_AT_ONCE }, work));
+    if (full) setUploading((u) => u.filter((p) => !waiting.includes(p)));
+    if (failed) notes.unshift(ok.length === 1 ? why : t("files.uploadFailed", { failed: String(failed), count: String(ok.length), reason: why }));
+    if (notes.length) setError(notes.join(" "));
     await refresh();
-    if (ok.length === 1 && last) openFile(last);
+    if (ok.length === 1 && !failed) openFile(ok[0]!.path);
   }
 
   async function remove(path: string, isFolder: boolean) {
@@ -249,15 +274,15 @@ export function ProjectFiles({ projectId, file, onOpen }: { projectId: string; f
     }
   }
 
+  const pickInto = (target: string, what: "files" | "folder") => {
+    uploadTarget.current = target;
+    (what === "folder" ? folderPicker : picker).current?.click();
+  };
   const actions = (path: string, isFolder: boolean): RowActions => ({
     download: isFolder ? undefined : () => void download(path),
     copyPath: () => void navigator.clipboard?.writeText(isFolder ? `${path}/` : path).catch(() => undefined),
-    upload: isFolder
-      ? () => {
-          uploadTarget.current = path;
-          picker.current?.click();
-        }
-      : undefined,
+    upload: isFolder ? () => pickInto(path, "files") : undefined,
+    uploadFolder: isFolder ? () => pickInto(path, "folder") : undefined,
     rename: () => setDialog({ mode: "rename", path, isFolder }),
     move: () => setDialog({ mode: "move", path, isFolder }),
     remove: () => remove(path, isFolder),
@@ -337,18 +362,23 @@ export function ProjectFiles({ projectId, file, onOpen }: { projectId: string; f
                 <kbd className="hidden flex-none rounded border border-edge px-1 font-mono text-[10.5px] sm:inline">/</kbd>
               )}
             </label>
-            <IconButton
-              type="button"
-              onClick={() => {
-                uploadTarget.current = currentFolder;
-                picker.current?.click();
-              }}
-              aria-label={currentFolder ? t("files.uploadTo", { folder: currentFolder }) : t("knowledge.upload")}
-              title={currentFolder ? t("files.uploadTo", { folder: currentFolder }) : t("knowledge.upload")}
-              className="size-8 border border-edge"
+            <Menu
+              label={currentFolder ? t("files.uploadTo", { folder: currentFolder }) : t("knowledge.upload")}
+              align="end"
+              className="inline-flex size-8 flex-none items-center justify-center rounded-lg border border-edge text-muted hover:bg-hover hover:text-fg"
+              trigger={<Upload size={15} aria-hidden="true" />}
             >
-              <Upload size={15} />
-            </IconButton>
+              {(close) => (
+                <>
+                  <MenuItem icon={<Upload size={15} />} onSelect={() => (close(), pickInto(currentFolder, "files"))}>
+                    {t("files.uploadFiles")}
+                  </MenuItem>
+                  <MenuItem icon={<FolderUp size={15} />} onSelect={() => (close(), pickInto(currentFolder, "folder"))}>
+                    {t("files.uploadFolder")}
+                  </MenuItem>
+                </>
+              )}
+            </Menu>
             <IconButton type="button" onClick={() => updateOpen((next) => next.clear())} aria-label={t("files.collapseAll")} title={t("files.collapseAll")} className="size-8">
               <ChevronsDownUp size={15} />
             </IconButton>
@@ -358,7 +388,22 @@ export function ProjectFiles({ projectId, file, onOpen }: { projectId: string; f
               multiple
               hidden
               onChange={(e) => {
-                const picked = [...(e.target.files ?? [])];
+                const picked = pickedFiles(e.target.files ?? []);
+                e.target.value = "";
+                if (picked.length) void upload(picked, uploadTarget.current);
+              }}
+            />
+            <input
+              ref={(el) => {
+                folderPicker.current = el;
+                // Not in React's types: lets the picker choose a whole folder.
+                el?.setAttribute("webkitdirectory", "");
+              }}
+              type="file"
+              multiple
+              hidden
+              onChange={(e) => {
+                const picked = pickedFiles(e.target.files ?? []);
                 e.target.value = "";
                 if (picked.length) void upload(picked, uploadTarget.current);
               }}
@@ -434,6 +479,7 @@ type RowActions = {
   download?: () => void;
   copyPath: () => void;
   upload?: () => void;
+  uploadFolder?: () => void;
   rename: () => void;
   move: () => void;
   remove: () => Promise<void>;
@@ -464,6 +510,11 @@ function RowMenu({ label, actions, className = "" }: { label: string; actions: R
             {actions.upload && (
               <MenuItem icon={<Upload size={15} />} onSelect={run(actions.upload)}>
                 {t("files.uploadHere")}
+              </MenuItem>
+            )}
+            {actions.uploadFolder && (
+              <MenuItem icon={<FolderUp size={15} />} onSelect={run(actions.uploadFolder)}>
+                {t("files.uploadFolderHere")}
               </MenuItem>
             )}
             <MenuItem icon={<Copy size={15} />} onSelect={run(actions.copyPath)}>
@@ -531,12 +582,12 @@ function FileTree({
   query: string;
   open: Set<string>;
   selected: Selection;
-  uploading: { name: string; folder: string }[];
+  uploading: string[];
   empty: boolean;
   onToggle: (path: string, to?: boolean) => void;
   onFile: (path: string) => void;
   onFolder: (path: string) => void;
-  onUpload: (files: File[], folder: string) => Promise<void>;
+  onUpload: (files: PickedFile[], folder: string) => Promise<void>;
   onMove: (from: string, to: string) => Promise<string | null>;
   onError: (message: string) => void;
   actions: (path: string, isFolder: boolean) => RowActions;
@@ -636,8 +687,12 @@ function FileTree({
       if (to !== moved && !target.startsWith(`${moved}/`) && target !== moved) void onMove(moved, to).then((why) => why && onError(why));
       return;
     }
-    const picked = [...e.dataTransfer.files];
-    if (picked.length) void onUpload(picked, target);
+    void droppedFiles(e.dataTransfer).then(
+      (picked) => {
+        if (picked.length) void onUpload(picked, target);
+      },
+      () => onError(t("files.dropFailed")),
+    );
   };
 
   const tabStop = focused && rows.some((r) => r.node.path === focused) ? focused : (selected?.path ?? rows[0]?.node.path);
@@ -657,12 +712,13 @@ function FileTree({
       {!empty && !root && <p className="px-3 py-8 text-center text-[13px] text-subtle">{t("files.noMatch", { query })}</p>}
       {uploading.length > 0 && (
         <ul className="mb-1">
-          {uploading.map((u, i) => (
-            <li key={i} className="flex h-7 items-center gap-2 px-2 text-subtle">
+          {uploading.slice(0, UPLOAD_ROWS).map((path) => (
+            <li key={path} className="flex h-7 items-center gap-2 px-2 text-subtle">
               <LoaderCircle size={14} className="flex-none animate-spin" aria-hidden="true" />
-              <span className="truncate">{u.folder ? `${u.folder}/${u.name}` : u.name}</span>
+              <span className="truncate">{path}</span>
             </li>
           ))}
+          {uploading.length > UPLOAD_ROWS && <li className="px-2 pl-7.5 text-subtle">{t("files.uploadingMore", { count: String(uploading.length - UPLOAD_ROWS) })}</li>}
         </ul>
       )}
       {rows.map(({ node, depth }) => {

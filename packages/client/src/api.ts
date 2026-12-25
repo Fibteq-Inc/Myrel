@@ -47,6 +47,7 @@ import type {
   MemoryUpkeepState,
   Message,
   Project,
+  ProjectNotify,
   ProjectCategory,
   ProjectFile,
   ProjectRepo,
@@ -404,6 +405,11 @@ export class ApiClient {
   /** Pins or unpins the project for the signed-in person only. */
   async pinProject(id: string, pinned: boolean) {
     return (await this.request<{ project: Project }>(`${projectPath(id)}/pin`, { method: "PUT", body: { pinned } })).project;
+  }
+
+  /** What the signed-in person is notified about in the project. */
+  async setProjectNotify(id: string, notify: ProjectNotify) {
+    return (await this.request<{ project: Project }>(`${projectPath(id)}/notify`, { method: "PUT", body: { notify } })).project;
   }
 
   /** Puts the project in one of the signed-in person's own categories, or in none. */
