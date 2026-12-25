@@ -1,5 +1,6 @@
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute, Outlet, retainSearchParams, useMatches } from "@tanstack/react-router";
+import { ArchivedBanner } from "../../../components/project-archive";
 import { ProjectSettingsDialogProvider } from "../../../components/project-settings-dialog";
 import { ProjectTabPanel } from "../../../components/project-tabs";
 import { PROJECT_SEARCH_KEYS, validateProjectSearch } from "../../../components/project-view";
@@ -29,6 +30,7 @@ function ProjectLayout() {
         <ThreadPanelProvider>
           <div className="flex min-w-0 flex-1 flex-col">
             <ProjectHeader />
+            <ArchivedBanner project={project} />
             <div className="flex min-h-0 flex-1">
               <TabWithPanel me={user.id} threadOpen={threadOpen} />
             </div>

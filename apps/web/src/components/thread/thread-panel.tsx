@@ -604,39 +604,42 @@ function Conversation({
             {target}
           </p>
         )}
-        <Composer
-          key={thread.id}
-          placeholder={t("thread.placeholder")}
-          draftKey={draftKey(project.id, thread.id)}
-          onSend={(body, attachments) => send(body, thread.id, attachments)}
-          onUpload={(file) => api.upload(project.id, file.name, file)}
-          tools={
-            <>
-              <ThreadSettingsPicker
-                project={project}
-                pickable={pickable}
-                workspaces={ownWorkspaces}
-                placeable={placeable}
-                thread={thread}
-                onRunner={(runnerId) => emit({ type: "thread.runner", threadId: thread.id, runnerId })}
-                onCli={(cli, account) => emit({ type: "thread.cli", threadId: thread.id, cli, ...(account && { account }) })}
-                onModel={(pick) => emit({ type: "thread.model", threadId: thread.id, ...pick })}
-              />
-              {prompt && <ContextPicker prompt={prompt} />}
-              <ThreadStatsPicker
-                projectId={project.id}
-                threadId={thread.id}
-                messages={messages}
-                complete={!held.hasEarlier}
-                version={JSON.stringify(thread.summary?.usage ?? null)}
-                thread={thread}
-                merged={pullRequests.filter((pr) => pr.state === "merged").length}
-                onBudget={(budget) => emit({ type: "thread.budget", threadId: thread.id, budget })}
-                onDetails={onUsage}
-              />
-            </>
-          }
-        />
+        {/* Archived: read-only, as the banner at the top says. */}
+        {!project.archivedAt && (
+          <Composer
+            key={thread.id}
+            placeholder={t("thread.placeholder")}
+            draftKey={draftKey(project.id, thread.id)}
+            onSend={(body, attachments) => send(body, thread.id, attachments)}
+            onUpload={(file) => api.upload(project.id, file.name, file)}
+            tools={
+              <>
+                <ThreadSettingsPicker
+                  project={project}
+                  pickable={pickable}
+                  workspaces={ownWorkspaces}
+                  placeable={placeable}
+                  thread={thread}
+                  onRunner={(runnerId) => emit({ type: "thread.runner", threadId: thread.id, runnerId })}
+                  onCli={(cli, account) => emit({ type: "thread.cli", threadId: thread.id, cli, ...(account && { account }) })}
+                  onModel={(pick) => emit({ type: "thread.model", threadId: thread.id, ...pick })}
+                />
+                {prompt && <ContextPicker prompt={prompt} />}
+                <ThreadStatsPicker
+                  projectId={project.id}
+                  threadId={thread.id}
+                  messages={messages}
+                  complete={!held.hasEarlier}
+                  version={JSON.stringify(thread.summary?.usage ?? null)}
+                  thread={thread}
+                  merged={pullRequests.filter((pr) => pr.state === "merged").length}
+                  onBudget={(budget) => emit({ type: "thread.budget", threadId: thread.id, budget })}
+                  onDetails={onUsage}
+                />
+              </>
+            }
+          />
+        )}
       </div>
     </section>
   );

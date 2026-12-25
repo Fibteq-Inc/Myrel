@@ -360,6 +360,40 @@ function LookPicker({
   );
 }
 
+/** Owners and admins: archives the project (reversible), or restores an archived one, as on the web. */
+export function ArchiveProject({ project }: { project: Project }) {
+  const t = useT();
+  const styles = useStyles();
+  const { api, server } = useSession();
+  const queryClient = useQueryClient();
+  const archived = !!project.archivedAt;
+  const archive = useMutation({
+    mutationFn: (next: boolean) => api.archiveProject(project.id, next),
+    onSuccess: async (saved) => {
+      queryClient.setQueryData(["projects", server, project.id], saved);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["projects", server], exact: true }),
+        queryClient.invalidateQueries({ queryKey: ["projects", server, "archived"] }),
+      ]);
+    },
+  });
+  const press = () => {
+    if (archived) return archive.mutate(false);
+    Alert.alert(t("archiveProject.confirmTitle", { name: project.name }), t("archiveProject.confirmBody"), [
+      { text: t("common.cancel"), style: "cancel" },
+      { text: t("archiveProject.button"), onPress: () => archive.mutate(true) },
+    ]);
+  };
+  return (
+    <Section title={t("archiveProject.title")} hint={t(archived ? "archiveProject.restoreDescription" : "archiveProject.description")}>
+      {archive.error && <Notice tone="bad">{errorMessage(archive.error, t("common.error"))}</Notice>}
+      <Button variant="ghost" pending={archive.isPending} onPress={press} style={styles.archive}>
+        {t(archived ? "archiveProject.restore" : "archiveProject.button")}
+      </Button>
+    </Section>
+  );
+}
+
 /** Owners only: deletes the project for everyone after typing its name, as on the web. */
 export function DeleteProject({ projectId, name }: { projectId: string; name: string }) {
   const t = useT();
@@ -445,6 +479,7 @@ const useStyles = makeStyles((colors) =>
     letter: { fontSize: 15, fontWeight: "600" },
     danger: { color: colors.bad, fontSize: 15 },
     deleteRow: { paddingVertical: 8 },
+    archive: { alignSelf: "flex-start" },
     more: { color: colors.accent, fontSize: 14 },
   }),
 );

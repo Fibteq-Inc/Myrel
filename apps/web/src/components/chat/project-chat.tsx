@@ -148,7 +148,8 @@ export function ProjectChat({ me, className = "" }: { me: string; className?: st
       </ScrollToEnd>
 
       <div className="mx-auto w-full max-w-[808px]">
-        {goalForm ? (
+        {/* Archived: read-only, as the banner above says. */}
+        {project.archivedAt ? null : goalForm ? (
           <GoalForm
             projectId={project.id}
             initialText={goalForm.text}

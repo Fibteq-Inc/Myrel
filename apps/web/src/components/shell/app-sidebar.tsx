@@ -29,6 +29,7 @@ import { type OrgScope, scopeOf, useOrgScope } from "../../lib/org-scope";
 import { otherKey, setFolded, useCategoryActions, useFolded, useProjectCategories } from "../../lib/project-categories";
 import { cn, errorMessage, MyrelMark, UserAvatar } from "../../lib/ui";
 import { NotificationBell } from "../notifications";
+import { SidebarArchived } from "../project-archive";
 import { ProjectBadge } from "../project-badge";
 import { PinButton, usePinProject } from "../project-pin";
 import { Menu, MenuItem, MenuLabel, MenuSeparator } from "../ui/menu";
@@ -323,6 +324,7 @@ function SidebarProjects({ pathname }: { pathname: string }) {
                 </CategorySection>
               );
             })}
+        <SidebarArchived current={current} />
       </ul>
     </section>
   );
