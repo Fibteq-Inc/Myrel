@@ -1,7 +1,7 @@
 import type { Project, ProjectSettings, ProjectWorkspace, Runner, ServerToRunner, Task } from "@myrel/protocol";
 import { MAX_TASK_TEXT, OWN_ACCOUNT, RUNNER_PROTOCOL_VERSION } from "@myrel/protocol";
 import { getAgentByName } from "agents";
-import { env } from "cloudflare:test";
+import { env, runInDurableObject } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { UNCHANGED_NOTE } from "../src/agents/harness-agent";
 import { afterEach, describe, expect, it } from "vitest";
@@ -1465,6 +1465,110 @@ describe("local workspace", () => {
     await new Promise((r) => setTimeout(r, 200));
     expect(runnerSide.frames.some((f) => f.type === "task.start")).toBe(false);
     runnerSide.ws.close();
+  });
+
+  describe("a CLI's usage limit", () => {
+    type Start = Extract<ServerToRunner, { type: "task.start" }>;
+    const HOUR = 60 * 60 * 1000;
+
+    /** A thread whose turn just stopped at Claude Code's session limit, which resets at `resetsAt`. */
+    async function limitedThread(options: { settings?: object; status?: string } = {}) {
+      const user = await signUp();
+      const { runner, token } = await pair(user);
+      const side = await connectRunner(token, ["cancel", "agent"]);
+      await until(async () => (await listRunners(user))[0]?.folders.length, "hello");
+      const project = await createProject(user);
+      await api(`/api/projects/${project.id}/workspace`, {
+        method: "PUT",
+        token: user,
+        body: JSON.stringify({ runnerId: runner.id, path: "/Users/ismail/code/myrel", cli: "claude" }),
+      });
+      if (options.settings) await api(`/api/projects/${project.id}/settings`, { method: "PATCH", token: user, body: JSON.stringify(options.settings) });
+      const { projectAgent, threadAgent, thread, author } = await startThread(project.id, user);
+      const starts = () => side.frames.filter((f): f is Start => f.type === "task.start");
+      const bodies = async () => ((await projectAgent.getThreadContext(thread.id))?.messages ?? []).map((m) => m.body);
+      const resetsAt = new Date(Date.now() + 3 * HOUR).toISOString();
+      const first = await until(() => starts()[0], "task.start");
+      /** The turn ends the way the runner reports it: a hello with the new limits, then the failure. */
+      const hitLimit = (taskId: string) => {
+        const limits = { status: options.status ?? "limited", windows: [{ kind: "session", usedPercent: 100, resetsAt }], at: new Date().toISOString() };
+        side.send({
+          type: "hello",
+          protocol: RUNNER_PROTOCOL_VERSION,
+          version: "0.1.0",
+          hostname: "mbp",
+          platform: "darwin",
+          folders: [{ path: "/Users/ismail/code/myrel", name: "myrel" }],
+          clis: [{ id: "claude", version: "2.1.0", limits }],
+          features: ["cancel", "agent"],
+          running: [taskId],
+        });
+        side.send({ type: "task.done", taskId, ok: false, result: "You've hit your session limit" });
+      };
+      side.send({ type: "task.progress", taskId: first.taskId, text: "Bash: pnpm test" });
+      await until(async () => (await threadAgent.getTasks())[0]?.log.some((l) => l.text.includes("pnpm test")), "progress");
+      hitLimit(first.taskId);
+      return { user, project, side, projectAgent, threadAgent, thread, author, starts, bodies, resetsAt, first, hitLimit };
+    }
+
+    it("waits for the reset and then continues where the turn stopped", { timeout: 30_000 }, async () => {
+      const t = await limitedThread();
+      await until(async () => (await t.bodies()).some((b) => b.includes("reached its usage limit")), "the line");
+      const waiting = await until(async () => {
+        const now = await t.projectAgent.getThread(t.thread.id);
+        return now?.resumesAt ? now : null;
+      }, "resumesAt");
+      expect(waiting.status).toBe("working");
+      expect(Date.parse(waiting.resumesAt!)).toBeGreaterThan(Date.parse(t.resetsAt));
+      expect((await t.bodies()).some((b) => b.includes("You've hit your session limit"))).toBe(false);
+      expect(await t.threadAgent.turnState()).toBe("queued");
+
+      // News that is nobody's message waits with it instead of failing at the same limit.
+      await t.threadAgent.threadTurn();
+      expect(t.starts()).toHaveLength(1);
+
+      await runInDurableObject(t.threadAgent as unknown as DurableObjectStub, (_agent, state) => {
+        const row = [...state.storage.sql.exec("SELECT value FROM meta WHERE key = 'resume_pending'")][0]!;
+        const wait = JSON.parse(row.value as string);
+        state.storage.sql.exec("UPDATE meta SET value = ? WHERE key = 'resume_pending'", JSON.stringify({ ...wait, at: new Date(Date.now() - 1000).toISOString() }));
+      });
+      // An older wait's schedule is not this one's.
+      await t.threadAgent.resumeAfterLimit({ taskId: "task_other" });
+      expect(t.starts()).toHaveLength(1);
+      await t.threadAgent.resumeAfterLimit({ taskId: t.first.taskId });
+      const second = await until(() => t.starts()[1], "the continued turn");
+      expect(second.prompt).toContain("Your last run stopped at the CLI's usage limit");
+      expect(second.prompt).toContain("Bash: pnpm test");
+      expect((await t.projectAgent.getThread(t.thread.id))?.resumesAt).toBeNull();
+      t.side.ws.close();
+    });
+
+    it("starts at once when someone writes, and Stop ends the wait", { timeout: 30_000 }, async () => {
+      const t = await limitedThread();
+      await until(async () => (await t.projectAgent.getThread(t.thread.id))?.resumesAt, "resumesAt");
+      const chat = await openChat(t.project.id, t.user);
+      chat.send(JSON.stringify({ type: "message.send", threadId: t.thread.id, body: "Go on now" }));
+      const second = await until(() => t.starts()[1], "the person's turn");
+      t.hitLimit(second.taskId);
+      await until(async () => (await t.projectAgent.getThread(t.thread.id))?.resumesAt, "the second wait");
+      const res = await api(`/api/projects/${t.project.id}/threads/${t.thread.id}/stop`, { method: "POST", token: t.user });
+      expect(res.status).toBe(200);
+      expect(await t.projectAgent.getThread(t.thread.id)).toMatchObject({ status: "review_ready", resumesAt: null });
+      await t.threadAgent.resumeAfterLimit({ taskId: second.taskId });
+      await new Promise((r) => setTimeout(r, 200));
+      expect(t.starts()).toHaveLength(2);
+      chat.close();
+      t.side.ws.close();
+    });
+
+    it("fails as before when the project turned it off, or for another reason than the limit", { timeout: 30_000 }, async () => {
+      for (const options of [{ settings: { resumeAfterLimit: false } }, { status: "ok" }]) {
+        const t = await limitedThread(options);
+        await until(async () => (await t.projectAgent.getThread(t.thread.id))?.status === "failed", "failed");
+        expect((await t.projectAgent.getThread(t.thread.id))?.resumesAt).toBeNull();
+        t.side.ws.close();
+      }
+    });
   });
 
   it("does not continue on its own when the computer keeps disconnecting", { timeout: 30_000 }, async () => {

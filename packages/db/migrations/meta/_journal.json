@@ -470,6 +470,13 @@
       "when": 1797414861206,
       "tag": "0066_open_cards",
       "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "6",
+      "when": 1798188379318,
+      "tag": "0067_resume_after_limit",
+      "breakpoints": true
     }
   ]
 }

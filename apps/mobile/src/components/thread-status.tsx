@@ -1,16 +1,17 @@
-import { parseChecklist } from "@myrel/client";
+import { limitResumesAt, parseChecklist, resumeTime } from "@myrel/client";
 import type { MessageKey } from "@myrel/i18n";
 import type { Thread, ThreadCloseReason } from "@myrel/protocol";
 import { useT } from "@myrel/i18n/react";
-import { CircleAlert, CircleCheck, CircleDot, CircleMinus, CirclePause } from "lucide-react-native";
+import { CircleAlert, CircleCheck, CircleDot, CircleMinus, CirclePause, Clock } from "lucide-react-native";
 import { Text, View } from "react-native";
 import { type Colors, useColors } from "../theme";
 import { Spinner } from "./ui";
 
-type StatusKey = "working" | "blocked" | "review_ready" | "replied" | "done" | "failed" | "closed";
+type StatusKey = "working" | "limited" | "blocked" | "review_ready" | "replied" | "done" | "failed" | "closed";
 
 const STATUS: Record<StatusKey, { label: MessageKey; color: keyof Colors }> = {
   working: { label: "status.working", color: "subtle" },
+  limited: { label: "status.limited", color: "subtle" },
   blocked: { label: "status.reviewReady", color: "warn" },
   review_ready: { label: "status.reviewReady", color: "warn" },
   replied: { label: "status.replied", color: "subtle" },
@@ -29,20 +30,23 @@ const CLOSED: Record<ThreadCloseReason, MessageKey> = {
 function statusKey(thread: Thread): StatusKey {
   if (thread.closeReason) return "closed";
   if (thread.resolved) return "done";
+  if (limitResumesAt(thread)) return "limited";
   return thread.status === "review_ready" && !thread.needs ? "replied" : thread.status;
 }
 
-type Translate = (key: MessageKey) => string;
+type Translate = (key: MessageKey, values?: { time: string }) => string;
 
 /** The thread's state in a few words, plus the color it reads in. */
 export function threadStatus(thread: Thread, t: Translate, colors: Colors) {
   const s = STATUS[statusKey(thread)];
+  const resumes = limitResumesAt(thread);
+  if (resumes) return { label: t("status.limited", { time: resumeTime(resumes) }), color: colors[s.color] };
   return { label: t(thread.closeReason ? CLOSED[thread.closeReason] : s.label), color: colors[s.color] };
 }
 
 /** What the thread is doing right now: its active checklist step, else its status. */
 export function threadActivity(thread: Thread, t: Translate, colors: Colors) {
-  if (thread.status === "working" && !thread.resolved && thread.statusText) {
+  if (thread.status === "working" && !thread.resolved && !thread.resumesAt && thread.statusText) {
     const step = parseChecklist(thread.statusText).items.find((i) => i.state === "active")?.text;
     if (step) return { label: step, color: colors.muted };
   }
@@ -54,6 +58,8 @@ export function ThreadStatusIcon({ thread, size = 16 }: { thread: Thread; size?:
   switch (statusKey(thread)) {
     case "working":
       return <Spinner size={size} />;
+    case "limited":
+      return <Clock size={size} color={colors.subtle} />;
     case "blocked":
       return <CirclePause size={size} color={colors.warn} />;
     case "review_ready":

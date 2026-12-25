@@ -1,0 +1,1 @@
+ALTER TABLE `projects` ADD `resume_after_limit` integer DEFAULT true NOT NULL;

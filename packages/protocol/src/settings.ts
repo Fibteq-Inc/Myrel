@@ -315,6 +315,11 @@ export const ProjectSettings = z.object({
    * person who set it named another; the goal ends once it is used up. Null: off, the default.
    */
   goalBudget: UsageBudget.nullable().catch(null).default(null),
+  /**
+   * A thread whose CLI stops at its subscription's usage limit continues on its own once the limit resets.
+   * On by default. Older servers never send it.
+   */
+  resumeAfterLimit: z.boolean().default(true),
 });
 export type ProjectSettings = z.infer<typeof ProjectSettings>;
 
@@ -343,6 +348,7 @@ export const UpdateProjectSettingsInput = z.object({
   /** Null turns it off; a budget with neither part set counts as off too. */
   threadBudget: UsageBudget.nullable().optional(),
   goalBudget: UsageBudget.nullable().optional(),
+  resumeAfterLimit: z.boolean().optional(),
 });
 export type UpdateProjectSettingsInput = z.infer<typeof UpdateProjectSettingsInput>;
 

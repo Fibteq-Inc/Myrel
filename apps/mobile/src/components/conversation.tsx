@@ -36,6 +36,7 @@ export function Conversation({
   threadId,
   working,
   workingCli,
+  waits,
   placeholder,
   onSend,
   onPick,
@@ -70,6 +71,8 @@ export function Conversation({
   working: string | null;
   /** The CLI doing a thread's work, shown by its mark on the working line. */
   workingCli?: string | null;
+  /** Nothing runs now: `working` says what the work waits for (a usage limit's reset). */
+  waits?: boolean;
   placeholder: string;
   /** `attachments` are paths of files the composer uploaded. */
   onSend: (body: string, attachments?: string[]) => void;
@@ -229,7 +232,7 @@ export function Conversation({
             onViewableItemsChanged={waiting.onViewableItemsChanged}
             viewabilityConfig={VIEWABLE}
             onScrollToIndexFailed={waiting.onScrollToIndexFailed}
-            ListHeaderComponent={working ? <Thinking label={working} cli={workingCli} onStop={onStop} /> : undefined}
+            ListHeaderComponent={working ? <Thinking label={working} cli={workingCli} waits={waits} onStop={onStop} /> : undefined}
             // Inverted: the end of the list is its top, the oldest message held.
             onEndReached={loadEarlier}
             onEndReachedThreshold={0.5}
