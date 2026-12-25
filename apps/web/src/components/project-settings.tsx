@@ -7,6 +7,8 @@ import {
   DEFAULT_GOAL_BUDGET,
   DEFAULT_THREAD_BUDGET,
   type InviteRole,
+  type Project,
+  ProjectNotify,
   type ProjectRole,
   type ProviderId,
   type UsageBudget,
@@ -126,6 +128,7 @@ export function ProjectSettings({
           {tab === "general" && (
             <>
               <GeneralTab projectId={projectId} canManage={canManage} />
+              <NotifySetting project={project} />
               {project.role === "owner" && !project.organizationId && <MoveToOrg project={project} />}
               {project.role === "owner" && <DangerZone projectId={projectId} name={project.name} />}
             </>
@@ -289,6 +292,37 @@ function GeneralTab({ projectId, canManage }: { projectId: string; canManage: bo
       />
       <p className="text-xs text-subtle">{t("projectSettings.lookDescription")}</p>
       <SaveState save={save} />
+    </Section>
+  );
+}
+
+/** What the signed-in member hears about in this project: their own choice, not the project's. */
+function NotifySetting({ project }: { project: Project }) {
+  const t = useT();
+  const queryClient = useQueryClient();
+  const save = useMutation({
+    mutationFn: (notify: ProjectNotify) => api.setProjectNotify(project.id, notify),
+    onSuccess: (next) => queryClient.setQueryData<Project>(projectQuery(project.id).queryKey, (p) => p && { ...p, notify: next.notify }),
+  });
+  // A server from before this setting notifies everyone.
+  if (!project.notify) return null;
+  const value = save.isPending ? save.variables : project.notify;
+  return (
+    <Section title={t("projectNotify.title")} description={t("projectNotify.description")}>
+      <Select
+        aria-label={t("projectNotify.title")}
+        value={value}
+        disabled={save.isPending}
+        onChange={(e) => save.mutate(ProjectNotify.parse(e.target.value))}
+      >
+        {ProjectNotify.options.map((option) => (
+          <option key={option} value={option}>
+            {t(`projectNotify.${option}`)}
+          </option>
+        ))}
+      </Select>
+      <p className="text-xs text-subtle">{t(`projectNotify.${value}Hint`)}</p>
+      {save.error && <p className="text-[13px] text-bad">{errorMessage(save.error, t)}</p>}
     </Section>
   );
 }

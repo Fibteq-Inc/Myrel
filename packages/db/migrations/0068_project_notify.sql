@@ -1,0 +1,1 @@
+ALTER TABLE `project_members` ADD `notify` text DEFAULT 'all' NOT NULL;

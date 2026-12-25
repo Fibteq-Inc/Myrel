@@ -251,6 +251,57 @@ export function freePath(taken: ReadonlySet<string>, folder: string, name: strin
   }
 }
 
+/** Left out of a folder upload: version control, installed packages and what operating systems leave behind. */
+const NOT_UPLOADED = new Set([".git", "node_modules", "__MACOSX", ".DS_Store", "Thumbs.db", "desktop.ini"]);
+
+/**
+ * Where the files of an uploaded folder go. `items` carry their path from the picked folder down
+ * (`docs/a/b.md`). A folder whose name is taken comes in next to the old one as `docs (2)`, so
+ * nothing already there is replaced; loose files get a free name the same way.
+ */
+export function folderUploadPaths<T extends { path: string }>(
+  taken: ReadonlySet<string>,
+  target: string,
+  items: T[],
+): { files: { item: T; path: string }[]; skipped: number } {
+  const used = new Set<string>();
+  for (const path of taken) for (const p of [...parentFolders(path), path]) used.add(p);
+  const roots = new Map<string, string>();
+  const files: { item: T; path: string }[] = [];
+  let skipped = 0;
+  for (const item of items) {
+    const segments = item.path.split("/").filter(Boolean);
+    if (!segments.length || segments.some((s) => NOT_UPLOADED.has(s))) {
+      skipped++;
+      continue;
+    }
+    if (segments.length === 1) {
+      const path = freePath(used, target, segments[0]!);
+      used.add(path);
+      files.push({ item, path });
+      continue;
+    }
+    const [root, ...rest] = segments as [string, ...string[]];
+    let to = roots.get(root);
+    if (to === undefined) {
+      to = freeFolder(used, target, root);
+      roots.set(root, to);
+      used.add(to);
+    }
+    files.push({ item, path: `${to}/${rest.join("/")}` });
+  }
+  return { files, skipped };
+}
+
+/** Like freePath, but the number goes after the whole name: a folder's dot starts no extension. */
+function freeFolder(used: ReadonlySet<string>, target: string, name: string): string {
+  const base = target ? `${target}/${name}` : name;
+  for (let i = 1; ; i++) {
+    const candidate = i === 1 ? base : `${base} (${i})`;
+    if (!used.has(candidate)) return candidate;
+  }
+}
+
 /** A subtitle file next to a video with the same base name (`clip.mp4` → `clip.vtt` or `clip.srt`). */
 export function subtitleFor(videoPath: string, paths: Iterable<string>): string | undefined {
   const base = videoPath.replace(/\.[^./]+$/, "");
