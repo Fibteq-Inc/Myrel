@@ -1,5 +1,5 @@
 import { useT } from "@myrel/i18n/react";
-import { MAX_REPORT_NOTE, type Message, ReportReason, type ReportTarget } from "@myrel/protocol";
+import { MAX_REPORT_NOTE, type Message, ReportReason, type ReportTarget, threadSuggestionsText } from "@myrel/protocol";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import * as Clipboard from "expo-clipboard";
 import { Ban, CircleCheck, Copy, Flag, TextSelect } from "lucide-react-native";
@@ -84,7 +84,7 @@ export function MessageSheet({
               icon={Copy}
               title={t("common.copy")}
               onPress={() => {
-                void Clipboard.setStringAsync(message.body);
+                void Clipboard.setStringAsync(threadSuggestionsText(message.body) ?? message.body);
                 onClose();
               }}
             />

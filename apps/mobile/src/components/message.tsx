@@ -7,6 +7,7 @@ import {
   parseConnectorInput,
   parseConnectorSuggestion,
   parseResearch,
+  parseThreadSuggestions,
   parseVisualCheck,
   type Reaction,
 } from "@myrel/protocol";
@@ -26,6 +27,7 @@ import { MessageStatsLine } from "./message-stats";
 import { QueuedLine } from "./queued-line";
 import { RelayNote } from "./relay-note";
 import { StopButton } from "./stop-button";
+import { ThreadSuggestionsCard } from "./thread-suggestions-card";
 import { ConnectorInputCard } from "./connector-input-card";
 import { ResearchCard } from "./research-card";
 import { VisualCheckCard } from "./visual-check-card";
@@ -106,6 +108,7 @@ export function MessageView({
     const check = message.threadId && !suggestion ? parseVisualCheck(message.body) : null;
     const research = message.threadId && !suggestion && !check ? parseResearch(message.body) : null;
     const input = message.threadId && !suggestion && !check && !research ? parseConnectorInput(message.body) : null;
+    const threads = parseThreadSuggestions(message.body);
     return (
       <View style={styles.agent}>
         {/* In a thread, the mark of the CLI that wrote it. */}
@@ -119,6 +122,8 @@ export function MessageView({
             <ResearchCard card={research} projectId={message.projectId} />
           ) : input ? (
             <ConnectorInputCard card={input} projectId={message.projectId} threadId={message.threadId!} />
+          ) : threads ? (
+            <ThreadSuggestionsCard card={threads} projectId={message.projectId} messageId={message.id} />
           ) : (
             !!message.body && (
               <Pressable

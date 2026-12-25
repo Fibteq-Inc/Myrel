@@ -359,3 +359,14 @@ describe("connector inputs", () => {
     expect(env.error!.issues[0]!.message).toMatch(/^Variable name "api-key" is not valid/);
   });
 });
+
+describe("suggested thread cards", () => {
+  it("round-trips through a message body, reads as text and rejects anything else", async () => {
+    const { formatThreadSuggestions, parseThreadSuggestions, threadSuggestionsText } = await import("../src/thread-suggestions");
+    const body = formatThreadSuggestions({ intro: "Sırada ne var?", threads: [{ title: "Rapor", brief: "Raporu yaz.\n```\nkod\n```" }, { title: "Test", brief: "Testleri düzelt." }] });
+    expect(parseThreadSuggestions(body)).toMatchObject({ state: "open", threads: [{ title: "Rapor", brief: "Raporu yaz.\n```\nkod\n```" }, { title: "Test" }] });
+    expect(threadSuggestionsText(body)).toBe("Sırada ne var?\n1. Rapor\n2. Test");
+    expect(parseThreadSuggestions(`Look:\n${body}`)).toBeNull();
+    expect(threadSuggestionsText("Merhaba")).toBeNull();
+  });
+});

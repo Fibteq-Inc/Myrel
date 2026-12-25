@@ -23,6 +23,7 @@ import type {
   ConnectorSignInStarted,
   ConnectSuggestionInput,
   ConnectSuggestionResult,
+  StartSuggestedResult,
   CreateApiKeyInput,
   CreateConnectorInput,
   CreateSkillInput,
@@ -772,6 +773,18 @@ export class ApiClient {
    */
   connectSuggestion(projectId: string, threadId: string, suggestionId: string, input: ConnectSuggestionInput) {
     return this.request<ConnectSuggestionResult>(`${this.suggestionPath(projectId, threadId, suggestionId)}/connect`, { method: "POST", body: input });
+  }
+
+  // --- suggested threads ---
+
+  /** Starts threads from a card of suggested ones (by their place in its list) as the caller's own asks. */
+  startSuggestedThreads(projectId: string, messageId: string, threads: number[]) {
+    return this.request<StartSuggestedResult>(`${projectPath(projectId)}/thread-suggestions/${encodeURIComponent(messageId)}/start`, { method: "POST", body: { threads } });
+  }
+
+  /** Not now, for the threads a card still suggests. */
+  async dismissSuggestedThreads(projectId: string, messageId: string) {
+    await this.request(`${projectPath(projectId)}/thread-suggestions/${encodeURIComponent(messageId)}/dismiss`, { method: "POST", body: {} });
   }
 
   /**

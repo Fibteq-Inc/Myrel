@@ -89,6 +89,10 @@ import {
   type UpdateRoutineInput,
   CONNECTOR_OFFER_PREFIX,
   parseConnectorSuggestion,
+  formatThreadSuggestions,
+  parseThreadSuggestions,
+  type ThreadSuggestions,
+  threadSuggestionsText,
 } from "@myrel/protocol";
 import { Agent, type Connection, type ConnectionContext, getAgentByName } from "agents";
 import { and, desc, eq, inArray } from "drizzle-orm";
@@ -448,6 +452,11 @@ function toLiveThread(
 ): LiveThread {
   const { step, progress } = state === "working" && row.status_text ? checklistStep(row.status_text) : { step: null, progress: null };
   return { id: row.id, title: row.title.slice(0, 120), state, needs: row.needs ?? null, cards, step: step?.slice(0, 80) ?? null, progress, updatedAt: row.updated_at };
+}
+
+/** A message's words without its cards, for previews; suggested threads read as a list. */
+function plainBody(body: string): string {
+  return threadSuggestionsText(body) ?? withoutDecisions(body);
 }
 
 /** Whether a new message may bring a card or answer one: a person's, or an agent's with a card in it. */
@@ -1055,7 +1064,7 @@ export class ProjectAgent extends Agent<Env> {
       if (t.resolved || t.parentId) continue;
       const [last] = this.sql<Pick<MessageRow, "body">>`
         SELECT body FROM messages WHERE thread_id = ${t.id} AND author_kind = 'agent' ORDER BY seq DESC LIMIT 1`;
-      const reply = last && !isPlanMessage(last.body) ? clip(withoutDecisions(last.body), 400) : null;
+      const reply = last && !isPlanMessage(last.body) ? clip(plainBody(last.body), 400) : null;
       const plan = t.statusText ? checklistStep(t.statusText) : null;
       threads.push({
         id: t.id,
@@ -1169,7 +1178,7 @@ export class ProjectAgent extends Agent<Env> {
       .filter((m) => !isPlanMessage(m.body) && !this.blankAfterCards(m) && !(m.authorKind === "user" && hidden.includes(m.authorId)))
       .slice(-HOME_PEEK_MESSAGES)
       .map((m) => {
-        const text = withoutDecisions(m.body).trim();
+        const text = plainBody(m.body).trim();
         return {
           id: m.id,
           authorKind: m.authorKind,
@@ -1393,7 +1402,7 @@ export class ProjectAgent extends Agent<Env> {
     if (!stored?.length) return;
     const answerer = message.threadId ? THREAD_AGENT_ID : COORDINATOR_ID;
     if (message.authorId !== answerer || message.relay || isPlanMessage(message.body)) return;
-    const text = clip(withoutDecisions(message.body), MAX_HOME_RELAY) || decisionsIn(message.body).map((d) => d.question).join("\n");
+    const text = clip(plainBody(message.body), MAX_HOME_RELAY) || decisionsIn(message.body).map((d) => d.question).join("\n");
     if (!text.trim()) return;
     const waits = this.homeWaits();
     const due = waits.filter((w) => w.threadId === message.threadId && message.seq > w.afterSeq);
@@ -1417,7 +1426,7 @@ export class ProjectAgent extends Agent<Env> {
   private homeLine(m: Message, names: Record<string, string>, max: number): HomeChatLine {
     const author =
       m.authorKind === "user" ? (names[m.authorId] ?? "A member") : m.authorKind === "system" ? "Myrel" : m.threadId ? "Thread agent" : "Coordinator";
-    const text = clip(withoutDecisions(m.body), max) || (decisionsIn(m.body).length ? "(asked people on a card)" : "");
+    const text = clip(plainBody(m.body), max) || (decisionsIn(m.body).length ? "(asked people on a card)" : "");
     return { author, kind: m.authorKind, text, createdAt: m.createdAt };
   }
 
@@ -1776,6 +1785,61 @@ export class ProjectAgent extends Agent<Env> {
     this.emit({ type: "thread.updated", thread });
     this.syncActivity();
     return thread;
+  }
+
+  /** A card of suggested threads that still takes answers, or null. Only cards an agent posted count. */
+  private suggestedCard(messageId: string): { message: Message; card: ThreadSuggestions } | null {
+    const message = this.getMessage(messageId);
+    const card = message?.authorKind === "agent" ? parseThreadSuggestions(message.body) : null;
+    return message && card?.state === "open" ? { message, card } : null;
+  }
+
+  /** Marks one thread of a card as started, so nobody starts it twice. */
+  private suggestionStarted(messageId: string, index: number, threadId: string) {
+    const found = this.suggestedCard(messageId);
+    if (!found) return;
+    const threads = found.card.threads.map((s, i) => (i === index ? { ...s, threadId } : s));
+    this.editMessage(messageId, formatThreadSuggestions({ ...found.card, threads }));
+  }
+
+  /**
+   * A person starts threads from a card of suggested ones: each becomes their own message in the project
+   * chat with its thread under it, working for them. One already started keeps its thread, so a second
+   * tap starts nothing. Returns the threads in the order asked, or null when the card takes no answers.
+   * Callable over RPC.
+   */
+  async startSuggested(messageId: string, userId: string, picks: number[]): Promise<string[] | null> {
+    const found = this.suggestedCard(messageId);
+    if (!found || picks.some((i) => !found.card.threads[i])) return null;
+    const source = found.message.threadId ? this.markedThreads().get(found.message.threadId) : undefined;
+    const started: { id: string; brief: string }[] = [];
+    // Created and written on the card before anything is awaited: another tap meanwhile finds them started.
+    const threadIds = [...new Set(picks)].map((i) => {
+      const { title, brief, threadId } = found.card.threads[i]!;
+      if (threadId) return threadId;
+      const root = this.sendMessage({ threadId: null, authorKind: "user", authorId: userId, body: `${title}\n\n${brief}` });
+      const thread = this.createThread(root.id, title);
+      this.suggestionStarted(messageId, i, thread.id);
+      started.push({ id: thread.id, brief });
+      return thread.id;
+    });
+    await Promise.all(
+      started.map(async ({ id, brief }) => {
+        const agent = await getAgentByName(this.env.THREAD_AGENT, id);
+        await agent.start({ projectId: this.name, threadId: id, brief, actor: userId });
+        // A thread that read outside text wrote this brief, so the new one is as careful as it is.
+        if (source) await agent.markExternal(source);
+      }),
+    );
+    return threadIds;
+  }
+
+  /** A person says not now to what a card still suggests. False when it takes no answers. Callable over RPC. */
+  dismissSuggested(messageId: string): boolean {
+    const found = this.suggestedCard(messageId);
+    if (!found) return false;
+    this.editMessage(messageId, formatThreadSuggestions({ ...found.card, state: "dismissed" }));
+    return true;
   }
 
   getThread(id: string): Thread | null {
@@ -3773,7 +3837,12 @@ export class ProjectAgent extends Agent<Env> {
         reacted?.add(messageId);
         this.addReaction({ messageId, emoji, authorKind: "agent", authorId: COORDINATOR_ID });
       },
-      startThread: async ({ rootMessageId, title, brief, ack, projectAck, cli, runner, forGoal }) => {
+      startThread: async ({ rootMessageId, title, brief, ack, projectAck, cli, runner, forGoal, suggestion }) => {
+        if (suggestion) {
+          const suggested = this.suggestedCard(suggestion.messageId)?.card.threads[suggestion.index];
+          if (!suggested) throw new Error("No open card of suggested threads has that number; leave suggestion out.");
+          if (suggested.threadId) throw new Error(`That suggestion already started thread ${suggested.threadId}; use message_thread.`);
+        }
         const goal = this.openGoal();
         if (goal && (goal.threads >= GOAL_MAX_THREADS || goal.wakes >= goalMaxWakes(goal) || goalBudgetOut(goal))) {
           throw new Error("The standing goal reached its limit. Start no more threads for it; call finish_goal with a summary for the person.");
@@ -3790,6 +3859,7 @@ export class ProjectAgent extends Agent<Env> {
         // The project-chat line goes first so the card can sit under it: ask, "on it", card.
         const ackMessage = projectAck ? post(projectAck, relay) : null;
         const thread = this.createThread(rootMessageId, title, ackMessage?.id ?? null, relay.threadId, cli ?? null, runner ?? null);
+        if (suggestion) this.suggestionStarted(suggestion.messageId, suggestion.index, thread.id);
         relayInThread(relay, ack || relayLine("brief", brief));
         const agent = await getAgentByName(this.env.THREAD_AGENT, thread.id);
         // A thread carrying the goal on works for the person who set it, whoever else asked this turn.
