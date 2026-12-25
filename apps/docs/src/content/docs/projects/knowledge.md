@@ -59,6 +59,9 @@ Where it runs and with which model is set under **Memory upkeep** on the project
 
 The **Files** tab holds everything uploaded to the project, and the files Myrel creates for you.
 
-- **Upload** adds files here directly.
+- **Upload** adds files here directly, or a whole folder with its subfolders. You can also drop files and folders onto the list.
+- A file can be up to 95 MB, and one upload up to 1,000 files.
+- Nothing is replaced: a folder or file whose name is taken comes in as `docs (2)`. `.git`, `node_modules` and system files such as `.DS_Store` are left out.
 - Files you attach to a message are saved here too, under `uploads/`.
+- Tasks can search inside the text files here, so you can ask "which file mentions the refund rule?". PDFs, Office files and images are not searched, but a task can open them.
 - When Myrel creates a report or a document for you, it puts it here and links it in the thread.
