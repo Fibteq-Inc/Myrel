@@ -183,6 +183,55 @@ describe("agents and project knowledge", () => {
     expect((await api(`${base}/files/folder?path=archive`, { token, method: "DELETE" })).status).toBe(404);
   });
 
+  it("finds the lines of text files that contain a phrase", async () => {
+    const { token, project, agent } = await setup();
+    const me = { kind: "user" as const, id: "usr_1" };
+    await agent.writeFileText("notes/iade.md", "# İade\nİSTANBUL deposu iadeleri alır.\nBaşka satır.", me);
+    await agent.writeFileText("notes/plan.md", `${"x".repeat(500)} istanbul ${"y".repeat(500)}`, me);
+    await agent.writeFileText("other/list.csv", Array.from({ length: 10 }, () => "Istanbul").join("\n"), { kind: "agent", id: "a" }, "thr_marked");
+    await agent.writeFileText("other/none.md", "Ankara", me);
+    await api(`/api/projects/${project.id}/files/content?path=pic.png`, { token, method: "PUT", body: "istanbul", headers: { "content-type": "image/png" } });
+
+    const all = await agent.searchFileText("istanbul", "");
+    expect(all).toMatchObject({ searched: 4, skipped: 0, stopped: false });
+    const byPath = new Map(all.hits.map((h) => [h.path, h]));
+    expect([...byPath.keys()].sort()).toEqual(["notes/iade.md", "notes/plan.md", "other/list.csv"]);
+    expect(byPath.get("notes/iade.md")!.lines).toEqual([{ line: 2, text: "İSTANBUL deposu iadeleri alır." }]);
+    // A long line is cut around the match, and a file's many matches are counted but not all shown.
+    expect(byPath.get("notes/plan.md")!.lines[0]!.text).toMatch(/^…x+ istanbul y+…$/);
+    expect(byPath.get("other/list.csv")).toMatchObject({ total: 10, marked: true });
+    expect(byPath.get("other/list.csv")!.lines).toHaveLength(6);
+
+    expect((await agent.searchFileText("istanbul", "notes/")).hits).toHaveLength(2);
+    expect((await agent.searchFileText("izmir", "")).hits).toEqual([]);
+  });
+
+  it("stores an upload as it arrives, and one without a length up to a smaller limit", async () => {
+    const { token, project } = await setup();
+    const at = (path: string) => `/api/projects/${project.id}/files/content?path=${path}`;
+    const text = { "content-type": "text/plain" };
+    // Streamed bodies carry no length.
+    const stream = (n: number) =>
+      new ReadableStream<Uint8Array>({
+        start(c) {
+          for (let i = 0; i < n; i++) c.enqueue(new Uint8Array(1024 * 1024).fill(97));
+          c.close();
+        },
+      });
+    const small = await api(at("a.txt"), { token, method: "PUT", body: stream(1), headers: text });
+    expect(((await small.json()) as { file: ProjectFile }).file.size).toBe(1024 * 1024);
+    const large = await api(at("b.txt"), { token, method: "PUT", body: stream(26), headers: text });
+    expect(large.status).toBe(413);
+
+    const known = await api(at("c.txt"), { token, method: "PUT", body: "merhaba", headers: { ...text, "content-length": "7" } });
+    expect(((await known.json()) as { file: ProjectFile }).file.size).toBe(7);
+    expect(await (await api(at("c.txt"), { token })).text()).toBe("merhaba");
+    const empty = await api(at("d.txt"), { token, method: "PUT", body: "", headers: text });
+    expect(((await empty.json()) as { file: ProjectFile }).file.size).toBe(0);
+    const tooLarge = await api(at("e.txt"), { token, method: "PUT", body: "x", headers: { ...text, "content-length": String(96 * 1024 * 1024) } });
+    expect(tooLarge.status).toBe(413);
+  });
+
   it("types media files by their extension", async () => {
     const { token, base } = await setup();
     for (const [path, type] of [["clip.mp4", "video/mp4"], ["voice.m4a", "audio/mp4"], ["song.mp3", "audio/mpeg"], ["subs.vtt", "text/vtt; charset=utf-8"]]) {
@@ -395,6 +444,7 @@ describe("memory upkeep in prompts and tools", () => {
       memoryNames: () => [...store.keys()],
       listFiles: () => [],
       readText: async () => ({ found: false, text: null, size: 0 }),
+      searchText: async () => ({ hits: [], searched: 0, skipped: 0, stopped: false }),
       writeText: async () => {
         throw new Error("unused");
       },

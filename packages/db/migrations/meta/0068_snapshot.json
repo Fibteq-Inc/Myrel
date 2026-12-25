@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "80975698-2a1c-40b0-844c-076b48323647",
+  "id": "187da03a-37e0-4f5b-adcc-278237a7d72c",
   "prevId": "b7204d5d-27bd-4ff0-a6a7-89bbe46112bf",
   "tables": {
     "account": {
@@ -2394,6 +2394,14 @@
           "notNull": false,
           "autoincrement": false
         },
+        "notify": {
+          "name": "notify",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'all'"
+        },
         "via_org": {
           "name": "via_org",
           "type": "integer",
@@ -3035,13 +3043,6 @@
         "llm_model": {
           "name": "llm_model",
           "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "archived_at": {
-          "name": "archived_at",
-          "type": "integer",
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false

@@ -333,6 +333,8 @@ export const projectMembers = sqliteTable(
     pinnedAt: integer("pinned_at", { mode: "timestamp_ms" }),
     /** The category this member keeps the project in; null = none. Deleting the category keeps the project. */
     categoryId: text("category_id").references(() => projectCategories.id, { onDelete: "set null" }),
+    /** What this member is notified about here (ProjectNotify). */
+    notify: text("notify", { enum: ["all", "mine", "off"] }).notNull().default("all"),
     /**
      * The row mirrors the person's membership of the project's organization: it is added, changed and
      * removed with that membership (syncOrgAccess), never on its own.

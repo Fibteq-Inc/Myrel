@@ -1,6 +1,6 @@
 import { PARALLEL_MODES, parallelInput, parallelMode } from "@myrel/client";
 import { useT } from "@myrel/i18n/react";
-import { type CheckModels, DEFAULT_GOAL_BUDGET, DEFAULT_THREAD_BUDGET, type Project, ProjectColor, ProjectIcon, type UpdateProjectSettingsInput } from "@myrel/protocol";
+import { type CheckModels, DEFAULT_GOAL_BUDGET, DEFAULT_THREAD_BUDGET, type Project, ProjectColor, ProjectIcon, ProjectNotify, type UpdateProjectSettingsInput } from "@myrel/protocol";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type Href, useRouter } from "expo-router";
 import { Check } from "lucide-react-native";
@@ -66,6 +66,39 @@ export function GeneralSettings({ projectId, canManage }: { projectId: string; c
         )}
       </View>
       <LookPicker name={name || s.name} icon={s.icon} color={s.color} disabled={!canManage} onChange={(input) => save.mutate(input)} />
+      {save.error && <Notice tone="bad">{errorMessage(save.error, t("common.error"))}</Notice>}
+    </Section>
+  );
+}
+
+/** What the signed-in member hears about in this project: their own choice, not the project's. */
+export function NotifySettings({ project }: { project: Project }) {
+  const t = useT();
+  const styles = useStyles();
+  const { api, server } = useSession();
+  const queryClient = useQueryClient();
+  const save = useMutation({
+    mutationFn: (notify: ProjectNotify) => api.setProjectNotify(project.id, notify),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["projects", server] }),
+  });
+  // A server from before this setting notifies everyone.
+  if (!project.notify) return null;
+  const value = save.isPending ? save.variables : project.notify;
+  return (
+    <Section title={t("projectNotify.title")} hint={t("projectNotify.description")}>
+      {ProjectNotify.options.map((option) => (
+        <View key={option}>
+          <Option
+            kind="radio"
+            wrap
+            checked={value === option}
+            disabled={save.isPending}
+            title={t(`projectNotify.${option}`)}
+            onPress={() => value !== option && save.mutate(option)}
+          />
+          <Text style={[styles.label, styles.optionHint]}>{t(`projectNotify.${option}Hint`)}</Text>
+        </View>
+      ))}
       {save.error && <Notice tone="bad">{errorMessage(save.error, t("common.error"))}</Notice>}
     </Section>
   );

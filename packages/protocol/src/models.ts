@@ -546,6 +546,13 @@ export const ProjectIcon = z.enum([
 ]);
 export type ProjectIcon = z.infer<typeof ProjectIcon>;
 
+/**
+ * What a member hears about in one project. all: every thread. mine: the threads they started, wrote in
+ * or that work for them. off: nothing. What is left out still lands in their list, already read.
+ */
+export const ProjectNotify = z.enum(["all", "mine", "off"]);
+export type ProjectNotify = z.infer<typeof ProjectNotify>;
+
 export const Project = z.object({
   id: ProjectId,
   name: z.string().min(1).max(120),
@@ -579,6 +586,8 @@ export const Project = z.object({
    * Missing from older servers.
    */
   categoryId: z.string().nullable().optional(),
+  /** What this user is notified about in the project (ProjectNotify); every member picks for themselves. Missing from older servers. */
+  notify: ProjectNotify.optional(),
   /**
    * The organization the project belongs to; null = a person's own. Its members are the organization's
    * members and are managed there. Missing from older servers.
@@ -594,6 +603,9 @@ export type ArchiveProjectInput = z.infer<typeof ArchiveProjectInput>;
 
 export const PinProjectInput = z.object({ pinned: z.boolean() });
 export type PinProjectInput = z.infer<typeof PinProjectInput>;
+
+export const SetProjectNotifyInput = z.object({ notify: ProjectNotify });
+export type SetProjectNotifyInput = z.infer<typeof SetProjectNotifyInput>;
 
 /**
  * A heading one person groups their project list under. Personal, like pins: nobody else sees it. It belongs

@@ -4,7 +4,7 @@ import { Stack, useLocalSearchParams } from "expo-router";
 import { ScrollView, StyleSheet, View } from "react-native";
 import { CoordinatorSettingsSection } from "../../../../../components/project-settings/coordinator";
 import { ConnectorSettings } from "../../../../../components/project-settings/connectors";
-import { ArchiveProject, ChecksSettings, DeleteProject, GeneralSettings, ParallelSettings } from "../../../../../components/project-settings/general";
+import { ArchiveProject, ChecksSettings, DeleteProject, GeneralSettings, NotifySettings, ParallelSettings } from "../../../../../components/project-settings/general";
 import { GithubSettings } from "../../../../../components/project-settings/github";
 import { PermissionRulesSettings } from "../../../../../components/project-settings/permission-rules";
 import { InviteSettings, MemberSettings } from "../../../../../components/project-settings/members";
@@ -44,6 +44,7 @@ export default function ProjectSettingsSectionScreen() {
           {known === "general" && (
             <>
               <GeneralSettings projectId={projectId} canManage={canManage} />
+              <NotifySettings project={p} />
               {canManage && <ArchiveProject project={p} />}
               {p.role === "owner" && <DeleteProject projectId={projectId} name={p.name} />}
             </>

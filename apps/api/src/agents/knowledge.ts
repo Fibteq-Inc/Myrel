@@ -2,8 +2,8 @@ import {
   type Attachment,
   type AuthorKind,
   type Instructions,
-  MAX_FILE_SIZE,
   MAX_INSTRUCTIONS_LENGTH,
+  MAX_TEXT_FILE_SIZE,
   MEMORY_INDEX,
   type MarkMemoryInput,
   type MemoryEntry,
@@ -68,6 +68,8 @@ export type MemoryLine = Pick<MemoryEntry, "name" | "description"> &
 const PROMPT_FILE_LIMIT = 60;
 /** A read_file call returns at most this much text. */
 const READ_CHAR_LIMIT = 60_000;
+/** What one search_files call reads and returns at most; what it left out is said in the answer. */
+const SEARCH = { files: 500, bytes: 50 * 1024 * 1024, fileBytes: 5 * 1024 * 1024, lines: 60, linesPerFile: 6, excerpt: 240, parallel: 6 };
 
 /** The R2 key of a project file. Artifacts and other features use other prefixes. */
 export function fileKey(projectId: string, path: string) {
@@ -259,7 +261,8 @@ export class KnowledgeStore {
       const next = to + f.path.slice(from.length);
       const object = await bucket.get(fileKey(projectId, f.path));
       if (object) {
-        await bucket.put(fileKey(projectId, next), await object.arrayBuffer(), { httpMetadata: object.httpMetadata });
+        // Passed through, not read into memory: a file can be most of what this object may use.
+        await bucket.put(fileKey(projectId, next), object.body, { httpMetadata: object.httpMetadata });
         await bucket.delete(fileKey(projectId, f.path));
       }
       this.sql`UPDATE files SET path = ${next} WHERE path = ${f.path}`;
@@ -284,14 +287,63 @@ export class KnowledgeStore {
 
   async writeText(path: string, content: string, by: Author, marked: string | null = null): Promise<ProjectFile> {
     const bytes = new TextEncoder().encode(content);
-    if (bytes.byteLength > MAX_FILE_SIZE) throw new Error("File is too large.");
+    if (bytes.byteLength > MAX_TEXT_FILE_SIZE) throw new Error("File is too large.");
     const contentType = contentTypeFor(path);
     await this.requireBucket().put(fileKey(this.projectId(), path), bytes, { httpMetadata: { contentType } });
     return this.recordFile({ path, size: bytes.byteLength, contentType }, by, marked);
   }
 
-  /** Text of a file, or null when it is binary. */
+  /**
+   * The lines containing `query` in the project's text files, newest file first. It reads the files
+   * as they are, with no index to keep in step, so it stops at a budget (SEARCH) and says so.
+   */
+  async searchText(query: string, prefix = ""): Promise<FileSearch> {
+    const wanted = foldText(query.trim());
+    const result: FileSearch = { hits: [], searched: 0, skipped: 0, stopped: false };
+    if (!wanted) return result;
+    const texts = this.listFiles(prefix)
+      .filter((f) => !isBinaryType(f.contentType))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    const picked: ProjectFile[] = [];
+    let bytes = 0;
+    for (const f of texts) {
+      if (picked.length >= SEARCH.files || f.size > SEARCH.fileBytes || bytes + f.size > SEARCH.bytes) {
+        result.skipped++;
+        continue;
+      }
+      picked.push(f);
+      bytes += f.size;
+    }
+    let lines = 0;
+    for (let i = 0; i < picked.length; i += SEARCH.parallel) {
+      if (lines >= SEARCH.lines) {
+        result.skipped += picked.length - i;
+        result.stopped = true;
+        break;
+      }
+      const batch = picked.slice(i, i + SEARCH.parallel);
+      const contents = await Promise.all(batch.map((f) => this.readText(f.path)));
+      for (const [j, text] of contents.entries()) {
+        if (text === null) continue;
+        result.searched++;
+        const found = matchingLines(text, wanted);
+        if (!found.length) continue;
+        const path = batch[j]!.path;
+        const room = Math.min(SEARCH.linesPerFile, SEARCH.lines - lines);
+        if (room <= 0) {
+          result.stopped = true;
+          continue;
+        }
+        result.hits.push({ path, lines: found.slice(0, room), total: found.length, marked: !!this.fileMarked(path) });
+        lines += Math.min(room, found.length);
+      }
+    }
+    return result;
+  }
+
+  /** Text of a file, or null when it is binary or too large to hold as text. */
   async readText(path: string): Promise<string | null> {
+    if ((this.getFile(path)?.size ?? 0) > MAX_TEXT_FILE_SIZE) return null;
     const object = await this.requireBucket().get(fileKey(this.projectId(), path));
     if (!object) return null;
     const bytes = new Uint8Array(await object.arrayBuffer());
@@ -340,6 +392,34 @@ export class KnowledgeStore {
     if (!this.bucket) throw new Error("Project files are not set up on this server (no FILES R2 binding).");
     return this.bucket;
   }
+}
+
+/** One file with matching lines (`line` is 1-based); `total` counts all of them, `lines` holds the first few. */
+export type FileHit = { path: string; lines: { line: number; text: string }[]; total: number; marked: boolean };
+/** `skipped`: text files left unread because of the budget; `stopped`: it ended at the line limit. */
+export type FileSearch = { hits: FileHit[]; searched: number; skipped: number; stopped: boolean };
+
+/** Lower case without telling the Turkish i's apart, so "istanbul" finds "İstanbul" and "ISI" finds "ısı". */
+export function foldText(text: string): string {
+  return text.normalize("NFC").toLowerCase().replaceAll("i\u0307", "i").replaceAll("ı", "i");
+}
+
+/** The lines of `text` containing `wanted` (already folded), long ones cut around the match. */
+export function matchingLines(text: string, wanted: string): FileHit["lines"] {
+  const found: FileHit["lines"] = [];
+  for (const [i, line] of text.split("\n").entries()) {
+    const at = foldText(line).indexOf(wanted);
+    if (at < 0) continue;
+    const start = Math.max(0, Math.min(at - 80, line.length - SEARCH.excerpt));
+    const cut = line.slice(start, start + SEARCH.excerpt).trim();
+    found.push({ line: i + 1, text: `${start > 0 ? "…" : ""}${cut}${start + SEARCH.excerpt < line.length ? "…" : ""}` });
+  }
+  return found;
+}
+
+/** Content types that never read as text, so a search does not fetch them. SVG is text. */
+function isBinaryType(contentType: string): boolean {
+  return /^(image\/(?!svg)|audio\/|video\/|font\/|application\/(pdf|zip|gzip|vnd\.|msword))/i.test(contentType);
 }
 
 /** Why a move did not happen. */
@@ -527,6 +607,9 @@ export type KnowledgeHost = {
   listFiles(prefix: string): Promise<ProjectFile[]> | ProjectFile[];
   readText(path: string): Promise<{ found: boolean; text: string | null; size: number }>;
   writeText(path: string, content: string): Promise<ProjectFile>;
+  searchText(query: string, prefix: string): Promise<FileSearch>;
+  /** How a file's text reaches the agent: wrapped as outside text when it may be (see the thread agent). */
+  quote?(path: string, text: string): Promise<string>;
   /**
    * A short-lived link to download (get) or upload (put) one file with curl. Only harness agents,
    * which have a shell, get it; without it binary files stay out of reach.
@@ -661,6 +744,36 @@ export function knowledgeTools(host: KnowledgeHost): Tool[] {
       },
     }),
     tool({
+      name: "search_files",
+      description:
+        "Find which project files contain a word or phrase, with the matching lines. Case does not matter; it is matched as written, not as a pattern. Text files only: PDFs, Office files and images are not searched.",
+      input: z.object({
+        query: z.string().min(2).max(200),
+        folder: z.string().optional().describe("Only files under this folder."),
+      }),
+      run: async ({ query, folder }) => {
+        const clean = folder ? normalizeFilePath(folder) : "";
+        const { hits, searched, skipped, stopped } = await host.searchText(query, clean ? `${clean}/` : "");
+        const parts: string[] = [];
+        for (const h of hits) {
+          const more = h.total > h.lines.length ? ` (first ${h.lines.length} of ${h.total} matching lines)` : "";
+          if (h.marked) {
+            // Quoting it would mark this thread for a file it may not even need; read_file does when it is opened.
+            parts.push(`${h.path}${more}: lines ${h.lines.map((l) => l.line).join(", ")}. A thread that read outside text wrote it, so its lines are not shown; read_file opens it.`);
+            continue;
+          }
+          const text = h.lines.map((l) => `${l.line}: ${l.text}`).join("\n");
+          parts.push(`${h.path}${more}\n${host.quote ? await host.quote(h.path, text) : text}`);
+        }
+        const notes = [
+          `Searched ${searched} text ${searched === 1 ? "file" : "files"}.`,
+          ...(skipped ? [`${skipped} more were not searched (too large, or past the limit of one search); pass a folder to narrow it.`] : []),
+          ...(stopped ? [`It stopped after ${SEARCH.lines} matching lines and there may be more; use a longer phrase or a folder.`] : []),
+        ].join(" ");
+        return `${parts.length ? parts.join("\n\n") : `Nothing matches "${query}".`}\n\n${notes}`;
+      },
+    }),
+    tool({
       name: "read_file",
       description: "Read a text file from the project files. Long files come back in pages of lines.",
       input: z.object({
@@ -674,20 +787,21 @@ export function knowledgeTools(host: KnowledgeHost): Tool[] {
         if (!found) throw new Error(`No file at ${clean}.`);
         if (text === null) {
           const link = await host.fileLink?.(clean, "get");
+          const kind = size > MAX_TEXT_FILE_SIZE ? "too large to read here" : "a binary file";
           // Uploads carry a time stamp prefix; the original name is the useful one locally.
           const base = clean.split("/").at(-1)!;
           // The name is whoever uploaded the file's: quoted for the shell, never run as part of the command.
           const name = (clean.startsWith(`${UPLOADS_FOLDER}/`) ? base.replace(/^[0-9a-z]+-/, "") : base).replace(/[\u0000-\u001f\u007f]/g, "");
           return link
-            ? `${clean} is a binary file (${formatSize(size)}). Download it into your working folder to use it (the link works for ${FILE_LINK_MINUTES} minutes):\ncurl -fsSL -o ${shellQuote(`./${name}`)} ${shellQuote(link)}`
-            : `${clean} is a binary file (${formatSize(size)}); it cannot be read as text.`;
+            ? `${clean} is ${kind} (${formatSize(size)}). Download it into your working folder to use it (the link works for ${FILE_LINK_MINUTES} minutes):\ncurl -fsSL -o ${shellQuote(`./${name}`)} ${shellQuote(link)}`
+            : `${clean} is ${kind} (${formatSize(size)}); it cannot be read as text.`;
         }
         const lines = text.split("\n");
         let page = lines.slice(offset, offset + limit).join("\n");
         if (page.length > READ_CHAR_LIMIT) page = `${page.slice(0, READ_CHAR_LIMIT)}\n[…cut at ${READ_CHAR_LIMIT} characters]`;
         const end = Math.min(lines.length, offset + limit);
         const more = end < lines.length ? `\n[lines ${offset + 1}-${end} of ${lines.length}; pass offset ${end} for more]` : "";
-        return page + more;
+        return host.quote ? host.quote(clean, page + more) : page + more;
       },
     }),
     tool({

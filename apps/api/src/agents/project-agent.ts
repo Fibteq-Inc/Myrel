@@ -385,7 +385,7 @@ const CLI_COORDINATOR_TURN_MS = 150_000;
 const CLI_COORDINATOR_NOTE =
   "You run as a CLI on a project member's computer, with no tools of your own: no shell, files or web. Your only tools are Myrel's, on its MCP server: start_thread is mcp__myrel__start_thread, and so on. Act only through them; text you write outside a tool call reaches nobody.";
 /** Coordinator tools that only read: a CLI turn that called only these changed nothing yet. */
-const READ_ONLY_COORDINATOR_TOOLS = new Set(["memory_read", "list_files", "read_file", "list_routines", "file_upload_url"]);
+const READ_ONLY_COORDINATOR_TOOLS = new Set(["memory_read", "list_files", "search_files", "read_file", "list_routines", "file_upload_url"]);
 /** Relays the coordinator sees each turn, so it does not repeat one. */
 const RELAY_HISTORY = 20;
 /** Messages a client may catch up on after being away; past this it starts again from the newest ones. */
@@ -646,6 +646,8 @@ export class ProjectAgent extends Agent<Env> {
       created_at TEXT NOT NULL
     )`;
     // Threads that read text from outside the project (see external.ts), with the first place they read it.
+    // Whom each thread worked for, besides who wrote in it: a follow-up asked in the project chat, a routine's owner.
+    this.sql`CREATE TABLE IF NOT EXISTS thread_people (thread_id TEXT NOT NULL, user_id TEXT NOT NULL, PRIMARY KEY (thread_id, user_id))`;
     this.sql`CREATE TABLE IF NOT EXISTS marked_threads (thread_id TEXT PRIMARY KEY, source TEXT NOT NULL)`;
     this.knowledge = new KnowledgeStore(
       (strings, ...values) => this.sql(strings, ...values),
@@ -2044,10 +2046,23 @@ export class ProjectAgent extends Agent<Env> {
         path: `/projects/${this.name}/threads/${threadId}`,
         origin,
         quiet: options?.quiet,
+        involved: this.threadPeople(thread),
       });
     } catch (err) {
       this.ctx.waitUntil(reportError(this.env, "agent", "notification", err));
     }
+  }
+
+  /** A turn of the thread works for this person. Callable over RPC. */
+  threadWorksFor(threadId: string, userId: string): void {
+    this.sql`INSERT OR IGNORE INTO thread_people (thread_id, user_id) VALUES (${threadId}, ${userId})`;
+  }
+
+  /** The people a thread is about: who started it, wrote in it, or had a turn of it work for them. */
+  private threadPeople(thread: Thread): string[] {
+    return this.sql<{ id: string }>`
+      SELECT author_id AS id FROM messages WHERE author_kind = 'user' AND (thread_id = ${thread.id} OR id = ${thread.rootMessageId})
+      UNION SELECT user_id AS id FROM thread_people WHERE thread_id = ${thread.id}`.map((r) => r.id);
   }
 
   /**
@@ -3941,6 +3956,11 @@ export class ProjectAgent extends Agent<Env> {
     return { found: true, text: await this.knowledge.readText(path), size: file.size };
   }
 
+  /** Callable over RPC, like readFileText. */
+  searchFileText(query: string, prefix: string) {
+    return this.knowledge.searchText(query, prefix);
+  }
+
   writeFileText(path: string, content: string, by: Author, marked: string | null = null) {
     return this.knowledge.writeText(path, content, by, marked);
   }
@@ -4123,6 +4143,7 @@ export class ProjectAgent extends Agent<Env> {
       memoryNames: () => this.listMemory().map((m) => m.name),
       listFiles: (prefix) => this.listFiles(prefix),
       readText: (path) => this.readFileText(path),
+      searchText: (query, prefix) => this.searchFileText(query, prefix),
       writeText: (path, content) => this.writeFileText(path, content, by),
     };
   }
