@@ -51,9 +51,11 @@ export function localBackend(
     parallel?: boolean;
     /** The project's permission rules, for a runner with feature "permission-rules". */
     rules?: PermissionRule[];
+    /** The person's own Claude Code session the thread continues a copy of, for a runner with feature "cli-sessions". */
+    session?: { id: string };
   },
 ): RunnerBackend {
-  const { projectId, threadId, workspace, agent, model, github, account, reviewModel, shared, parallel, rules } = where;
+  const { projectId, threadId, workspace, agent, model, github, account, reviewModel, shared, parallel, rules, session } = where;
   return {
     id: "local",
     unavailable: () =>
@@ -77,6 +79,7 @@ export function localBackend(
         ...(shared && { shared }),
         ...(shared && parallel && { parallel }),
         ...(rules?.length && { rules }),
+        ...(session && { session }),
       });
       if (!started.ok) throw new Error(started.reason);
     },

@@ -24,6 +24,9 @@ import type {
   ConnectSuggestionInput,
   ConnectSuggestionResult,
   StartSuggestedResult,
+  CliSessionList,
+  ImportSessionInput,
+  ImportSessionResult,
   CreateApiKeyInput,
   CreateConnectorInput,
   CreateSkillInput,
@@ -785,6 +788,18 @@ export class ApiClient {
   /** Not now, for the threads a card still suggests. */
   async dismissSuggestedThreads(projectId: string, messageId: string) {
     await this.request(`${projectPath(projectId)}/thread-suggestions/${encodeURIComponent(messageId)}/dismiss`, { method: "POST", body: {} });
+  }
+
+  // --- the caller's own Claude Code sessions ---
+
+  /** The caller's latest Claude Code sessions in the project's folder on one of their computers, read from it now. */
+  listCliSessions(projectId: string, runnerId: string) {
+    return this.request<CliSessionList>(`${projectPath(projectId)}/cli-sessions?runner=${encodeURIComponent(runnerId)}`);
+  }
+
+  /** Opens a thread that continues a copy of one of them. */
+  importCliSession(projectId: string, input: ImportSessionInput) {
+    return this.request<ImportSessionResult>(`${projectPath(projectId)}/cli-sessions`, { method: "POST", body: input });
   }
 
   /**

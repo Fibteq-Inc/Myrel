@@ -321,6 +321,8 @@ export type ThreadStart = {
   check?: VisualCheckRole;
   /** Set for a code review's reviewer thread: which pull request it reads for which thread (see checks/review.ts). */
   review?: CodeReviewRole;
+  /** Set for a thread made from the person's own Claude Code session on that computer: its session there starts as a copy of it. */
+  session?: { id: string; runnerId: string };
 };
 
 /** A connector card the agent posted, and the message that shows it. */
@@ -597,6 +599,7 @@ export class ThreadAgent extends Agent<Env> {
     if (input.actor) this.setMeta("start_actor", input.actor);
     if (input.check) this.setMeta("visual_check_role", JSON.stringify(input.check));
     if (input.review) this.setMeta("code_review_role", JSON.stringify(input.review));
+    if (input.session) this.setMeta("from_session", JSON.stringify(input.session));
     await this.markDirty();
   }
 
@@ -1257,7 +1260,10 @@ export class ThreadAgent extends Agent<Env> {
         const projectRules = await projectPermissionRules(this.env, projectId);
         const rulesApply = projectRules.length > 0 && (await runnerHasFeature(this.env, workspace.runnerId, "permission-rules"));
         const rules = rulesApply ? projectRules : undefined;
-        const backend = localBackend(this.env, { projectId, threadId, workspace, agent, model, github, account: login.account, reviewModel, shared: input.shared, parallel: input.parallel, rules });
+        // A thread made from a session of this computer: the runner copies it while the thread has none of its own there.
+        const from = JSON.parse(this.getMeta("from_session") ?? "null") as ThreadStart["session"] | null;
+        const session = from && from.runnerId === workspace.runnerId && workspace.cli === "claude" ? { id: from.id } : undefined;
+        const backend = localBackend(this.env, { projectId, threadId, workspace, agent, model, github, account: login.account, reviewModel, shared: input.shared, parallel: input.parallel, rules, session });
         const unavailable = backend.unavailable(spec);
         if (unavailable) throw new Error(unavailable);
         // The person's own CLI does the work, so the run shows that CLI.

@@ -17,6 +17,7 @@ import {
   RUNNER_PROTOCOL_VERSION,
   type RunnerDirListing,
   type RunnerFeature,
+  type CliSession,
   type RunnerFile,
   type RunnerFolder,
   type RunnerInfo,
@@ -60,6 +61,8 @@ export type TaskStart = {
   account?: string;
   /** The model that judges the CLI's commands at auto access, only one the runner listed. */
   reviewModel?: string;
+  /** The person's own Claude Code session the thread continues a copy of (only runners with feature "cli-sessions"). */
+  session?: { id: string };
   /**
    * The CLI works in `folder` itself, not in a worktree of it (the project's setting, ProjectSettings.worktrees;
    * only runners with feature "shared-folder"): one such turn of the project at a time, see claimFolder.
@@ -344,6 +347,7 @@ export class RunnerAgent extends Agent<Env> {
       case "claude.settings":
       case "task.steered":
       case "checkpoint.restored":
+      case "sessions":
       case "ssh.key":
       case "ssh.keylist":
       case "ssh.hostkeylist":
@@ -414,6 +418,7 @@ export class RunnerAgent extends Agent<Env> {
       ...(input.reviewModel && { reviewModel: input.reviewModel }),
       ...(input.coordinator && { coordinator: input.coordinator }),
       ...(input.rules?.length && { rules: input.rules }),
+      ...(input.session && { session: input.session }),
     };
     // A runner drops a frame it cannot read, and the task would then wait for output forever.
     const checked = ServerToRunner.safeParse(frame);
@@ -737,6 +742,14 @@ export class RunnerAgent extends Agent<Env> {
     return { ok: true, files: answer.files, undo: answer.undo };
   }
 
+  /** The person's own latest Claude Code sessions in `folder`. Read there each time, never kept here. Callable over RPC. */
+  async listSessions(folder: string): Promise<RunnerResult<{ sessions: CliSession[] }>> {
+    const answer = await this.ask({ type: "sessions.list", folder }, "cli-sessions");
+    if (answer.ok === false) return answer;
+    if (answer.type !== "sessions") return { ok: false, reason: "Unexpected answer from the computer." };
+    return { ok: true, sessions: answer.sessions };
+  }
+
   /** Asks the computer to update myrel-runner to `version`. Callable over RPC. */
   async requestUpdate(version: string, now: boolean): Promise<RunnerResult<{ update: RunnerUpdateState }>> {
     const answer = await this.ask({ type: "runner.update", version, now }, "update");
@@ -839,6 +852,8 @@ export class RunnerAgent extends Agent<Env> {
                         ? "Update myrel-runner on this computer to run a goal's check command from here (npx myrel-runner@latest update)."
                         : feature === "checkpoints"
                           ? "Update myrel-runner on this computer to put a thread's files back from here (npx myrel-runner@latest update)."
+                        : feature === "cli-sessions"
+                          ? "Update myrel-runner on this computer to continue its Claude Code sessions here (npx myrel-runner@latest update)."
                         : feature === "connector-login"
                           ? "Update myrel-runner on this computer to sign in to a connector's command from here (npx myrel-runner@latest update)."
                         : "Update myrel-runner on this computer to add folders from here (npx myrel-runner@latest update).",

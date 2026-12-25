@@ -119,7 +119,7 @@ export default function ProjectScreen() {
       {tab === "chat" ? (
         <ChatTab owner={project.data?.role === "owner"} role={project.data?.role ?? "member"} archived={!!project.data?.archivedAt} />
       ) : tab === "threads" ? (
-        <ThreadsTab />
+        <ThreadsTab archived={!!project.data?.archivedAt} />
       ) : tab === "issues" ? (
         <IssuesTab onWork={workOn} />
       ) : tab === "artifacts" ? (

@@ -10,11 +10,12 @@ import { makeStyles, radius, useColors } from "../../theme";
 import { ChildThreads } from "../thread-card";
 import { threadActivity, ThreadStatusIcon, WaitingBadge } from "../thread-status";
 import { useRelativeTime } from "../ui";
+import { CliSessionsButton } from "./cli-sessions";
 import { Empty } from "./empty";
 import { ResearchList } from "./research-list";
 
 /** Every thread in the project: by where it stands, resolved ones last, most recently active on top. */
-export function ThreadsTab() {
+export function ThreadsTab({ archived }: { archived: boolean }) {
   const t = useT();
   const colors = useColors();
   const styles = useStyles();
@@ -53,12 +54,17 @@ export function ThreadsTab() {
     </View>
   );
 
+  const sessions = archived ? null : <CliSessionsButton projectId={projectId} />;
+
   if (view === "research") return <ResearchList header={toggle} />;
 
   if (sections.length === 0) {
     return (
       <View style={{ flex: 1 }}>
-        <View style={styles.list}>{toggle}</View>
+        <View style={styles.list}>
+          {toggle}
+          {sessions}
+        </View>
         <Empty icon={<ListTree size={22} color={colors.subtle} />} title={t("sidebar.noThreads")} />
       </View>
     );
@@ -67,7 +73,12 @@ export function ThreadsTab() {
   return (
     <SectionList<Thread>
       sections={sections}
-      ListHeaderComponent={toggle}
+      ListHeaderComponent={
+        <View style={{ gap: 12 }}>
+          {toggle}
+          {sessions}
+        </View>
+      }
       keyExtractor={(th) => th.id}
       contentContainerStyle={styles.list}
       stickySectionHeadersEnabled={false}
