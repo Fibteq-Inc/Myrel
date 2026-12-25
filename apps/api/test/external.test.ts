@@ -107,7 +107,9 @@ describe("external text", () => {
     expect(memory).toContain("connector:linear");
     const input = { routine_id: "routine-1", prompt: content, thread_id: "thread-2", paused: true };
     const routine = approvalMessage("update_routine", input, ["connector:linear"], "tr");
-    expect(routine).toContain(JSON.stringify(input, null, 2));
+    for (const field of ["routine_id: routine-1", "thread_id: thread-2", "paused: true", content]) expect(routine).toContain(field);
+    // A thread that read nothing from outside does not say it did.
+    expect(approvalMessage("create_routine", { name: "Nightly", prompt: "Do it.", cron: "0 3 * * *" }, [], "en")).not.toContain("outside the project");
     // New issues: all of their text, and why a person allows them, with or without outside text.
     const issues = { repo: "acme/app", issues: [{ title: "One", body: content, labels: ["bug"] }, { title: "Two" }] };
     const card = approvalMessage("open_issues", issues, [], "tr");

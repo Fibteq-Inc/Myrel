@@ -37,6 +37,7 @@ import { renewExpiringConnectors } from "./connectors/oauth";
 import { personalInProjectRoutes } from "./routes/personal-in-project";
 import { connectorSuggestionRoutes } from "./routes/connector-suggestions";
 import { threadSuggestionRoutes } from "./routes/thread-suggestions";
+import { tourRoutes } from "./routes/tour";
 import { visualCheckRoutes } from "./routes/visual-checks";
 import { connectorInputRoutes } from "./routes/connector-inputs";
 import { researchRoutes } from "./routes/research";
@@ -242,6 +243,7 @@ const app = new Hono<AppEnv>()
   .route("/projects/:id/threads/:threadId/connector-inputs", connectorInputRoutes)
   .route("/projects/:id/research", researchRoutes)
   .route("/projects/:id/thread-suggestions", threadSuggestionRoutes)
+  .route("/projects/:id/tour", tourRoutes)
   .route("/projects", projectRoutes)
   // Shares the /projects base, whose auth middleware (in projectRoutes) also covers these routes.
   .route("/projects", knowledgeRoutes)

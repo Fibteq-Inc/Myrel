@@ -258,6 +258,7 @@ import {
   raisedBudget,
 } from "./thread-budget";
 import { projectBudgets, resumesAfterLimit } from "../projects/budgets";
+import { TOUR_ASKS, TOUR_CARDS, TOUR_WITHHELD } from "../projects/tour";
 import type { NewMessage, ThreadWake } from "./project-agent";
 import {
   answeredConnectorApprovalMessage,
@@ -321,6 +322,8 @@ export type ThreadStart = {
   check?: VisualCheckRole;
   /** Set for a code review's reviewer thread: which pull request it reads for which thread (see checks/review.ts). */
   review?: CodeReviewRole;
+  /** Set for the thread that gets to know the project: it proposes on cards and saves nothing itself (see projects/tour.ts). */
+  tour?: boolean;
 };
 
 /** A connector card the agent posted, and the message that shows it. */
@@ -597,6 +600,7 @@ export class ThreadAgent extends Agent<Env> {
     if (input.actor) this.setMeta("start_actor", input.actor);
     if (input.check) this.setMeta("visual_check_role", JSON.stringify(input.check));
     if (input.review) this.setMeta("code_review_role", JSON.stringify(input.review));
+    if (input.tour) this.setMeta("tour", "1");
     await this.markDirty();
   }
 
@@ -3161,7 +3165,8 @@ export class ThreadAgent extends Agent<Env> {
     }
     const open = this.externalApprovals();
     const same = open.find((c) => c.tool === name && JSON.stringify(c.input) === JSON.stringify(input));
-    if (same || open.length >= MAX_EXTERNAL_CARDS) return cardOccupiedResult(same ?? open[0]!, name, input);
+    const limit = this.getMeta("tour") ? TOUR_CARDS : MAX_EXTERNAL_CARDS;
+    if (same || open.length >= limit) return cardOccupiedResult(same ?? open[0]!, name, input, limit);
     const body = approvalMessage(name, input, this.externalSources(), this.language(), reason === "not_connected");
     const m = await project.sendMessage({ threadId, authorKind: "agent", authorId: THREAD_AGENT_ID, body });
     if (m.seq === Number(this.getMeta("last_seen_seq") ?? 0) + 1) this.setMeta("last_seen_seq", String(m.seq));
@@ -3539,8 +3544,10 @@ export class ThreadAgent extends Agent<Env> {
     ];
     // A call a person allowed runs as made, without delivering news to a turn (there may be none).
     if (!guarded) return tools;
-    // In a thread that read outside text, memory and routine changes wait for a person's card.
-    const checked = tools.map((t): Tool => {
+    const tour = !!this.getMeta("tour");
+    // In a thread that read outside text, memory and routine changes wait for a person's card; in the one
+    // that gets to know the project, always.
+    const checked = tools.filter((t) => !tour || !TOUR_WITHHELD.has(t.name)).map((t): Tool => {
       // A connected repository, a turn that works for a person, nothing read from outside: opened
       // like a pull request. Otherwise a card; see issueCardReason.
       if (t.name === "open_issues") {
@@ -3594,7 +3601,7 @@ export class ThreadAgent extends Agent<Env> {
         };
       }
       if (GUARDED_TOOLS.has(t.name)) {
-        return { ...t, run: async (input) => (this.externalSources().length ? this.askExternalApproval(t.name, input as Record<string, unknown>) : t.run(input)) };
+        return { ...t, run: async (input) => (this.externalSources().length || (tour && TOUR_ASKS.has(t.name)) ? this.askExternalApproval(t.name, input as Record<string, unknown>) : t.run(input)) };
       }
       return t;
     });
