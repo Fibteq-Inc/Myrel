@@ -1099,7 +1099,11 @@ export class ApiClient {
     return (await this.request<{ pullRequests: PullRequest[] }>(path)).pullRequests;
   }
 
-  /** The files a thread's pull request changes, with their diffs, at its latest commit. */
+  /** The project's open pull requests, and the ones that changed in the last days. */
+  async listProjectPullRequests(projectId: string) {
+    return (await this.request<{ pullRequests: PullRequest[] }>(`/api/projects/${encodeURIComponent(projectId)}/pull-requests`)).pullRequests;
+  }
+
   /** A page (from 1) of the files a thread's pull request changes; `nextPage` says whether more follow. */
   pullRequestFiles(projectId: string, threadId: string, repo: string, number: number, page = 1) {
     const base = `/api/projects/${encodeURIComponent(projectId)}/threads/${encodeURIComponent(threadId)}/pull-requests/${number}/files`;

@@ -3,7 +3,7 @@ import { getAgentByName } from "agents";
 import { env } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { afterEach, describe, expect, it } from "vitest";
-import { indexListsNotes, KNOWLEDGE_GUIDE, knowledgeTools, type KnowledgeHost, renderKnowledge, statusLines, withoutOwnHeading } from "../src/agents/knowledge";
+import { editInstructions, indexListsNotes, KNOWLEDGE_GUIDE, knowledgeTools, type KnowledgeHost, renderKnowledge, statusLines, withoutOwnHeading } from "../src/agents/knowledge";
 import { agentProject, modelAgent, type Turn } from "./fake-agent";
 import { type FakeRequest, resetFakeModel, setFakeModel } from "./fake-llm";
 
@@ -513,5 +513,19 @@ describe("memory upkeep in prompts and tools", () => {
     expect(withoutOwnHeading("deploy", "How", "\n# deploy\n\nBody")).toBe("Body");
     expect(withoutOwnHeading("deploy", "How", "# Deploys\nBody")).toBe("# Deploys\nBody");
     expect(withoutOwnHeading("deploy", "How", "Body\n# deploy")).toBe("Body\n# deploy");
+  });
+});
+
+describe("editInstructions", () => {
+  it("changes one passage, adds at the end or removes, and refuses a passage it cannot place", () => {
+    const text = "Reply in English.\nOpen drafts.";
+    expect(editInstructions(text, { find: "English", replace: "Turkish" })).toBe("Reply in Turkish.\nOpen drafts.");
+    expect(editInstructions(text, { find: "", replace: "Ask before deploying." })).toBe(`${text}\n\nAsk before deploying.`);
+    expect(editInstructions("", { find: "", replace: " First rule. " })).toBe("First rule.");
+    expect(editInstructions(text, { find: "Reply in English.\n", replace: "" })).toBe("Open drafts.");
+    expect(() => editInstructions(text, { find: "French", replace: "x" })).toThrow("do not have that passage");
+    expect(() => editInstructions("a a", { find: "a", replace: "b" })).toThrow("more than once");
+    expect(() => editInstructions(text, { find: "", replace: " " })).toThrow("Give the passage");
+    expect(() => editInstructions(text, { find: "", replace: "x".repeat(16_000) })).toThrow("at most 16000");
   });
 });

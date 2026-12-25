@@ -122,6 +122,7 @@ import {
   type TurnNow,
 } from "./coordinator";
 import { GUARDED_TOOLS } from "./external";
+import { answered, IDLE_SWEEP_MAX, IDLE_SWEEP_SEC, IDLE_SWEEP_SOON_SEC, idleResolvedMessage, quietLongEnough } from "./idle-threads";
 import { overlap, ThreadIndex } from "./thread-search";
 import { type Author, type KnowledgeHost, type KnowledgeSnapshot, KnowledgeStore } from "./knowledge";
 import { fillTurnHistory, markTurnHistory, TURN_HISTORY_BATCH } from "../projects/turn-history";
@@ -1817,10 +1818,14 @@ export class ProjectAgent extends Agent<Env> {
     return this.sql<ThreadRow>`SELECT * FROM threads ORDER BY created_at`.map((r) => this.toThread(r));
   }
 
-  updateThread(id: string, patch: ThreadPatch): Thread | null {
+  /**
+   * `quiet`: housekeeping, not news. The thread keeps its last activity time, so it stays where it was
+   * in the lists, and neither the coordinator nor memory upkeep hears of it finishing.
+   */
+  updateThread(id: string, patch: ThreadPatch, { quiet = false }: { quiet?: boolean } = {}): Thread | null {
     const current = this.getThread(id);
     if (!current) return null;
-    const next = { ...current, ...patch, updatedAt: new Date().toISOString() };
+    const next = { ...current, ...patch, updatedAt: quiet ? current.updatedAt : new Date().toISOString() };
     // A close reason only describes a closed thread: reopening it, or resolving it the usual way, clears it.
     if (!next.resolved || (patch.resolved && patch.closeReason === undefined)) {
       next.closeReason = null;
@@ -1839,11 +1844,48 @@ export class ProjectAgent extends Agent<Env> {
     this.syncActivity();
     // Every way a thread finishes passes here (its agent, a person, its pull requests merging), and
     // some post nothing the coordinator watches; threads waiting on it only hear of it from the coordinator.
-    if (!current.resolved && next.resolved && !next.closeReason) {
+    if (!quiet && !current.resolved && next.resolved && !next.closeReason) {
       this.ctx.waitUntil(this.observeFinished(id));
       this.ctx.waitUntil(this.countForUpkeep(id).catch((err) => console.error("memory upkeep check failed", err)));
     }
+    if (answered(next)) this.ctx.waitUntil(this.schedule(IDLE_SWEEP_SEC, "resolveIdleThreads", null, { idempotent: true }));
     return next;
+  }
+
+  /**
+   * Schedule callback: resolves the threads that answered, ask nothing and have been quiet for
+   * IDLE_RESOLVE_DAYS, with a line in each that says so. One with an open pull request or a routine still
+   * to run stays open. Nobody is notified; writing in the thread opens it again.
+   */
+  async resolveIdleThreads(): Promise<void> {
+    const now = Date.now();
+    const quiet = this.listThreads().filter((t) => answered(t) && quietLongEnough(t.updatedAt, this.lastMessageAt(t.id), now));
+    let left = false;
+    if (quiet.length > 0) {
+      const open = new Set((await listPullRequests(this.env.DB, this.name)).filter((pr) => pr.state === "open").map((pr) => pr.threadId as string));
+      for (const r of this.listRoutines()) if (r.target.kind === "thread" && !r.paused && r.nextRunAt) open.add(r.target.threadId);
+      const due = quiet.filter((t) => !open.has(t.id));
+      left = due.length > IDLE_SWEEP_MAX;
+      for (const { id } of due.slice(0, IDLE_SWEEP_MAX)) {
+        try {
+          const language = await (await getAgentByName(this.env.THREAD_AGENT, id)).idleLanguage();
+          // Someone may have written while the thread was asked.
+          const thread = this.getThread(id);
+          if (!language || !thread || !answered(thread) || !quietLongEnough(thread.updatedAt, this.lastMessageAt(id), now)) continue;
+          this.updateThread(id, { status: "done", resolved: true }, { quiet: true });
+          this.sendMessage({ threadId: id, authorKind: "system", authorId: SYSTEM_ID, body: idleResolvedMessage(language) });
+        } catch (err) {
+          console.warn("resolving an idle thread failed", id, err);
+        }
+      }
+    }
+    if (this.listThreads().some(answered)) {
+      await this.schedule(left ? IDLE_SWEEP_SOON_SEC : IDLE_SWEEP_SEC, "resolveIdleThreads", null, { idempotent: false });
+    }
+  }
+
+  private lastMessageAt(threadId: string): string | null {
+    return this.sql<{ at: string | null }>`SELECT MAX(created_at) AS at FROM messages WHERE thread_id = ${threadId}`[0]?.at ?? null;
   }
 
   /**
@@ -2025,6 +2067,10 @@ export class ProjectAgent extends Agent<Env> {
     // Activity lives in memory, so a restart (an eviction or a crash mid-turn) clears whatever was left in D1.
     // The threads marked working say which of them really run: their answers rebuild the map before the counts go out again.
     this.ctx.waitUntil(this.restoreActivity());
+    // Threads that answered before this look existed have none planned yet.
+    if (this.listThreads().some(answered)) {
+      this.ctx.waitUntil(this.schedule(IDLE_SWEEP_SOON_SEC, "resolveIdleThreads", null, { idempotent: true }));
+    }
   }
 
   /**
