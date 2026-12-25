@@ -1871,7 +1871,8 @@ export class ProjectAgent extends Agent<Env> {
    */
   async resolveIdleThreads(): Promise<void> {
     const now = Date.now();
-    const quiet = this.listThreads().filter((t) => answered(t) && quietLongEnough(t.updatedAt, this.lastMessageAt(t.id), now));
+    // An archived project stays as it was left; the looks go on for when it is brought back.
+    const quiet = this.isArchived() ? [] : this.listThreads().filter((t) => answered(t) && quietLongEnough(t.updatedAt, this.lastMessageAt(t.id), now));
     let left = false;
     if (quiet.length > 0) {
       const open = new Set((await listPullRequests(this.env.DB, this.name)).filter((pr) => pr.state === "open").map((pr) => pr.threadId as string));
