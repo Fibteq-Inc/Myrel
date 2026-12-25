@@ -222,6 +222,8 @@ export const projects = sqliteTable("projects", {
   /** Model settings; null = the server default (LLM_PROVIDER / LLM_MODEL). */
   llmProvider: text("llm_provider"),
   llmModel: text("llm_model"),
+  /** When it was archived: out of the lists, read-only, nothing runs in it. Null = in use. */
+  archivedAt: integer("archived_at", { mode: "timestamp_ms" }),
   /** How the project is marked in lists (ProjectIcon / ProjectColor in @myrel/protocol); null = first letter / accent. */
   icon: text("icon"),
   color: text("color"),
@@ -331,6 +333,8 @@ export const projectMembers = sqliteTable(
     pinnedAt: integer("pinned_at", { mode: "timestamp_ms" }),
     /** The category this member keeps the project in; null = none. Deleting the category keeps the project. */
     categoryId: text("category_id").references(() => projectCategories.id, { onDelete: "set null" }),
+    /** What this member is notified about here (ProjectNotify). */
+    notify: text("notify", { enum: ["all", "mine", "off"] }).notNull().default("all"),
     /**
      * The row mirrors the person's membership of the project's organization: it is added, changed and
      * removed with that membership (syncOrgAccess), never on its own.

@@ -32,7 +32,7 @@ You don't need to split work into steps. Myrel makes its own plan and shows it i
 
 ## Attach files
 
-Choose the paperclip (**Attach files**), paste, or drag files onto the message. You can attach up to 10 files of up to 25 MB each. They are saved in the project's files under `uploads/`, so later tasks can use them too.
+Choose the paperclip (**Attach files**), paste, or drag files onto the message. You can attach up to 10 files of up to 95 MB each. They are saved in the project's files under `uploads/`, so later tasks can use them too.
 
 Very long pasted text becomes a text file attachment automatically; choose **Insert as text** to put it back into the message.
 

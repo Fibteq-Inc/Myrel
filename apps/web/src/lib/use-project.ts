@@ -18,7 +18,7 @@ import {
   type Message,
 } from "@myrel/protocol";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
-import { api, queryClient, runnersQuery, workspaceQuery } from "./api";
+import { api, archivedProjectsQuery, projectQuery, projectsQuery, queryClient, runnersQuery, workspaceQuery } from "./api";
 
 type Action =
   | Parameters<typeof applyEvent>[1]
@@ -41,6 +41,8 @@ function reducer(state: ProjectState, action: Action): ProjectState {
 
 /** How long socket frames are gathered before they are applied together (about one screen frame). */
 const FLUSH_MS = 16;
+/** How long changes to files, memory or instructions gather before their list is fetched again. */
+const REFETCH_MS = 300;
 
 /**
  * Projects opened in this tab, as they were when last left. Opening one again
@@ -61,6 +63,7 @@ export function useProject(projectId: string) {
     // so a long sync or a busy terminal doesn't redraw the whole project for every line.
     let queued: Action[] = [];
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const refetching = new Map<string, ReturnType<typeof setTimeout>>();
     const flush = () => {
       clearTimeout(timer);
       timer = undefined;
@@ -83,7 +86,17 @@ export function useProject(projectId: string) {
       onEvent: (event) => {
         // Files, memory and instructions are fetched over HTTP; refetch the list that changed.
         if (event.type === "knowledge.changed") {
-          void queryClient.invalidateQueries({ queryKey: ["projects", projectId, event.kind] });
+          const { kind } = event;
+          // A folder upload changes hundreds of files in a row: one refetch for those close together.
+          if (!refetching.has(kind)) {
+            const refetch = () => (refetching.delete(kind), void queryClient.invalidateQueries({ queryKey: ["projects", projectId, kind] }));
+            refetching.set(kind, setTimeout(refetch, REFETCH_MS));
+          }
+        }
+        if (event.type === "project.archived") {
+          void queryClient.invalidateQueries({ queryKey: projectQuery(projectId).queryKey, exact: true });
+          void queryClient.invalidateQueries({ queryKey: projectsQuery.queryKey, exact: true });
+          void queryClient.invalidateQueries({ queryKey: archivedProjectsQuery.queryKey });
         }
         if (event.type === "workspace.changed") {
           void queryClient.invalidateQueries({ queryKey: workspaceQuery(projectId).queryKey });
@@ -104,6 +117,10 @@ export function useProject(projectId: string) {
     socketRef.current = socket;
     return () => {
       clearTimeout(timer);
+      for (const [kind, pending] of refetching) {
+        clearTimeout(pending);
+        void queryClient.invalidateQueries({ queryKey: ["projects", projectId, kind] });
+      }
       socket.close();
       socketRef.current = null;
     };

@@ -28,7 +28,7 @@ export const Notification = z.object({
 });
 export type Notification = z.infer<typeof Notification>;
 
-/** Per-user delivery channels. The in-app list always receives everything. */
+/** Per-user delivery channels. Which threads of a project reach them is ProjectNotify; the in-app list keeps a record of all. */
 export const NotificationSettings = z.object({
   email: z.boolean(),
   push: z.boolean(),

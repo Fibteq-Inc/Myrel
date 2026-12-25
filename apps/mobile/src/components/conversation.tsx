@@ -38,6 +38,7 @@ export function Conversation({
   workingCli,
   waits,
   placeholder,
+  archived,
   onSend,
   onPick,
   onEdit,
@@ -74,6 +75,8 @@ export function Conversation({
   /** Nothing runs now: `working` says what the work waits for (a usage limit's reset). */
   waits?: boolean;
   placeholder: string;
+  /** The project is archived: a line says so in the composer's place. */
+  archived?: boolean;
   /** `attachments` are paths of files the composer uploaded. */
   onSend: (body: string, attachments?: string[]) => void;
   /** A tap on a decision card's option: its label goes as the person's reply to that card. */
@@ -318,6 +321,8 @@ export function Conversation({
         <View style={{ paddingBottom: keyboardOpen ? 8 : Platform.OS === "ios" ? insets.bottom : insets.bottom + 4 }}>
           {findState.open ? (
             <FindBar find={findState} />
+          ) : archived ? (
+            <Text style={styles.archived}>{t("archiveProject.bannerMember")}</Text>
           ) : (
             <Composer placeholder={placeholder} onSend={onSend} tools={tools} handle={composer} threadId={threadId} />
           )}
@@ -500,6 +505,7 @@ const NO_SEARCH = async () => ({ hits: [], truncated: false, lastSeq: 0 });
 
 const useStyles = makeStyles((colors) =>
   StyleSheet.create({
+    archived: { color: colors.muted, fontSize: 14, lineHeight: 20, textAlign: "center", paddingHorizontal: 20, paddingVertical: 14 },
     list: { paddingHorizontal: 16, paddingVertical: 16, gap: 22, flexGrow: 1 },
     // Inverted lists flip their children; flip the empty state back.
     floating: { position: "absolute", bottom: 12, left: 16, right: 16, flexDirection: "row", justifyContent: "center", alignItems: "center", gap: 8 },

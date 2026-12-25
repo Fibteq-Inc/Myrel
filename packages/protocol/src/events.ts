@@ -220,6 +220,8 @@ export const ServerEvent = z.discriminatedUnion("type", [
   z.object({ type: z.literal("knowledge.changed"), kind: KnowledgeKind }),
   /** The project's local folder changed, or its computer came online or went offline. */
   z.object({ type: z.literal("workspace.changed") }),
+  /** The project was archived or restored; clients refetch it. */
+  z.object({ type: z.literal("project.archived"), archived: z.boolean() }),
   /** A task started, finished or changed. */
   z.object({ type: z.literal("task.updated"), task: Task }),
   /** New terminal output from a running task. Ephemeral: earlier output comes from the tasks endpoint. */

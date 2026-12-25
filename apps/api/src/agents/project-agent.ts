@@ -333,6 +333,8 @@ export type ThreadContext = {
   knowledge: KnowledgeSnapshot;
   routines: Routine[];
   defaultTimezone: string;
+  /** The project is archived: no turn starts. */
+  archived: boolean;
 };
 
 export type CoordinatorRequestKind = "permission" | "routing" | "handoff";
@@ -387,7 +389,7 @@ const CLI_COORDINATOR_TURN_MS = 150_000;
 const CLI_COORDINATOR_NOTE =
   "You run as a CLI on a project member's computer, with no tools of your own: no shell, files or web. Your only tools are Myrel's, on its MCP server: start_thread is mcp__myrel__start_thread, and so on. Act only through them; text you write outside a tool call reaches nobody.";
 /** Coordinator tools that only read: a CLI turn that called only these changed nothing yet. */
-const READ_ONLY_COORDINATOR_TOOLS = new Set(["memory_read", "list_files", "read_file", "list_routines", "file_upload_url"]);
+const READ_ONLY_COORDINATOR_TOOLS = new Set(["memory_read", "list_files", "search_files", "read_file", "list_routines", "file_upload_url"]);
 /** Relays the coordinator sees each turn, so it does not repeat one. */
 const RELAY_HISTORY = 20;
 /** Messages a client may catch up on after being away; past this it starts again from the newest ones. */
@@ -395,6 +397,12 @@ const RESYNC_LIMIT = 1000;
 
 /** A relay between the same two threads (either way) within this window is refused, so notes cannot bounce. */
 const RELAY_COOLDOWN_MS = 10 * 60 * 1000;
+/** Set in the object's storage while the project is archived. */
+const ARCHIVED_KEY = "archived";
+/** What someone reads when they try to change an archived project. */
+export const ARCHIVED_MESSAGE = "This project is archived: it can be read, not changed. An owner or admin can restore it.";
+/** Threads stopped side by side when the project is archived. */
+const ARCHIVE_STOPS = 10;
 /** How many recent coordinator notes in threads are searched for mentions of a thread that finished. */
 const MENTION_SCAN = 200;
 /** How many of those mentions the coordinator sees per finished thread. */
@@ -647,6 +655,8 @@ export class ProjectAgent extends Agent<Env> {
       created_at TEXT NOT NULL
     )`;
     // Threads that read text from outside the project (see external.ts), with the first place they read it.
+    // Whom each thread worked for, besides who wrote in it: a follow-up asked in the project chat, a routine's owner.
+    this.sql`CREATE TABLE IF NOT EXISTS thread_people (thread_id TEXT NOT NULL, user_id TEXT NOT NULL, PRIMARY KEY (thread_id, user_id))`;
     this.sql`CREATE TABLE IF NOT EXISTS marked_threads (thread_id TEXT PRIMARY KEY, source TEXT NOT NULL)`;
     this.knowledge = new KnowledgeStore(
       (strings, ...values) => this.sql(strings, ...values),
@@ -730,6 +740,8 @@ export class ProjectAgent extends Agent<Env> {
     }
 
     const event = parsed.data;
+    // Archived is read-only: people catch up on messages, nothing else.
+    if (event.type !== "sync" && this.isArchived()) return send(connection, { type: "error", code: "archived", message: ARCHIVED_MESSAGE });
     switch (event.type) {
       case "message.send": {
         if (event.threadId && !this.getThread(event.threadId)) {
@@ -1033,7 +1045,7 @@ export class ProjectAgent extends Agent<Env> {
    * Callable over RPC.
    */
   async sendAsUser(threadId: string, userId: string, body: string): Promise<Message | null> {
-    if (!this.getThread(threadId)) return null;
+    if (!this.getThread(threadId) || this.isArchived()) return null;
     const message = this.sendMessage({ threadId, authorKind: "user", authorId: userId, body });
     await this.threadMessageArrived(message, userId);
     return message;
@@ -1203,6 +1215,7 @@ export class ProjectAgent extends Agent<Env> {
    * Only an option's label, never their own words (those are written in the thread). Callable over RPC.
    */
   async pickFromHome(userId: string, input: { messageId: string; card: number; label: string }): Promise<{ ok: true } | { ok: false; error: string }> {
+    if (this.isArchived()) return { ok: false, error: ARCHIVED_MESSAGE };
     const target = this.getMessage(input.messageId);
     if (!target || target.authorKind !== "agent") return { ok: false, error: "That card is gone." };
     if (target.threadId && !this.getThread(target.threadId)) return { ok: false, error: "That card is gone." };
@@ -1250,6 +1263,7 @@ export class ProjectAgent extends Agent<Env> {
     paths: string[] = [],
     relay = true,
   ): Promise<{ message: Message; threadTitle: string | null } | { error: string }> {
+    if (this.isArchived()) return { error: ARCHIVED_MESSAGE };
     const thread = threadId ? this.getThread(threadId) : null;
     if (threadId && !thread) return { error: "That thread is gone." };
     let attachments: Attachment[];
@@ -1923,7 +1937,8 @@ export class ProjectAgent extends Agent<Env> {
    */
   async resolveIdleThreads(): Promise<void> {
     const now = Date.now();
-    const quiet = this.listThreads().filter((t) => answered(t) && quietLongEnough(t.updatedAt, this.lastMessageAt(t.id), now));
+    // An archived project stays as it was left; the looks go on for when it is brought back.
+    const quiet = this.isArchived() ? [] : this.listThreads().filter((t) => answered(t) && quietLongEnough(t.updatedAt, this.lastMessageAt(t.id), now));
     let left = false;
     if (quiet.length > 0) {
       const open = new Set((await listPullRequests(this.env.DB, this.name)).filter((pr) => pr.state === "open").map((pr) => pr.threadId as string));
@@ -2049,6 +2064,7 @@ export class ProjectAgent extends Agent<Env> {
       knowledge: this.knowledge.snapshot(),
       routines: this.listRoutines(),
       defaultTimezone: this.defaultTimezone(),
+      archived: this.isArchived(),
     };
   }
 
@@ -2094,10 +2110,23 @@ export class ProjectAgent extends Agent<Env> {
         path: `/projects/${this.name}/threads/${threadId}`,
         origin,
         quiet: options?.quiet,
+        involved: this.threadPeople(thread),
       });
     } catch (err) {
       this.ctx.waitUntil(reportError(this.env, "agent", "notification", err));
     }
+  }
+
+  /** A turn of the thread works for this person. Callable over RPC. */
+  threadWorksFor(threadId: string, userId: string): void {
+    this.sql`INSERT OR IGNORE INTO thread_people (thread_id, user_id) VALUES (${threadId}, ${userId})`;
+  }
+
+  /** The people a thread is about: who started it, wrote in it, or had a turn of it work for them. */
+  private threadPeople(thread: Thread): string[] {
+    return this.sql<{ id: string }>`
+      SELECT author_id AS id FROM messages WHERE author_kind = 'user' AND (thread_id = ${thread.id} OR id = ${thread.rootMessageId})
+      UNION SELECT user_id AS id FROM thread_people WHERE thread_id = ${thread.id}`.map((r) => r.id);
   }
 
   /**
@@ -2336,6 +2365,7 @@ export class ProjectAgent extends Agent<Env> {
    * runs in an hour a routine pauses and the project chat says why. Callable over RPC.
    */
   async githubEvent(event: RoutineGithubEvent): Promise<void> {
+    if (this.isArchived()) return;
     const now = Date.now();
     this.sql`DELETE FROM routine_events WHERE at < ${new Date(now - 7 * 24 * 3600_000).toISOString()}`;
     let onBranch: Map<string, Promise<boolean>> | null = null;
@@ -2420,6 +2450,7 @@ export class ProjectAgent extends Agent<Env> {
   }
 
   private async fireRoutine(routine: Routine, trigger?: { summary: string; text: string; external?: string }) {
+    if (this.isArchived()) return;
     const now = new Date().toISOString();
     this.sql`UPDATE routines SET last_run_at = ${now}, run_count = run_count + 1 WHERE id = ${routine.id}`;
     if (routine.target.kind === "thread") {
@@ -2450,7 +2481,7 @@ export class ProjectAgent extends Agent<Env> {
     const [row] = this.sql<RoutineRow>`SELECT * FROM routines WHERE id = ${id}`;
     if (row!.schedule_id) await this.cancelSchedule(row!.schedule_id);
     const routine = this.toRoutine(row!);
-    const next = routine.paused ? null : nextRun(routine.schedule, routine.lastRunAt);
+    const next = routine.paused || this.isArchived() ? null : nextRun(routine.schedule, routine.lastRunAt);
     let scheduleId: string | null = null;
     if (next) {
       const s = await this.schedule(next, "runRoutine", { routineId: id }, { idempotent: false });
@@ -2541,6 +2572,54 @@ export class ProjectAgent extends Agent<Env> {
 
   hasArtifactVersion(id: string, version: number): boolean {
     return this.artifacts.hasVersion(id, version);
+  }
+
+  // ---- Archiving --------------------------------------------------------
+
+  /** Archived: the project can be read and nothing in it runs (see projects/archive.ts). */
+  isArchived(): boolean {
+    return this.ctx.storage.kv.get<boolean>(ARCHIVED_KEY) === true;
+  }
+
+  /**
+   * Archives the project or restores it. Archiving ends the standing goal, takes the routines off the
+   * clock and stops every thread's work; a stopped thread goes on when someone writes there after the
+   * project is restored. Restoring puts the routines back on their schedules, without the runs that
+   * were due meanwhile. Callable over RPC; the caller checks who may.
+   */
+  async setArchived(archived: boolean, by: string): Promise<void> {
+    const before = this.isArchived();
+    if (archived) this.ctx.storage.kv.put(ARCHIVED_KEY, true);
+    else this.ctx.storage.kv.delete(ARCHIVED_KEY);
+    if (before !== archived) {
+      if (archived && this.getGoal()) this.endGoal();
+      this.sendMessage({
+        threadId: null,
+        authorKind: "system",
+        authorId: SYSTEM_ID,
+        body: archived
+          ? `${by} archived the project. Its work was stopped and its routines wait until it is restored.`
+          : `${by} restored the project. Its routines run again; a thread goes on when someone writes there.`,
+      });
+      this.emit({ type: "project.archived", archived });
+    }
+    // Done again on a repeated call, so one that failed halfway is finished by trying again.
+    for (const routine of this.listRoutines()) await this.arm(routine.id);
+    if (!archived) {
+      if (this.sql<{ n: number }>`SELECT COUNT(*) AS n FROM coordinator_inbox`[0]!.n > 0) await this.queue("coordinatorTurn", null);
+      return;
+    }
+    const working = new Set([...this.active.keys()].filter((id) => id !== null));
+    const threads = this.listThreads().filter((t) => !t.resolved || working.has(t.id));
+    for (let i = 0; i < threads.length; i += ARCHIVE_STOPS) {
+      await Promise.all(
+        threads.slice(i, i + ARCHIVE_STOPS).map(async (t) => {
+          const agent = await getAgentByName(this.env.THREAD_AGENT, t.id);
+          const stopped = await agent.stop().catch((err: unknown) => ({ ok: false as const, error: String(err) }));
+          if (!stopped.ok) console.error("archiving: stopping a thread failed", t.id, stopped.error);
+        }),
+      );
+    }
   }
 
   // ---- Deletion ---------------------------------------------------------
@@ -3236,6 +3315,8 @@ export class ProjectAgent extends Agent<Env> {
 
   /** Queue callback: one coordinator turn over everything in the inbox. */
   async coordinatorTurn(): Promise<void> {
+    // What came in stays in the inbox; restoring the project queues a turn for it.
+    if (this.isArchived()) return;
     const rows = this.sql<InboxRow>`SELECT * FROM coordinator_inbox WHERE id > ${this.coordinatorTaken} ORDER BY id`;
     if (rows.length === 0) return; // an earlier turn already took these
     const first = rows[0]!.id;
@@ -3945,6 +4026,11 @@ export class ProjectAgent extends Agent<Env> {
     return { found: true, text: await this.knowledge.readText(path), size: file.size };
   }
 
+  /** Callable over RPC, like readFileText. */
+  searchFileText(query: string, prefix: string) {
+    return this.knowledge.searchText(query, prefix);
+  }
+
   writeFileText(path: string, content: string, by: Author, marked: string | null = null) {
     return this.knowledge.writeText(path, content, by, marked);
   }
@@ -3995,7 +4081,7 @@ export class ProjectAgent extends Agent<Env> {
 
   /** A thread finished: count it, and start upkeep once it is due. The upkeep thread itself does not count. */
   private async countForUpkeep(threadId: string) {
-    if (threadId === this.knowledge.getSetting(UPKEEP_KEYS.threadId)) return;
+    if (this.isArchived() || threadId === this.knowledge.getSetting(UPKEEP_KEYS.threadId)) return;
     const threadsSince = Number(this.knowledge.getSetting(UPKEEP_KEYS.threadsSince) ?? 0) + 1;
     this.knowledge.setSetting(UPKEEP_KEYS.threadsSince, String(threadsSince));
     const lastRunAt = this.knowledge.getSetting(UPKEEP_KEYS.lastRunAt);
@@ -4127,6 +4213,7 @@ export class ProjectAgent extends Agent<Env> {
       memoryNames: () => this.listMemory().map((m) => m.name),
       listFiles: (prefix) => this.listFiles(prefix),
       readText: (path) => this.readFileText(path),
+      searchText: (query, prefix) => this.searchFileText(query, prefix),
       writeText: (path, content) => this.writeFileText(path, content, by),
     };
   }

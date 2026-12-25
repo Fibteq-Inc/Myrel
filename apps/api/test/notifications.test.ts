@@ -245,4 +245,52 @@ describe("notifications", () => {
     await agent.closeThread(working.id, { reason: "misrouted", by: "coordinator" });
     expect((await kinds()).filter((n) => n.threadId === working.id)).toEqual([]);
   });
+
+  it("tells each member only what they picked for the project, and keeps the rest as read", async () => {
+    const { token, project, agent } = await setup();
+    const join = async (name: string) => {
+      const signUp = await api("/api/auth/sign-up/email", {
+        method: "POST",
+        body: JSON.stringify({ email: `${name}${crypto.randomUUID()}@example.com`, password: "correct-horse-battery", name }),
+      });
+      const t = signUp.headers.get("set-auth-token")!;
+      const { user } = (await (await api("/api/auth/get-session", { token: t })).json()) as { user: { id: string } };
+      await env.DB.prepare("INSERT INTO project_members (project_id, user_id, role, created_at) VALUES (?, ?, 'member', ?)").bind(project.id, user.id, Date.now()).run();
+      return { token: t, id: user.id };
+    };
+    const mine = await join("mine");
+    const off = await join("off");
+    const pick = (t: string, notify: string) => api(`/api/projects/${project.id}/notify`, { method: "PUT", token: t, body: JSON.stringify({ notify }) });
+    const unread = async (t: string) => ((await (await api("/api/notifications", { token: t })).json()) as { unread: number }).unread;
+    const listed = async (t: string) => ((await (await api("/api/notifications", { token: t })).json()) as { notifications: unknown[] }).notifications.length;
+
+    expect(((await (await api(`/api/projects/${project.id}`, { token: mine.token })).json()) as { project: Project }).project.notify).toBe("all");
+    expect(((await (await pick(mine.token, "mine")).json()) as { project: Project }).project.notify).toBe("mine");
+    expect((await pick(off.token, "off")).status).toBe(200);
+    expect((await pick(off.token, "sometimes")).status).toBe(400);
+
+    const open = async (author: string) => {
+      const root = await agent.sendMessage({ threadId: null, authorKind: "user", authorId: author, body: "do it" });
+      return agent.createThread(root.id, "Work");
+    };
+    emails.length = 0;
+    const others = await open("x");
+    await agent.notifyThread(others.id, "done", "Done.");
+    expect([await unread(token), await unread(mine.token), await unread(off.token)]).toEqual([1, 0, 0]);
+    expect([await listed(mine.token), await listed(off.token)]).toEqual([1, 1]);
+    expect(emails).toHaveLength(1);
+
+    // Started by them, written in by them, or a turn of it worked for them.
+    await agent.notifyThread((await open(mine.id)).id, "ready", "Here.");
+    await agent.sendMessage({ threadId: others.id, authorKind: "user", authorId: mine.id, body: "me too" });
+    await agent.notifyThread(others.id, "ready", "Here.");
+    const forwarded = await open("x");
+    await agent.threadWorksFor(forwarded.id, mine.id);
+    await agent.notifyThread(forwarded.id, "ready", "Here.");
+    expect(await unread(mine.token)).toBe(3);
+    // Nobody's thread (Myrel started it): not lost on someone who only hears of their own.
+    const post = await agent.sendMessage({ threadId: null, authorKind: "system", authorId: "myrel", body: "Upkeep" });
+    await agent.notifyThread((await agent.createThread(post.id, "Upkeep")).id, "decision", "Delete it?");
+    expect([await unread(mine.token), await unread(off.token)]).toEqual([4, 0]);
+  });
 });

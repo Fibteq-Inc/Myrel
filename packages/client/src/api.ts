@@ -48,6 +48,7 @@ import type {
   MemoryUpkeepState,
   Message,
   Project,
+  ProjectNotify,
   ProjectCategory,
   ProjectFile,
   ProjectRepo,
@@ -398,6 +399,16 @@ export class ApiClient {
     return (await this.request<{ projects: Project[] }>("/api/projects")).projects;
   }
 
+  /** The archived projects, which listProjects leaves out; none from a server older than archiving. */
+  async listArchivedProjects() {
+    return (await this.request<{ projects: Project[] }>("/api/projects?archived=true")).projects.filter((p) => p.archivedAt);
+  }
+
+  /** Archives the project for everyone, or restores it. Owners and admins only. */
+  async archiveProject(id: string, archived: boolean) {
+    return (await this.request<{ project: Project }>(`${projectPath(id)}/archive`, { method: "PUT", body: { archived } })).project;
+  }
+
   async createProject(input: CreateProjectInput) {
     return (await this.request<{ project: Project }>("/api/projects", { method: "POST", body: input })).project;
   }
@@ -405,6 +416,11 @@ export class ApiClient {
   /** Pins or unpins the project for the signed-in person only. */
   async pinProject(id: string, pinned: boolean) {
     return (await this.request<{ project: Project }>(`${projectPath(id)}/pin`, { method: "PUT", body: { pinned } })).project;
+  }
+
+  /** What the signed-in person is notified about in the project. */
+  async setProjectNotify(id: string, notify: ProjectNotify) {
+    return (await this.request<{ project: Project }>(`${projectPath(id)}/notify`, { method: "PUT", body: { notify } })).project;
   }
 
   /** Puts the project in one of the signed-in person's own categories, or in none. */
