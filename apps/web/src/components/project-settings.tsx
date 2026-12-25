@@ -389,6 +389,13 @@ function BudgetSetting({ projectId, canManage }: { projectId: string; canManage:
         onSave={(goalBudget) => save.mutate({ goalBudget })}
         disabled={!canManage}
       />
+      <SwitchRow
+        label={t("projectSettings.resumeAfterLimit")}
+        hint={t("projectSettings.resumeAfterLimitHint")}
+        checked={settings.resumeAfterLimit}
+        disabled={!canManage}
+        onChange={(resumeAfterLimit) => save.mutate({ resumeAfterLimit })}
+      />
       <HowItWorks>
         <p>{t("budget.detail")}</p>
       </HowItWorks>

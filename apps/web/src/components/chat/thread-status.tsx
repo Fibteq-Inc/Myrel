@@ -1,13 +1,14 @@
-import { checklistProgress, parseChecklist } from "@myrel/client";
+import { checklistProgress, limitResumesAt, parseChecklist, resumeTime } from "@myrel/client";
 import type { MessageKey, Translate } from "@myrel/i18n";
 import { useT } from "@myrel/i18n/react";
 import type { Thread, ThreadCloseReason } from "@myrel/protocol";
-import { CircleAlert, CircleCheck, CircleDot, CircleMinus, CirclePause, LoaderCircle } from "lucide-react";
+import { CircleAlert, CircleCheck, CircleDot, CircleMinus, CirclePause, Clock, LoaderCircle } from "lucide-react";
 
-type StatusKey = "working" | "blocked" | "review_ready" | "replied" | "done" | "failed" | "closed";
+type StatusKey = "working" | "limited" | "blocked" | "review_ready" | "replied" | "done" | "failed" | "closed";
 
 const STATUS: Record<StatusKey, { label: MessageKey; tone: string }> = {
   working: { label: "status.working", tone: "text-subtle" },
+  limited: { label: "status.limited", tone: "text-subtle" },
   blocked: { label: "status.reviewReady", tone: "text-warn" },
   review_ready: { label: "status.reviewReady", tone: "text-warn" },
   replied: { label: "status.replied", tone: "text-subtle" },
@@ -26,12 +27,15 @@ const CLOSED: Record<ThreadCloseReason, MessageKey> = {
 function statusKey(thread: Thread): StatusKey {
   if (thread.closeReason) return "closed";
   if (thread.resolved) return "done";
+  if (limitResumesAt(thread)) return "limited";
   return thread.status === "review_ready" && !thread.needs ? "replied" : thread.status;
 }
 
 /** The thread's state in a few words, plus the color class it reads in. */
 export function threadStatus(thread: Thread, t: Translate) {
   const { label, tone } = STATUS[statusKey(thread)];
+  const resumes = limitResumesAt(thread);
+  if (resumes) return { label: t("status.limited", { time: resumeTime(resumes) }), tone };
   return { label: t(thread.closeReason ? CLOSED[thread.closeReason] : label), tone };
 }
 
@@ -40,7 +44,7 @@ export function threadStatus(thread: Thread, t: Translate) {
  * its plan is (e.g. "2/5"), else its status.
  */
 export function threadActivity(thread: Thread, t: Translate): { label: string; tone: string; progress?: string } {
-  if (thread.status === "working" && !thread.resolved && thread.statusText) {
+  if (thread.status === "working" && !thread.resolved && !thread.resumesAt && thread.statusText) {
     const { items } = parseChecklist(thread.statusText);
     const step = activeStep(items);
     const { done, total } = checklistProgress(items);
@@ -64,6 +68,8 @@ export function ThreadStatusIcon({ thread, size = 16 }: { thread: Thread; size?:
   switch (key) {
     case "working":
       return <LoaderCircle {...props} className="flex-none animate-spin text-accent" />;
+    case "limited":
+      return <Clock {...props} className="flex-none text-subtle" />;
     case "blocked":
       return <CirclePause {...props} className="flex-none text-warn" />;
     case "review_ready":

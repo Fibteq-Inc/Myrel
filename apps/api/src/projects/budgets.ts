@@ -28,3 +28,9 @@ export async function projectBudgets(env: Env, projectId: string): Promise<{ thr
     .where(eq(projects.id, projectId));
   return { thread: parseBudget(row?.thread), goal: parseBudget(row?.goal) };
 }
+
+/** Whether the project's threads continue on their own once a CLI's usage limit resets (ProjectSettings.resumeAfterLimit). */
+export async function resumesAfterLimit(env: Env, projectId: string): Promise<boolean> {
+  const [row] = await createDb(env.DB).select({ on: projects.resumeAfterLimit }).from(projects).where(eq(projects.id, projectId));
+  return row?.on ?? false;
+}

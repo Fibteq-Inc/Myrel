@@ -43,6 +43,16 @@ A thread's **Statistics** button, under its message box, shows its budget next t
 
 A goal's banner at the top of the project chat shows what it used against its budget, with **Change** next to it. A budget you name when you give the goal ("until 9 tomorrow, at most 5 dollars") wins over the project's.
 
+## When a CLI reaches its usage limit
+
+This is your subscription's own limit, not a Myrel budget. When Claude Code or Codex on your computer stops at it, the thread says when the limit resets and continues by itself after that, where it left off. Until then it shows **Continues** with the time.
+
+- To go on sooner, pick another CLI or account in the message box and write in the thread.
+- **Stop** ends the wait; the thread then continues when someone writes.
+- CI results, routines and notes from other threads wait for the reset too.
+
+It is on by default. Owners and admins turn it off with **Project settings** → **Checks** → **Budget** → **Continue when the usage limit resets**.
+
 ## Cost per merged pull request
 
 To see what finished work costs, **Per merged pull request** shows the tokens and estimated cost behind each merged pull request:

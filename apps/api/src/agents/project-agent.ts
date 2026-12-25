@@ -233,6 +233,8 @@ type ThreadRow = {
   parent_id: string | null;
   /** JSON UsageBudget (Thread.budget), or null. */
   budget: string | null;
+  /** When it goes on after its CLI's usage limit (Thread.resumesAt), or null. */
+  resumes_at: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -313,7 +315,7 @@ export type NewMessage = Pick<Message, "threadId" | "authorKind" | "authorId" | 
 };
 
 export type ThreadPatch = Partial<
-  Pick<Thread, "title" | "status" | "statusText" | "needs" | "resolved" | "closeReason" | "duplicateOf" | "label" | "cli" | "runner" | "model" | "seenSeq" | "budget">
+  Pick<Thread, "title" | "status" | "statusText" | "needs" | "resolved" | "closeReason" | "duplicateOf" | "label" | "cli" | "runner" | "model" | "seenSeq" | "budget" | "resumesAt">
 >;
 
 /** What a thread agent reads at the start of each turn. */
@@ -559,6 +561,8 @@ export class ProjectAgent extends Agent<Env> {
     if (!threadColumns.some((c) => c.name === "parent_id")) this.sql`ALTER TABLE threads ADD COLUMN parent_id TEXT`;
     // Added with thread budgets: the thread's own (Thread.budget).
     if (!threadColumns.some((c) => c.name === "budget")) this.sql`ALTER TABLE threads ADD COLUMN budget TEXT`;
+    // Added with continuing a thread once its CLI's usage limit resets (Thread.resumesAt).
+    if (!threadColumns.some((c) => c.name === "resumes_at")) this.sql`ALTER TABLE threads ADD COLUMN resumes_at TEXT`;
     this.sql`CREATE TABLE IF NOT EXISTS reactions (
       message_id TEXT NOT NULL,
       emoji TEXT NOT NULL,
@@ -1824,11 +1828,13 @@ export class ProjectAgent extends Agent<Env> {
     }
     // Back at work or finished, the thread no longer waits on anyone.
     if (next.status === "working" || next.resolved) next.needs = null;
+    // A new state (a turn starting, a stop, a resolve) ends the wait for a usage limit unless it says otherwise.
+    if (next.resolved || (patch.status !== undefined && patch.resumesAt === undefined)) next.resumesAt = null;
     this.sql`UPDATE threads SET title = ${next.title}, status = ${next.status}, status_text = ${next.statusText}, needs = ${next.needs},
       resolved = ${next.resolved ? 1 : 0}, close_reason = ${next.closeReason}, duplicate_of = ${next.duplicateOf},
       label = ${next.label}, cli = ${next.cli ? JSON.stringify(next.cli) : null}, runner = ${next.runner ? JSON.stringify(next.runner) : null},
       model = ${next.model ? JSON.stringify(next.model) : null}, seen_seq = ${next.seenSeq},
-      budget = ${next.budget ? JSON.stringify(next.budget) : null}, updated_at = ${next.updatedAt} WHERE id = ${id}`;
+      budget = ${next.budget ? JSON.stringify(next.budget) : null}, resumes_at = ${next.resumesAt}, updated_at = ${next.updatedAt} WHERE id = ${id}`;
     this.emit({ type: "thread.updated", thread: next });
     this.syncActivity();
     // Every way a thread finishes passes here (its agent, a person, its pull requests merging), and
@@ -4119,6 +4125,7 @@ export class ProjectAgent extends Agent<Env> {
       seenSeq: r.seen_seq ?? null,
       parentId: r.parent_id ?? null,
       budget: r.budget ? (JSON.parse(r.budget) as UsageBudget) : null,
+      resumesAt: r.resumes_at ?? null,
       summary: this.threadSummary(r.id),
       createdAt: r.created_at,
       updatedAt: r.updated_at,

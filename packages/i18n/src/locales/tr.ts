@@ -637,6 +637,8 @@ export const tr: Catalog = {
 
   // Thread status
   "status.working": "Çalışıyor",
+  "status.limited": "Devam: {time}",
+  "thread.limitWait": "Kullanım sınırı doldu; devam: {time}",
   "status.replied": "Yanıtladı",
   "status.reviewReady": "Seni bekliyor",
   "status.done": "Çözüldü",
@@ -1075,6 +1077,8 @@ export const tr: Catalog = {
   "projectSettings.visualCheckHint": "Ekranları telefon, tablet ve masaüstünde, açık ve koyu temada açıp bakar.",
   "projectSettings.codeReview": "Otomatik kod incelemesi",
   "projectSettings.codeReviewHint": "CI'dan geçen her commit'i başka bir CLI okur; GitHub'a bir şey yazmaz.",
+  "projectSettings.resumeAfterLimit": "Kullanım sınırı sıfırlanınca devam et",
+  "projectSettings.resumeAfterLimitHint": "CLI'ın kullanım sınırına takılan thread, sınır sıfırlanınca kendiliğinden sürer.",
   "projectSettings.visualCheckDetail": "Ayrı bir ajan uygulamayı açar, telefon, tablet ve masaüstü genişliğinde, açık ve koyu temada ekran görüntüsü alır ve bulduklarını değişikliği yapan ajana geri gönderir. Her kontrol fazladan bir ajan turu harcar ve bilgisayarda tarayıcı ister.",
   "projectSettings.codeReviewDetail": "Bir thread'in PR'ında yeni bir commit CI'dan her geçtiğinde, başka bir CLI ile çalışan ayrı bir ajan değişikliği reponun kurallarına göre okur ve bulduklarını kodu yazan ajana geri gönderir, en fazla iki tur. Bulgular Myrel'de kalır, GitHub'a bir şey yazılmaz. Her inceleme fazladan bir ajan turu harcar.",
   "visualCheck.title": "Görsel kontrol · tur {round}",

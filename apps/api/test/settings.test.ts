@@ -147,6 +147,7 @@ describe("project settings", () => {
       upkeep: { mode: "default" },
       threadBudget: null,
       goalBudget: null,
+      resumeAfterLimit: true,
     });
     const claude = await json<{ settings: ProjectSettings }>(patch(alice.token, { cloudCli: "claude" }));
     expect(claude.settings.cloudCli).toBe("claude");
