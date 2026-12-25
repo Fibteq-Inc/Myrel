@@ -2364,6 +2364,7 @@ export const tr: Catalog = {
   "mobile.offlineBody": "Bağlantını kontrol edip tekrar dene.",
   "mobile.retry": "Tekrar dene",
   "mobile.signOutConfirm": "{email} hesabından çıkılsın mı?",
+  "mobile.knowledge": "Hafıza",
   "mobile.projectSettings": "Proje ayarları",
   "mobile.skillUpload": "SKILL.md yükle",
   "mobile.openInBrowser": "Tarayıcıda aç",

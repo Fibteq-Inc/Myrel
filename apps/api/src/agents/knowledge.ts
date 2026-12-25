@@ -3,6 +3,7 @@ import {
   type AuthorKind,
   type Instructions,
   MAX_FILE_SIZE,
+  MAX_INSTRUCTIONS_LENGTH,
   MEMORY_INDEX,
   type MarkMemoryInput,
   type MemoryEntry,
@@ -532,6 +533,44 @@ export type KnowledgeHost = {
    */
   fileLink?(path: string, mode: "get" | "put"): Promise<string | null>;
 };
+
+/**
+ * The instructions with one passage changed: `find` must be there exactly once; empty, `replace` goes
+ * at the end. Checked when the card is posted and again when it is allowed, as people may edit them meanwhile.
+ */
+export function editInstructions(text: string, { find, replace }: { find: string; replace: string }): string {
+  if (!find.trim() && !replace.trim()) throw new Error("Give the passage to change, or the text to add.");
+  if (find === replace) throw new Error("The passage and its replacement are the same.");
+  let next: string;
+  if (!find.trim()) next = text.trim() ? `${text.trimEnd()}\n\n${replace.trim()}` : replace.trim();
+  else {
+    const parts = text.split(find);
+    if (parts.length === 1) throw new Error("The project instructions do not have that passage; they may have changed. Copy it exactly as they have it now.");
+    if (parts.length > 2) throw new Error("That passage is in the project instructions more than once; copy more of the text around it.");
+    next = parts.join(replace).trim();
+  }
+  if (next.length > MAX_INSTRUCTIONS_LENGTH) throw new Error(`The instructions would be ${next.length} characters long; at most ${MAX_INSTRUCTIONS_LENGTH} fit.`);
+  return next;
+}
+
+/** A thread agent's way to change the project instructions; the thread agent puts every call to a person on a card first. */
+export function instructionTools(host: { change(edit: { find: string; replace: string }): Promise<void> }): Tool[] {
+  return [
+    tool({
+      name: "change_instructions",
+      description:
+        "Propose a change to the project instructions, which every agent in the project follows. It always goes to a person on a card that shows the text before and after; Myrel makes it once they allow it. Use it only when a person asks for it or sets a rule all work must follow; what you learned or decided yourself goes in memory.",
+      input: z.object({
+        find: z.string().max(MAX_INSTRUCTIONS_LENGTH).describe("The passage to change, copied exactly from the project instructions. Empty to add text at the end."),
+        replace: z.string().max(MAX_INSTRUCTIONS_LENGTH).describe("What it becomes. Empty to remove the passage."),
+      }),
+      run: async (edit) => {
+        await host.change(edit);
+        return "Changed the project instructions.";
+      },
+    }),
+  ];
+}
 
 export const KNOWLEDGE_GUIDE = `Project knowledge:
 - Project instructions are set by members. Follow them in everything you do.

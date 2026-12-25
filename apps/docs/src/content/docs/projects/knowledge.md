@@ -3,7 +3,7 @@ title: Instructions, memory and files
 description: Tell Myrel how your project works, once, for every task.
 ---
 
-Every task in the project works from three things: instructions and memory, in the **Memory and instructions** tab (the brain icon), and files, in the **Files** tab.
+Every task in the project works from three things: instructions and memory, in the **Memory and instructions** tab (the brain icon; **Memory** in the mobile app), and files, in the **Files** tab.
 
 ## Instructions
 
@@ -12,6 +12,8 @@ Rules every task in the project follows, such as the tone to write in, the branc
 1. Open **Memory and instructions** → **Instructions**.
 2. Write your rules in plain words.
 3. Choose **Save instructions**.
+
+You can also ask in a thread or in the project chat: "from now on, open every pull request as a draft". Myrel then shows the passage as it is now and as it would be on a card, and changes the instructions only when you choose **Allow this change**. The person the thread works for and the project's owners and admins can answer.
 
 Under them, **From the repositories** shows the `AGENTS.md` and `CLAUDE.md` at the root of each connected repository. Agents follow those too, as coding CLIs read them from the checkout. They are shown read-only: change them in the repository (**Open on GitHub**). A `CLAUDE.md` that only points at `AGENTS.md` (`@AGENTS.md`) is left out.
 
