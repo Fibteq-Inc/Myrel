@@ -20,6 +20,7 @@ export * from "./routines";
 export * from "./secrets";
 export * from "./server";
 export * from "./tasks";
+export * from "./thread-groups";
 export * from "./socket";
 export * from "./theme";
 export * from "./token-store";

@@ -475,6 +475,9 @@ export type ProjectActivity = z.infer<typeof ProjectActivity>;
  */
 export const REPLIED_LIVE_DAYS = 7;
 
+/** An open thread that answered, asks nothing and has nothing open is resolved after this many quiet days. */
+export const IDLE_RESOLVE_DAYS = 7;
+
 /** An open thread as the project list shows it. */
 export const LiveThread = z.object({
   id: ThreadId,

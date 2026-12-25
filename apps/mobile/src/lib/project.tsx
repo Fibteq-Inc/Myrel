@@ -45,6 +45,8 @@ type ProjectValue = {
   emit(event: ClientEventInput): void;
   /** Loads a thread's tasks (the open ones with their terminal output) and the pull requests they opened. */
   loadTasks(threadId: string): Promise<void>;
+  /** Loads the project's open pull requests, which the Threads tab groups by. */
+  loadPullRequests(): Promise<void>;
   /** Fetches a conversation's newest page (null: the project chat), or the page before `beforeSeq`. */
   /** A conversation's newest page, the page before `beforeSeq`, or (`sinceSeq`) everything from that message up to it. */
   /** Fetches a page of a conversation into the project's state, and hands it back. */
@@ -145,6 +147,10 @@ export function ProjectProvider({ projectId, children }: { projectId: string; ch
     },
     [api, projectId],
   );
+  const loadPullRequests = useCallback(
+    async () => dispatch({ type: "pullRequests", pullRequests: await api.listProjectPullRequests(projectId) }),
+    [api, projectId],
+  );
   const loadConversation = useCallback(
     async (threadId: string | null, beforeSeq?: number, sinceSeq?: number) => {
       const page = await api.getConversationPage(projectId, threadId, beforeSeq, sinceSeq);
@@ -154,8 +160,8 @@ export function ProjectProvider({ projectId, children }: { projectId: string; ch
     [api, projectId],
   );
   const value = useMemo<ProjectValue>(
-    () => ({ projectId, state, status, ready, send, emit, loadTasks, loadConversation }),
-    [projectId, state, status, ready, send, emit, loadTasks, loadConversation],
+    () => ({ projectId, state, status, ready, send, emit, loadTasks, loadPullRequests, loadConversation }),
+    [projectId, state, status, ready, send, emit, loadTasks, loadPullRequests, loadConversation],
   );
   return (
     <ProjectIdContext value={projectId}>

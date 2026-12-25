@@ -475,6 +475,9 @@ describe("pull requests", () => {
 
     const listed = await api(`/api/projects/${project.id}/threads/${thread.id}/pull-requests`, { token });
     expect(((await listed.json()) as { pullRequests: PullRequest[] }).pullRequests.map((p) => p.url)).toEqual([url]);
+    const ofProject = await api(`/api/projects/${project.id}/pull-requests`, { token });
+    expect(((await ofProject.json()) as { pullRequests: PullRequest[] }).pullRequests.map((p) => p.threadId)).toEqual([thread.id]);
+    expect((await api(`/api/projects/${project.id}/pull-requests`, { token: await signUp() })).status).toBe(404);
 
     // CI fails: the card turns red and the thread's agent is woken with the failing check.
     fakeGithub.checks["sha-1"] = { check_runs: [{ name: "test", status: "completed", conclusion: "failure" }], statuses: [] };
