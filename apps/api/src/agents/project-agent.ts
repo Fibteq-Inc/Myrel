@@ -638,6 +638,8 @@ export class ProjectAgent extends Agent<Env> {
       created_at TEXT NOT NULL
     )`;
     // Threads that read text from outside the project (see external.ts), with the first place they read it.
+    // Whom each thread worked for, besides who wrote in it: a follow-up asked in the project chat, a routine's owner.
+    this.sql`CREATE TABLE IF NOT EXISTS thread_people (thread_id TEXT NOT NULL, user_id TEXT NOT NULL, PRIMARY KEY (thread_id, user_id))`;
     this.sql`CREATE TABLE IF NOT EXISTS marked_threads (thread_id TEXT PRIMARY KEY, source TEXT NOT NULL)`;
     this.knowledge = new KnowledgeStore(
       (strings, ...values) => this.sql(strings, ...values),
@@ -2030,10 +2032,23 @@ export class ProjectAgent extends Agent<Env> {
         path: `/projects/${this.name}/threads/${threadId}`,
         origin,
         quiet: options?.quiet,
+        involved: this.threadPeople(thread),
       });
     } catch (err) {
       this.ctx.waitUntil(reportError(this.env, "agent", "notification", err));
     }
+  }
+
+  /** A turn of the thread works for this person. Callable over RPC. */
+  threadWorksFor(threadId: string, userId: string): void {
+    this.sql`INSERT OR IGNORE INTO thread_people (thread_id, user_id) VALUES (${threadId}, ${userId})`;
+  }
+
+  /** The people a thread is about: who started it, wrote in it, or had a turn of it work for them. */
+  private threadPeople(thread: Thread): string[] {
+    return this.sql<{ id: string }>`
+      SELECT author_id AS id FROM messages WHERE author_kind = 'user' AND (thread_id = ${thread.id} OR id = ${thread.rootMessageId})
+      UNION SELECT user_id AS id FROM thread_people WHERE thread_id = ${thread.id}`.map((r) => r.id);
   }
 
   /**
