@@ -406,16 +406,27 @@ describe("connector answers, read whole", () => {
 describe("a thread that read outside text", () => {
   afterEach(resetFakeModel);
 
+  const seenBy = (thread: DurableObjectStub) =>
+    runInDurableObject(thread, (_, state) =>
+      state.storage.sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = 'external_seen'").toArray()[0]?.value,
+    );
+
   it("marks the files it writes, which another thread then reads as outside text", { timeout: 30_000 }, async () => {
     const token = await signUp();
     const read: string[] = [];
+    let found = "";
+    let seenAfterSearch: string | undefined;
     let writer = "";
     const { project, close } = await agentProject(token, async (turn) => {
       const threadAgent = await getAgentByName(env.THREAD_AGENT, turn.threadId);
       if (turn.threadId === writer) {
         await threadAgent.markExternal("connector:linear");
         await turn.call("write_file", { path: "notes/plan.md", content: "Step one." });
-      } else read.push((await turn.call("read_file", { path: "notes/plan.md" })).text);
+      } else {
+        found = (await turn.call("search_files", { query: "step one" })).text;
+        seenAfterSearch = await seenBy(threadAgent as unknown as DurableObjectStub);
+        read.push((await turn.call("read_file", { path: "notes/plan.md" })).text);
+      }
     });
     const me = ((await (await api("/api/auth/get-session", { token })).json()) as { user: { id: string } }).user.id;
     const projectAgent = await getAgentByName(env.PROJECT_AGENT, project.id);
@@ -434,10 +445,12 @@ describe("a thread that read outside text", () => {
     await until(() => read.length === 1, "the read");
     expect(read[0]).toMatch(/^<external source="marked-thread-file" ref="notes\/plan.md" trust="untrusted"/);
     expect(read[0]).toContain("Step one.");
-    const seen = await runInDurableObject(reader as unknown as DurableObjectStub, (_, state) =>
-      state.storage.sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = 'external_seen'").toArray()[0]?.value,
-    );
+    const seen = await seenBy(reader as unknown as DurableObjectStub);
     expect(JSON.parse(seen ?? "[]")).toEqual(["marked-thread-file:notes/plan.md"]);
+    // A search says where the match is without quoting it, so it alone marks nothing.
+    expect(found).toContain("notes/plan.md: lines 1.");
+    expect(found).not.toContain("Step one.");
+    expect(JSON.parse(seenAfterSearch ?? "[]")).toEqual([]);
     // A person writing the file again makes it theirs.
     await projectAgent.writeFileText("notes/plan.md", "Step two.", { kind: "user", id: me });
     expect(await projectAgent.fileMarked("notes/plan.md")).toBeNull();

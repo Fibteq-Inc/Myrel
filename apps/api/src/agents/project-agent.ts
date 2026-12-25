@@ -382,7 +382,7 @@ const CLI_COORDINATOR_TURN_MS = 150_000;
 const CLI_COORDINATOR_NOTE =
   "You run as a CLI on a project member's computer, with no tools of your own: no shell, files or web. Your only tools are Myrel's, on its MCP server: start_thread is mcp__myrel__start_thread, and so on. Act only through them; text you write outside a tool call reaches nobody.";
 /** Coordinator tools that only read: a CLI turn that called only these changed nothing yet. */
-const READ_ONLY_COORDINATOR_TOOLS = new Set(["memory_read", "list_files", "read_file", "list_routines", "file_upload_url"]);
+const READ_ONLY_COORDINATOR_TOOLS = new Set(["memory_read", "list_files", "search_files", "read_file", "list_routines", "file_upload_url"]);
 /** Relays the coordinator sees each turn, so it does not repeat one. */
 const RELAY_HISTORY = 20;
 /** Messages a client may catch up on after being away; past this it starts again from the newest ones. */
@@ -3829,6 +3829,11 @@ export class ProjectAgent extends Agent<Env> {
     return { found: true, text: await this.knowledge.readText(path), size: file.size };
   }
 
+  /** Callable over RPC, like readFileText. */
+  searchFileText(query: string, prefix: string) {
+    return this.knowledge.searchText(query, prefix);
+  }
+
   writeFileText(path: string, content: string, by: Author, marked: string | null = null) {
     return this.knowledge.writeText(path, content, by, marked);
   }
@@ -4011,6 +4016,7 @@ export class ProjectAgent extends Agent<Env> {
       memoryNames: () => this.listMemory().map((m) => m.name),
       listFiles: (prefix) => this.listFiles(prefix),
       readText: (path) => this.readFileText(path),
+      searchText: (query, prefix) => this.searchFileText(query, prefix),
       writeText: (path, content) => this.writeFileText(path, content, by),
     };
   }

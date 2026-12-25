@@ -47,7 +47,7 @@ import {
   type InputField,
   type InputValue,
   parseConnectorInput,
-  normalizeFilePath,
+  UPLOADS_FOLDER,
 } from "@myrel/protocol";
 import {
   emptyProgress,
@@ -3450,7 +3450,20 @@ export class ThreadAgent extends Agent<Env> {
         memoryNames: async () => (await project.listMemory()).map((m) => m.name),
         listFiles: (prefix?: string) => project.listFiles(prefix),
         readText: (path: string) => project.readFileText(path),
-        // What a marked thread writes is marked too, so other agents read it as outside text (read_file below).
+        searchText: (query: string, prefix: string) => project.searchFileText(query, prefix),
+        // Files people uploaded (often from outside) and files a marked thread wrote come back as data.
+        quote: async (path: string, text: string) => {
+          // What a marked thread wrote may carry what that thread read: outside text, and it marks this one.
+          if (await project.fileMarked(path)) {
+            await this.markExternal(`marked-thread-file:${path}`);
+            return wrapExternal({ source: "marked-thread-file", ref: path, trust: "untrusted" }, text).text;
+          }
+          if (!path.startsWith(`${UPLOADS_FOLDER}/`)) return text;
+          const wrapped = wrapExternal({ source: "project-upload", ref: path, trust: "member" }, text);
+          if (wrapped.taints) await this.markExternal(`project-upload:${path}`);
+          return wrapped.text;
+        },
+        // What a marked thread writes is marked too, so other agents read it as outside text (quote above).
         writeText: (path: string, content: string) => project.writeFileText(path, content, BY, this.externalSources().length ? threadId : null),
         // The harness has a shell: binary files move with curl over a signed link.
         fileLink: async (path: string, mode: "get" | "put") => {
@@ -3474,8 +3487,7 @@ export class ThreadAgent extends Agent<Env> {
     ];
     // A call a person allowed runs as made, without delivering news to a turn (there may be none).
     if (!guarded) return tools;
-    // In a thread that read outside text, memory and routine changes wait for a person's card; files
-    // people uploaded (often from outside) come back as data.
+    // In a thread that read outside text, memory and routine changes wait for a person's card.
     const checked = tools.map((t): Tool => {
       // A connected repository, a turn that works for a person, nothing read from outside: opened
       // like a pull request. Otherwise a card; see issueCardReason.
@@ -3521,27 +3533,6 @@ export class ThreadAgent extends Agent<Env> {
       }
       if (GUARDED_TOOLS.has(t.name)) {
         return { ...t, run: async (input) => (this.externalSources().length ? this.askExternalApproval(t.name, input as Record<string, unknown>) : t.run(input)) };
-      }
-      if (t.name === "read_file") {
-        return {
-          ...t,
-          run: async (input) => {
-            const out = await t.run(input);
-            const path = normalizeFilePath(String((input as { path?: unknown }).path ?? ""));
-            if (typeof out !== "string" || out.includes(" is a binary file (")) return out;
-            // A file a marked thread wrote may carry what that thread read: outside text, and it marks this one.
-            const marked = await project.fileMarked(path);
-            if (marked) {
-              const wrapped = wrapExternal({ source: "marked-thread-file", ref: path, trust: "untrusted" }, out);
-              await this.markExternal(`marked-thread-file:${path}`);
-              return wrapped.text;
-            }
-            if (!path.startsWith("uploads/")) return out;
-            const wrapped = wrapExternal({ source: "project-upload", ref: path, trust: "member" }, out);
-            if (wrapped.taints) await this.markExternal(`project-upload:${path}`);
-            return wrapped.text;
-          },
-        };
       }
       return t;
     });
