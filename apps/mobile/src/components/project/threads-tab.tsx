@@ -1,9 +1,9 @@
-import { compareIso, threadChildren, threadReplyCount } from "@myrel/client";
+import { groupThreads, threadReplyCount } from "@myrel/client";
 import { useT } from "@myrel/i18n/react";
 import type { Thread } from "@myrel/protocol";
 import { type Href, useRouter } from "expo-router";
 import { ListTree } from "lucide-react-native";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Pressable, SectionList, StyleSheet, Text, View } from "react-native";
 import { useProject } from "../../lib/project";
 import { makeStyles, radius, useColors } from "../../theme";
@@ -13,26 +13,28 @@ import { useRelativeTime } from "../ui";
 import { Empty } from "./empty";
 import { ResearchList } from "./research-list";
 
-/** Every thread in the project: open ones first, most recently active on top. */
+/** Every thread in the project: by where it stands, resolved ones last, most recently active on top. */
 export function ThreadsTab() {
   const t = useT();
   const colors = useColors();
   const styles = useStyles();
   const router = useRouter();
   const relativeTime = useRelativeTime();
-  const { projectId, state } = useProject();
+  const { projectId, state, status, loadPullRequests } = useProject();
   const [view, setView] = useState<"threads" | "research">("threads");
-  // A visual check's evaluator is listed under the thread it checks, not on its own.
-  const checks = useMemo(() => threadChildren(state), [state]);
-  const sections = useMemo(() => {
-    const all = Object.values(state.threads)
-      .filter((th) => !th.parentId || !state.threads[th.parentId])
-      .sort((a, b) => compareIso(b.updatedAt, a.updatedAt));
-    return [
-      { key: "open", title: t("threads.open"), data: all.filter((th) => !th.resolved) },
-      { key: "resolved", title: t("sidebar.resolved"), data: all.filter((th) => th.resolved) },
-    ].filter((s) => s.data.length > 0);
-  }, [state.threads, t]);
+  // Older servers cannot list them for the whole project: their threads read as idle until opened.
+  useEffect(() => {
+    if (status === "open") loadPullRequests().catch(() => {});
+  }, [status, loadPullRequests]);
+  const { threads, pullRequests } = state;
+  const { open, resolved, children: checks } = useMemo(() => groupThreads({ threads, pullRequests }), [threads, pullRequests]);
+  const sections = useMemo(
+    () => [
+      ...open.map(({ group, threads: data }) => ({ key: group as string, title: t(`threads.group.${group}`), data })),
+      ...(resolved.length > 0 ? [{ key: "resolved", title: t("sidebar.resolved"), data: resolved }] : []),
+    ],
+    [open, resolved, t],
+  );
 
   // Threads or the project's researches, like the web's switch at the top of the tab.
   const toggle = (

@@ -1039,6 +1039,18 @@ export class ThreadAgent extends Agent<Env> {
     return this.getMeta("dirty") === "1" || this.limitWait() ? "queued" : "idle";
   }
 
+  /**
+   * The language to tell people in that this thread is resolved for being quiet, or null while something
+   * here still moves: a turn, a question with the coordinator, a research that waits or runs. Callable
+   * over RPC by the ProjectAgent.
+   */
+  idleLanguage(): string | null {
+    if (this.turnState() !== "idle" || this.getMeta("pending_question")) return null;
+    const research = this.research()?.status;
+    if (research === "asking" || research === "budget" || research === "running") return null;
+    return this.language();
+  }
+
   /** Whether `taskId` is this thread's running task, for a RunnerAgent that thinks it still runs. Callable over RPC. */
   runsTask(taskId: string): boolean {
     return this.runningTask()?.id === taskId;
