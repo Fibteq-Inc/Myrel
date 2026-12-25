@@ -11,7 +11,7 @@ import {
   type Reaction,
 } from "@myrel/protocol";
 import { type Href, useRouter } from "expo-router";
-import { Ban, CircleAlert, FileImage, Paperclip, Pencil } from "lucide-react-native";
+import { Ban, CircleAlert, Clock, FileImage, Paperclip, Pencil } from "lucide-react-native";
 import { type ReactNode, useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { fileKind } from "../lib/files";
@@ -348,16 +348,16 @@ function Reactions({ reactions }: { reactions?: Reaction[] }) {
 }
 
 /** The working line. `cli`: the CLI doing a thread's work, shown instead of Myrel's mark. */
-export function Thinking({ label, cli, onStop }: { label: string; cli?: string | null; onStop?: () => Promise<unknown> }) {
+export function Thinking({ label, cli, waits, onStop }: { label: string; cli?: string | null; waits?: boolean; onStop?: () => Promise<unknown> }) {
   const colors = useColors();
   const styles = useStyles();
   return (
     <View style={styles.agent}>
       <CliMark cli={cli} tile />
       <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8, paddingTop: 4 }} accessibilityRole="progressbar" accessibilityLabel={label}>
-        <Spinner size={15} color={colors.subtle} />
+        {waits ? <Clock size={15} color={colors.subtle} /> : <Spinner size={15} color={colors.subtle} />}
         <Text style={{ color: colors.subtle, fontSize: 15, flexShrink: 1 }} numberOfLines={2}>
-          {label}…
+          {waits ? label : `${label}…`}
         </Text>
       </View>
       {onStop && <StopButton onStop={onStop} />}

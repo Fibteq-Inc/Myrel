@@ -6,6 +6,7 @@ import {
   type ArtifactRef,
   CLI_NAMES,
   CLOUD_RUNNER,
+  cliLogins,
   resolveAccount,
   CloudCli,
   type CliUsage,
@@ -215,7 +216,20 @@ import { matchSshHost, projectSshHostRows, recordSshAudit, type SshHostRow, sshT
 import { type Author, fileKey, knowledgeTools, signFileLink } from "./knowledge";
 import { suggestionTools } from "./connector-suggestions";
 import { composeStatus, hasChanges, mergePlanUpdates, type Plan, planChanges } from "./plan";
-import { decideResume, gaveUpMessage, interruptedReason, type ResumeState, type ResumeWhere, resumeNote, resumingMessage } from "./auto-resume";
+import {
+  decideResume,
+  gaveUpMessage,
+  interruptedReason,
+  limitResetsAt,
+  limitResumeNote,
+  type LimitWait,
+  limitWaitMessage,
+  MAX_LIMIT_WAITS,
+  type ResumeState,
+  type ResumeWhere,
+  resumeNote,
+  resumingMessage,
+} from "./auto-resume";
 import { SEEN_EMOJI, THREAD_AGENT_ID, SYSTEM_ID } from "./names";
 import {
   budgetAnswer,
@@ -226,7 +240,7 @@ import {
   budgetWarnMessage,
   raisedBudget,
 } from "./thread-budget";
-import { projectBudgets } from "../projects/budgets";
+import { projectBudgets, resumesAfterLimit } from "../projects/budgets";
 import type { NewMessage, ThreadWake } from "./project-agent";
 import {
   answeredConnectorApprovalMessage,
@@ -343,7 +357,7 @@ type PendingNews = {
   noteIds: number[];
 };
 /** shared: the CLI worked in the project's folder itself, which it held on its computer (RunnerAgent.claimFolder). */
-type StoredSpec = Omit<TaskSpec, "harness"> & { harness: string; runnerId?: string; computer?: string; folder?: string; agent?: boolean; promptSize?: PromptSize; shared?: boolean };
+type StoredSpec = Omit<TaskSpec, "harness"> & { harness: string; runnerId?: string; computer?: string; folder?: string; agent?: boolean; promptSize?: PromptSize; shared?: boolean; account?: string };
 
 /** A finished run as a statistics row; whom it worked for and its cost are the caller's to add. */
 function turnRow(row: TaskRow, ids: { projectId: string; threadId: string }, progress: TaskProgress): TurnRow {
@@ -804,6 +818,10 @@ export class ThreadAgent extends Agent<Env> {
     // A routine's run works for the routine's author instead, unless someone wrote since the last turn.
     const lastSeen = Number(this.getMeta("last_seen_seq") ?? 0);
     const wroteSince = ctx.messages.some((m) => m.authorKind === "user" && m.seq > lastSeen);
+    // The CLI is at its usage limit: a note, an event or a routine waits for the reset with the work it
+    // stopped. Someone writing starts a turn at once, perhaps with another CLI or login.
+    const limited = this.limitWait();
+    if (limited && Date.parse(limited.at) > Date.now() && !wroteSince) return this.setMeta("dirty", "1");
     const [routineActor] = this.sql<{ actor: string }>`SELECT actor FROM routine_runs WHERE seen = 0 AND actor IS NOT NULL ORDER BY id DESC LIMIT 1`;
     // An ask the coordinator forwarded from the project chat works for whoever asked it there, not
     // for whoever wrote in this thread before (null: not one known person, so nobody's own).
@@ -910,12 +928,12 @@ export class ThreadAgent extends Agent<Env> {
     };
     const lastHuman = [...ctx.messages].reverse().find((m) => m.authorKind === "user") ?? ctx.root;
     // This turn continues one a runner restart cut off, whether its wait ran out or a message came first.
-    const pending = JSON.parse(this.getMeta("resume_pending") ?? "null") as { resumes: number; lastStep: string | null; where?: ResumeWhere } | null;
+    const pending = JSON.parse(this.getMeta("resume_pending") ?? "null") as LimitWait | { limit?: undefined; resumes: number; lastStep: string | null; where?: ResumeWhere } | null;
     this.deleteMeta("resume_pending");
     // Or one stopped at the thread's budget, which the person has raised.
     const raised = this.getMeta("budget_resume");
     this.deleteMeta("budget_resume");
-    const notes2 = [pending ? resumeNote(pending) : "", raised ? budgetResumeNote(JSON.parse(raised) as UsageBudget) : ""].filter(Boolean);
+    const notes2 = [pending ? (pending.limit ? limitResumeNote(pending) : resumeNote(pending)) : "", raised ? budgetResumeNote(JSON.parse(raised) as UsageBudget) : ""].filter(Boolean);
     const note = { ...(notes2.length ? { resumeNote: notes2.join("\n\n") } : {}), planFinished: this.getMeta("plan_finished") === "1" };
     // What a resumed CLI session got on its last turn: it holds those sections already.
     const seen = JSON.parse(this.getMeta("agent_prompt_seen") ?? "null") as { task: string; hashes: string[] } | null;
@@ -1019,7 +1037,7 @@ export class ThreadAgent extends Agent<Env> {
   turnState(): "running" | "queued" | "idle" {
     if (this.getMeta("closed") === "1") return "idle";
     if (this.runningTask()) return "running";
-    return this.getMeta("dirty") === "1" ? "queued" : "idle";
+    return this.getMeta("dirty") === "1" || this.limitWait() ? "queued" : "idle";
   }
 
   /** Whether `taskId` is this thread's running task, for a RunnerAgent that thinks it still runs. Callable over RPC. */
@@ -1214,7 +1232,7 @@ export class ThreadAgent extends Agent<Env> {
         // The person's own CLI does the work, so the run shows that CLI.
         const run = { ...spec, title: CLI_NAMES[workspace.cli] };
         await this.launch(
-          stored(run, { harness: workspace.cli, runnerId: workspace.runnerId, computer: workspace.runnerName, folder: workspace.path, ...(input.shared && { shared: true }) }),
+          stored(run, { harness: workspace.cli, runnerId: workspace.runnerId, computer: workspace.runnerName, folder: workspace.path, ...(input.shared && { shared: true }), ...(login.account && { account: login.account }) }),
           backend.id,
           () => backend.start(run, {}),
           language,
@@ -1415,6 +1433,7 @@ export class ThreadAgent extends Agent<Env> {
       await this.queue("threadTurn", null);
       return;
     }
+    if (await this.waitForLimit(row, ran, turn, pending)) return;
     const resuming = JSON.parse(this.getMeta("resume_pending") ?? "null") as { resumes: number; delaySec: number; where?: ResumeWhere } | null;
     // A turn that ended on its own ends the chain of automatic continues.
     if (!resuming) this.deleteMeta("auto_resume");
@@ -4044,6 +4063,10 @@ export class ThreadAgent extends Agent<Env> {
    */
   async stop(): Promise<{ ok: true } | { ok: false; error: string }> {
     this.setMeta("dirty", "0");
+    if (this.limitWait() && !this.runningTask()) {
+      await this.endLimitWait();
+      return { ok: true };
+    }
     this.deleteMeta("resume_pending");
     this.deleteMeta("auto_resume");
     this.deleteMeta("reconnect_wait");
@@ -4164,6 +4187,78 @@ export class ThreadAgent extends Agent<Env> {
       const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
       await project.sendMessage({ threadId, authorKind: "system", authorId: SYSTEM_ID, body: gaveUpMessage(this.getMeta("language") === "tr", decision.reason) });
     }
+  }
+
+  /** The usage limit the thread's work waits for, if its last turn stopped at one and none started since. */
+  private limitWait(): LimitWait | null {
+    const pending = JSON.parse(this.getMeta("resume_pending") ?? "null") as LimitWait | { limit?: undefined } | null;
+    return pending?.limit ? pending : null;
+  }
+
+  /**
+   * A turn on the person's computer failed while its CLI's login is at its usage limit: one line instead
+   * of a failure report, and the thread continues once the limit resets. False when that is not why it
+   * failed, the project turned this off, or there is nothing to continue.
+   */
+  private async waitForLimit(row: TaskRow, spec: StoredSpec, turn: AgentTurn | null, artifacts: ArtifactRef[]): Promise<boolean> {
+    if (row.status !== "failed" || row.backend !== "local" || !spec.runnerId || this.getMeta("resume_pending")) return false;
+    // A turn that ended its thread, or left a question with a person, has nothing to go on with by itself.
+    if (turn?.resolved || turn?.needs) return false;
+    const { projectId, threadId } = this.ids();
+    const cli = (await workspaceClis(this.env, projectId, { runnerId: spec.runnerId }))?.clis.find((c) => c.id === spec.harness);
+    const at = limitResetsAt(cli && cliLogins(cli).find((l) => l.account === (spec.account ?? null))?.limits, Date.now());
+    if (!cli || !at || !(await resumesAfterLimit(this.env, projectId))) return false;
+    const [last] = this.sql<{ text: string }>`SELECT text FROM task_log WHERE task_id = ${row.id} AND tool = 1 ORDER BY id DESC LIMIT 1`;
+    const waits = last ? 1 : Number(this.getMeta("limit_waits") ?? 0) + 1;
+    if (waits > MAX_LIMIT_WAITS) {
+      this.deleteMeta("limit_waits");
+      return false;
+    }
+    this.setMeta("limit_waits", String(waits));
+    this.deleteMeta("auto_resume");
+    const lastStep = last ? last.text.replace(/^→ /, "").split("\n")[0]!.slice(0, 300) : null;
+    this.setMeta("resume_pending", JSON.stringify({ limit: true, taskId: row.id, cli: cli.id, at, lastStep } satisfies LimitWait));
+    await this.schedule(new Date(at), "resumeAfterLimit", { taskId: row.id });
+    const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+    await project.sendMessage({
+      threadId,
+      authorKind: "system",
+      authorId: SYSTEM_ID,
+      body: limitWaitMessage((this.getMeta("language") ?? row.language).startsWith("tr"), CLI_NAMES[cli.id], at, turn?.timezone ?? "UTC"),
+      artifacts,
+      stats: this.runStats(row, turn?.mark).stats,
+    });
+    await project.updateThread(threadId, { status: "working", resumesAt: at });
+    await project.setActivity(threadId, false);
+    // Someone wrote meanwhile: threadTurn starts their turn now, and leaves anything else for the reset.
+    if (this.getMeta("dirty") === "1") await this.queue("threadTurn", null);
+    return true;
+  }
+
+  /** The usage limit has reset: continue the turn it stopped, unless a message did or the thread was resolved. */
+  async resumeAfterLimit(payload: { taskId: string }): Promise<void> {
+    if (this.limitWait()?.taskId !== payload.taskId) return;
+    const { projectId, threadId } = this.ids();
+    const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+    if ((await project.getThread(threadId))?.resolved) {
+      this.deleteMeta("resume_pending");
+      // Only what arrived meanwhile (a note, a routine) still wants a turn.
+      if (this.getMeta("dirty") === "1") await this.queue("threadTurn", null);
+      return;
+    }
+    // Turned off while it waited: the thread stays where it is until someone writes.
+    if (!(await resumesAfterLimit(this.env, projectId))) return this.endLimitWait();
+    await this.markDirty();
+  }
+
+  /** Nothing continues the thread at the reset any more: it waits for whoever writes next. */
+  private async endLimitWait(): Promise<void> {
+    this.deleteMeta("resume_pending");
+    this.deleteMeta("limit_waits");
+    const { projectId, threadId } = this.ids();
+    const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
+    await this.systemLine(this.getMeta("language") === "tr" ? "Durduruldu. Devam etmesi için buraya yazın." : "Stopped. Write here to continue.");
+    await project.updateThread(threadId, { status: "review_ready" });
   }
 
   /** The wait after an interrupted turn is over: continue it, unless a message already did. */

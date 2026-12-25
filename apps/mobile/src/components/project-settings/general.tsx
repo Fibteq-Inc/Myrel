@@ -153,6 +153,13 @@ export function ChecksSettings({ projectId, canManage }: { projectId: string; ca
           pending={save.isPending && save.variables?.goalBudget !== undefined}
           onSave={(goalBudget) => save.mutate({ goalBudget })}
         />
+        <CheckToggle
+          title={t("projectSettings.resumeAfterLimit")}
+          hint={t("projectSettings.resumeAfterLimitHint")}
+          on={s.resumeAfterLimit}
+          disabled={!canManage || save.isPending}
+          onChange={(resumeAfterLimit) => save.mutate({ resumeAfterLimit })}
+        />
         <HowItWorks texts={[t("budget.detail")]} />
       </Section>
     </>

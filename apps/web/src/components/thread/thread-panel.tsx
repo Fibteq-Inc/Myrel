@@ -2,6 +2,8 @@ import {
   conversationState,
   draftKey,
   findMessage,
+  limitResumesAt,
+  resumeTime,
   threadCli,
   threadMessages,
   threadPullRequests,
@@ -455,7 +457,8 @@ function Conversation({
   const prompt = lastPromptSize(messages);
   const active = !!state.active[thread.id];
   const last = messages.at(-1);
-  const working = thread.status === "working" && !thread.resolved;
+  const resumes = limitResumesAt(thread);
+  const working = thread.status === "working" && !thread.resolved && !resumes;
   // Messages the working agent has not taken in yet: the newest says so, with a way to send them now.
   const waiting = messages.findLast((m) => waitsForAgent(m, thread));
   // The newest plan card is the one the agent is moving along; the thread's checklist is its freshest state.
@@ -584,9 +587,10 @@ function Conversation({
             })}
             <LaterMessages later={history.later} onShow={history.showLater} />
             {!history.later && <PullRequestCards pullRequests={unmentioned} />}
-            {active && !history.later && (
+            {(active || resumes) && !history.later && (
               <Thinking
-                label={state.progress[thread.id] ?? (working ? t("message.working") : t("message.thinking"))}
+                label={!active && resumes ? t("thread.limitWait", { time: resumeTime(resumes) }) : (state.progress[thread.id] ?? (working ? t("message.working") : t("message.thinking")))}
+                waits={!active}
                 cli={threadCli(thread, messages)}
                 onStop={() => api.stopThread(project.id, thread.id)}
               />

@@ -335,6 +335,12 @@ export const Thread = z.object({
    * (ProjectSettings.threadBudget, see threadBudget). Older servers never send it.
    */
   budget: UsageBudget.nullable().default(null),
+  /**
+   * Its turn stopped at the CLI's usage limit, and Myrel continues it at this time, once the limit has
+   * reset (ProjectSettings.resumeAfterLimit); its status stays "working" meanwhile. Null: it waits for no
+   * limit (and from older servers).
+   */
+  resumesAt: Timestamp.nullable().default(null),
   /** Null from older servers: clients add it up from the messages they have. */
   summary: ThreadSummary.nullable().default(null),
   createdAt: Timestamp,

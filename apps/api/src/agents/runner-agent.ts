@@ -191,6 +191,9 @@ export class RunnerAgent extends Agent<Env> {
     send(connection, { type: "welcome", runnerId: this.name, name: row?.name ?? "" });
   }
 
+  /** The last hello's write to the runner's row; frames after it can arrive while it is still under way. */
+  private helloSaved: Promise<void> = Promise.resolve();
+
   override async onMessage(connection: Connection, raw: string | ArrayBuffer | ArrayBufferView) {
     let data: unknown;
     try {
@@ -213,10 +216,14 @@ export class RunnerAgent extends Agent<Env> {
         }
         const { type: _t, protocol: _p, running, interrupted, stats, ...info } = frame;
         this.saveStats(stats);
-        await createDb(this.env.DB)
-          .update(schema.runners)
-          .set({ info: JSON.stringify(info), lastSeenAt: new Date() })
-          .where(eq(schema.runners.id, this.name));
+        const saving = (async () => {
+          await createDb(this.env.DB)
+            .update(schema.runners)
+            .set({ info: JSON.stringify(info), lastSeenAt: new Date() })
+            .where(eq(schema.runners.id, this.name));
+        })();
+        this.helloSaved = saving.catch(() => {});
+        await saving;
         // Tasks we think are running but the computer no longer knows about died with it (its runner
         // restarted, or the computer went away): their threads continue them, within limits.
         const alive = new Set(running);
@@ -283,6 +290,8 @@ export class RunnerAgent extends Agent<Env> {
         return;
       }
       case "task.done": {
+        // A turn its CLI's usage limit stopped is told apart by the limits the hello right before it carried.
+        await this.helloSaved;
         const [task] = this.sql<TaskRow>`SELECT * FROM tasks WHERE id = ${frame.taskId}`;
         if (task?.status !== "running") return;
         if (task.coordinator) {

@@ -1,3 +1,5 @@
+import type { CliLimits } from "@myrel/protocol";
+
 /**
  * When a turn on the person's computer stops because the runner went away (it restarted for an
  * update, the computer disconnected), or a cloud turn because its sandbox was lost, the thread
@@ -74,6 +76,65 @@ export function resumeNote(input: { resumes: number; lastStep: string | null; wh
     `${why} Nobody wrote anything new for this: pick the work up where it stopped.`,
     input.lastStep ? `Your last step before it stopped: ${input.lastStep}` : "",
     "A command that was running may not have finished: check the state (git status, the files you were changing, your plan) before going on, and do not redo what is already done or send a reply you already sent.",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+// ---- A CLI's usage limit ----------------------------------------------------
+
+/** Started this long after the limit's reset, so a clock a little off does not run into the old window. */
+export const LIMIT_RESET_MARGIN_MS = 60 * 1000;
+/** Turns in a row that stop at a limit before their first step: after these the thread stops trying on its own. */
+export const MAX_LIMIT_WAITS = 5;
+/** Limits of one model alone: another window that is full says more about when work goes on. */
+const MODEL_WINDOWS = new Set(["weekly_opus", "weekly_sonnet"]);
+
+/** A thread waiting for its CLI's usage limit to reset, kept under resume_pending until its next turn. */
+export type LimitWait = { limit: true; taskId: string; cli: string; at: string; lastStep: string | null };
+
+/**
+ * When a CLI that refuses work takes it again, by the limits it last reported: the reset of the full
+ * window (the later one when several are full), else of the first window to reset. Null when it is not at
+ * its limit, or does not say when that ends.
+ */
+export function limitResetsAt(limits: CliLimits | undefined, now: number): string | null {
+  if (limits?.status !== "limited") return null;
+  const ahead = limits.windows.filter((w) => w.resetsAt && Date.parse(w.resetsAt) > now).map((w) => ({ ...w, at: Date.parse(w.resetsAt!) }));
+  if (!ahead.length) return null;
+  const full = ahead.filter((w) => (w.usedPercent ?? 0) >= 100);
+  const shared = full.filter((w) => !MODEL_WINDOWS.has(w.kind));
+  const counted = shared.length ? shared : full;
+  const at = counted.length ? Math.max(...counted.map((w) => w.at)) : Math.min(...ahead.map((w) => w.at));
+  return new Date(at + LIMIT_RESET_MARGIN_MS).toISOString();
+}
+
+/** A time as the thread's line says it, in the person's time zone. */
+function clock(at: string, timezone: string, tr: boolean): string {
+  const format = (timeZone: string) =>
+    new Intl.DateTimeFormat(tr ? "tr-TR" : "en-GB", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone, timeZoneName: "short" }).format(new Date(at));
+  try {
+    return format(timezone);
+  } catch {
+    return format("UTC");
+  }
+}
+
+/** The line in the thread while it waits for the limit to reset. */
+export function limitWaitMessage(tr: boolean, cli: string, at: string, timezone: string): string {
+  const when = clock(at, timezone, tr);
+  return tr
+    ? `${cli} kullanım sınırına ulaştı. Thread, sınır sıfırlanınca kaldığı yerden kendiliğinden devam edecek: ${when}. Beklemeden sürdürmek için mesaj kutusundan başka bir CLI ya da hesap seçip buraya yazın.`
+    : `${cli} reached its usage limit. The thread continues where it left off on its own once the limit resets: ${when}. To go on sooner, pick another CLI or account in the message box and write here.`;
+}
+
+/** What the continuing turn's agent is told after a usage limit. */
+export function limitResumeNote(wait: Pick<LimitWait, "lastStep">): string {
+  return [
+    "## Your last run stopped at the CLI's usage limit",
+    "Myrel continues it on its own. If nobody wrote anything new, pick the work up where it stopped.",
+    wait.lastStep ? `Your last step before it stopped: ${wait.lastStep}` : "",
+    "Time has passed: check the state (git status, the files you were changing, your plan) before going on, and do not redo what is already done or send a reply you already sent.",
   ]
     .filter(Boolean)
     .join("\n");

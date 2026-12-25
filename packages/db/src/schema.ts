@@ -281,6 +281,8 @@ export const projects = sqliteTable("projects", {
   threadBudget: text("thread_budget"),
   /** What a standing goal may use in all unless its setter named another, JSON UsageBudget; null = off (the default). */
   goalBudget: text("goal_budget"),
+  /** A thread stopped at its CLI's usage limit continues on its own once the limit resets (on by default). */
+  resumeAfterLimit: integer("resume_after_limit", { mode: "boolean" }).notNull().default(true),
   /** Agents working right now (coordinator + threads), kept by ProjectAgent for the project list. */
   activeCount: integer("active_count").notNull().default(0),
   /** Open threads waiting on a person (a decision, approval or blocker), kept by ProjectAgent. */

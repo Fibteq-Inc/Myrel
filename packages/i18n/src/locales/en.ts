@@ -640,6 +640,8 @@ export const en = {
 
   // Thread status
   "status.working": "Working",
+  "status.limited": "Continues {time}",
+  "thread.limitWait": "Usage limit reached; continues at {time}",
   "status.replied": "Replied",
   "status.reviewReady": "Waiting for you",
   "status.done": "Resolved",
@@ -1085,6 +1087,8 @@ export const en = {
   "projectSettings.visualCheckHint": "Opens the screens at phone, tablet and desktop widths, in light and dark, and looks.",
   "projectSettings.codeReview": "Automatic code review",
   "projectSettings.codeReviewHint": "Another CLI reads each commit that passes CI; nothing is written to GitHub.",
+  "projectSettings.resumeAfterLimit": "Continue when the usage limit resets",
+  "projectSettings.resumeAfterLimitHint": "A thread stopped by the CLI's usage limit goes on by itself after the reset.",
   "projectSettings.visualCheckDetail": "A separate agent opens the app, takes screenshots at phone, tablet and desktop widths in light and dark, and sends what it finds back to the agent that made the change. Each check is an extra agent run and needs a browser on the computer.",
   "projectSettings.codeReviewDetail": "Each time CI passes on a new commit of a thread's pull request, a separate agent with another CLI reads the change against the repository's rules and sends its findings back to the agent that wrote it, at most two rounds. Findings stay in Myrel, nothing is written on GitHub. Each review is an extra agent run.",
   "visualCheck.title": "Visual check · round {round}",

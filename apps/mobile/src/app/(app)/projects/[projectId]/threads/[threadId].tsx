@@ -8,6 +8,8 @@ import {
   threadSummary,
   threadTasks,
   threadUsage,
+  limitResumesAt,
+  resumeTime,
 } from "@myrel/client";
 import { useI18n, useT } from "@myrel/i18n/react";
 import { type DecisionPick, lastPromptSize, waitsForAgent } from "@myrel/protocol";
@@ -61,6 +63,7 @@ export default function ThreadScreen() {
   const { projectId, state, status, ready, send, emit, loadTasks, loadConversation } = useProject();
   const names = useNames(projectId);
   const thread = state.threads[threadId];
+  const resumes = thread ? limitResumesAt(thread) : null;
   const { locale } = useI18n();
   const usage = thread ? threadUsage(state, threadId) : null;
   const usageText =
@@ -226,7 +229,8 @@ export default function ThreadScreen() {
           reactions={state.reactions}
           artifacts={state.artifacts}
           projectId={projectId}
-          working={state.active[threadId] ? (state.progress[threadId] ?? t("message.working")) : null}
+          working={state.active[threadId] ? (state.progress[threadId] ?? t("message.working")) : resumes ? t("thread.limitWait", { time: resumeTime(resumes) }) : null}
+          waits={!state.active[threadId]}
           workingCli={thread ? threadCli(thread, messages) : null}
           placeholder={t("thread.placeholder")}
           onSend={onSend}

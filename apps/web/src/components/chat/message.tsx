@@ -1,6 +1,6 @@
 import { useT } from "@myrel/i18n/react";
 import { DECISION_LANG, hiddenByBlock, type Message, parseConnectorInput, parseConnectorSuggestion, parseResearch, parseVisualCheck, type Reaction } from "@myrel/protocol";
-import { AlarmClock, Ban, CircleAlert, House, LoaderCircle, Pencil } from "lucide-react";
+import { AlarmClock, Ban, CircleAlert, Clock, House, LoaderCircle, Pencil } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { useProjectContext } from "../../lib/project-context";
 import { CliMark, useRelativeTime } from "../../lib/ui";
@@ -287,15 +287,19 @@ function Reactions({ reactions }: { reactions?: Reaction[] }) {
   );
 }
 
-/** The working line. `cli`: the CLI doing a thread's work, shown instead of Myrel's mark. */
-export function Thinking({ label, cli, onStop }: { label?: string; cli?: string | null; onStop?: () => Promise<unknown> }) {
+/**
+ * The working line. `cli`: the CLI doing a thread's work, shown instead of Myrel's mark. `waits`: nothing
+ * runs now, the label says what the work waits for.
+ */
+export function Thinking({ label, cli, waits, onStop }: { label?: string; cli?: string | null; waits?: boolean; onStop?: () => Promise<unknown> }) {
   const t = useT();
   return (
     <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1">
       <CliMark cli={cli} tile />
       <span className="flex items-center gap-2 text-[13px] text-subtle" role="status">
-        <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />
-        {label ?? t("message.thinking")}…
+        {waits ? <Clock size={14} aria-hidden="true" /> : <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />}
+        {label ?? t("message.thinking")}
+        {!waits && "…"}
       </span>
       {onStop && <StopButton onStop={onStop} />}
     </div>

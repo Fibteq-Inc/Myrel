@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "b5484d2c-317d-4252-8d69-7ab94575343f",
+  "id": "b7204d5d-27bd-4ff0-a6a7-89bbe46112bf",
   "prevId": "99e8cc95-bcc0-43c7-a539-470610dcb7bb",
   "tables": {
     "account": {
@@ -2394,14 +2394,6 @@
           "notNull": false,
           "autoincrement": false
         },
-        "notify": {
-          "name": "notify",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": "'all'"
-        },
         "via_org": {
           "name": "via_org",
           "type": "integer",
@@ -3178,6 +3170,14 @@
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
+        },
+        "resume_after_limit": {
+          "name": "resume_after_limit",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": true
         },
         "active_count": {
           "name": "active_count",
