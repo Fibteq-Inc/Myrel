@@ -34,6 +34,8 @@ export const fakeGithub = {
     string,
     { check_runs: { name: string; status: string; conclusion: string | null }[]; statuses: { context: string; state: string }[] }
   >,
+  /** Check suites on a commit, by sha; none when not listed. */
+  checkSuites: {} as Record<string, { status: string; latest_check_runs_count: number; app: { slug: string } }[]>,
   /** A check run's annotations, by check run id. */
   annotations: {} as Record<number, { path: string; start_line: number | null; annotation_level: string; title: string | null; message: string }[]>,
   /** GitHub Actions jobs by id (a job's id is its check run's), and the workflow runs they belong to; unlisted ones are refused as on a private repository. */
@@ -213,6 +215,11 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (ci[2] === "check-runs") return Response.json({ total_count: check_runs.length, check_runs });
     const state = statuses.some((s) => s.state !== "success") ? "pending" : "success";
     return Response.json({ state, total_count: statuses.length, statuses });
+  }
+  const suites = url.pathname.match(/^\/repos\/[^/]+\/[^/]+\/commits\/([^/]+)\/check-suites$/);
+  if (suites) {
+    const check_suites = fakeGithub.checkSuites[suites[1]!] ?? [];
+    return Response.json({ total_count: check_suites.length, check_suites });
   }
   const annotations = url.pathname.match(/^\/repos\/[^/]+\/[^/]+\/check-runs\/(\d+)\/annotations$/);
   if (annotations) return Response.json(fakeGithub.annotations[Number(annotations[1])] ?? []);

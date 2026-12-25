@@ -28,6 +28,7 @@ import {
   formatPlanUpdate,
   type PlanUpdate,
   type ProjectWorkspace,
+  type PullRequest,
   type RunnerFeature,
   type LineAgent,
   type LineCompaction,
@@ -138,6 +139,19 @@ import {
 } from "../github/issues";
 import { readSecurityAlerts } from "../github/security-alerts";
 import type { PullCredit } from "../github/attribution";
+import {
+  AUTO_MERGE_CHECK_SEC,
+  AUTO_MERGE_SETTLE_SEC,
+  type AutoMergeCheck,
+  type AutoMergeStop,
+  autoMergeCancelledMessage,
+  autoMergeDoneMessage,
+  autoMergeSetMessage,
+  autoMergeStep,
+  autoMergeStoppedMessage,
+  runAutoMerge,
+  stopAutoMerge,
+} from "../github/auto-merge";
 import {
   CI_START_GRACE_SEC,
   type CiPassed,
@@ -4171,6 +4185,73 @@ export class ThreadAgent extends Agent<Env> {
 
   async conflictCheck(payload: ConflictCheck): Promise<void> {
     await checkConflict(this.env, payload.repoId, payload.number, payload.attempt);
+  }
+
+  // ---- Merge when CI passes (see github/auto-merge.ts) ----
+
+  /** A person chose it for one of this thread's pull requests: says so and starts looking. Callable over RPC. */
+  async autoMergeStarted(check: Required<AutoMergeCheck>, pr: PullRequest): Promise<void> {
+    await this.schedule(AUTO_MERGE_CHECK_SEC, "autoMergeCheck", check);
+    // CI may have passed while they chose.
+    await this.autoMergeSoon({ repoId: check.repoId, number: check.number }, AUTO_MERGE_SETTLE_SEC);
+    const auto = pr.autoMerge;
+    if (auto) await this.systemLine(autoMergeSetMessage({ fullName: pr.repo, number: pr.number }, auto.by, auto.sha, this.language() === "tr"));
+  }
+
+  /** Callable over RPC. */
+  async autoMergeCancelled(pr: PullRequest, by: string): Promise<void> {
+    await this.systemLine(autoMergeCancelledMessage({ fullName: pr.repo, number: pr.number }, by, this.language() === "tr"));
+  }
+
+  /** GitHub reported something about a pull request waiting to merge; a burst of events is one look. Callable over RPC. */
+  async autoMergeSoon(check: AutoMergeCheck, delaySec: number): Promise<void> {
+    if (!this.getMeta("thread_id")) return;
+    await this.schedule(delaySec, "autoMergeCheck", { repoId: check.repoId, number: check.number }, { idempotent: true });
+  }
+
+  /** Merges a waiting pull request once its CI is done and green, or ends the wait. The one with `set` repeats while it waits. */
+  async autoMergeCheck(check: AutoMergeCheck): Promise<void> {
+    const waits = await this.autoMergeLook(check).catch((err) => {
+      console.warn("auto merge check", check, err);
+      return true;
+    });
+    if (waits && check.set !== undefined) await this.schedule(AUTO_MERGE_CHECK_SEC, "autoMergeCheck", check, { idempotent: false });
+  }
+
+  /** One look; true while it still waits. */
+  private async autoMergeLook(check: AutoMergeCheck): Promise<boolean> {
+    const step = await autoMergeStep(this.env, check);
+    if (step.do === "nothing") return false;
+    if (step.do === "wait") return true;
+    const by = step.row.autoMerge!.name;
+    const tr = this.language() === "tr";
+    if (step.do === "stop") {
+      if (await stopAutoMerge(this.env, step.row)) await this.autoMergeStopped(step.row, step.reason);
+      return false;
+    }
+    // The project's code review reads the commit first; it starts here when no event told of the green CI.
+    if (this.codeReview()?.status === "running" || (await this.startCodeReview(step.ci))) return true;
+    const review = this.codeReview();
+    if (review?.status === "changes" && review.pr === step.ci.pr && review.sha === step.ci.sha) {
+      if (await stopAutoMerge(this.env, step.row)) await this.autoMergeStopped(step.row, "review_changes");
+      return false;
+    }
+    const result = await runAutoMerge(this.env, step.row);
+    // Null: another look took it, or GitHub could not be reached; the next one finds out which.
+    if (!result) return true;
+    if (result.merged) await this.systemLine(autoMergeDoneMessage(step.row, by, tr));
+    else await this.autoMergeStopped(step.row, result.reason, result.message);
+    return false;
+  }
+
+  /** People hear that it will not merge by itself after all: someone has to look at it again. */
+  private async autoMergeStopped(pr: { fullName: string; number: number }, reason: AutoMergeStop, detail?: string): Promise<void> {
+    const { projectId, threadId } = this.ids();
+    const body = autoMergeStoppedMessage(pr, reason, this.language() === "tr", detail);
+    await this.systemLine(body);
+    // Whoever archived the project meant its work to stop, so nobody has to come and look.
+    if (reason === "archived") return;
+    await (await getAgentByName(this.env.PROJECT_AGENT, projectId)).notifyThread(threadId, "blocked", body);
   }
 
   /**

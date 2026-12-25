@@ -45,6 +45,7 @@ import { Hono } from "hono";
 import { SESSION_HEADER, USER_ID_HEADER } from "../agents/project-agent";
 import { GithubError, githubConfigured, installationToken } from "../github/app";
 import { projectIssue, projectIssues } from "../github/issues";
+import { cancelAutoMerge, setAutoMerge } from "../github/auto-merge";
 import { currentPullRequests, listPullRequests, MergeError, mergePullRequest, pageOfFiles, pullFiles, pullMergeState } from "../github/pulls";
 import { freshGithubGrant } from "../github/grant";
 import { canUseInstallation, listProjectRepos, userCanReachRepo } from "../github/store";
@@ -772,9 +773,38 @@ export const projectRoutes = new Hono<AppEnv>()
       return c.json(await mergePullRequest(c.env, c.req.param("id"), thread, repo, number, c.get("user").id, input.data));
     } catch (err) {
       if (!(err instanceof MergeError)) throw err;
-      const status = err.code === "not_found" ? 404 : err.code === "forbidden" ? 403 : err.code === "github" ? 502 : 409;
-      return c.json({ error: err.code, message: err.message }, status);
+      return c.json({ error: err.code, message: err.message }, mergeErrorStatus(err));
     }
+  })
+  // "Merge when CI passes", for a person who can merge on GitHub, at the commit they saw. Only a person's press sets it.
+  .put("/:id/threads/:threadId/pull-requests/:number/merge/when-green", async (c) => {
+    const user = c.get("user");
+    const thread = await findThread(c.env, c.req.param("id"), c.req.param("threadId"), user.id);
+    const number = Number(c.req.param("number"));
+    const repo = c.req.query("repo");
+    if (!thread || !repo || !Number.isInteger(number)) return c.json({ error: "not_found" }, 404);
+    const input = MergePullInput.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return c.json({ error: "invalid_input", issues: input.error.issues }, 400);
+    try {
+      const { pr, check } = await setAutoMerge(c.env, c.req.param("id"), thread, repo, number, user, input.data);
+      await (await getAgentByName(c.env.THREAD_AGENT, thread)).autoMergeStarted(check, pr);
+      return c.json({ pullRequest: pr });
+    } catch (err) {
+      if (!(err instanceof MergeError)) throw err;
+      return c.json({ error: err.code, message: err.message }, mergeErrorStatus(err));
+    }
+  })
+  // Calls it off; any member may.
+  .delete("/:id/threads/:threadId/pull-requests/:number/merge/when-green", async (c) => {
+    const user = c.get("user");
+    const thread = await findThread(c.env, c.req.param("id"), c.req.param("threadId"), user.id);
+    const number = Number(c.req.param("number"));
+    const repo = c.req.query("repo");
+    if (!thread || !repo || !Number.isInteger(number)) return c.json({ error: "not_found" }, 404);
+    const result = await cancelAutoMerge(c.env, c.req.param("id"), thread, repo, number);
+    if (!result) return c.json({ error: "not_found" }, 404);
+    if (result.cancelled) await (await getAgentByName(c.env.THREAD_AGENT, thread)).autoMergeCancelled(result.pr, user.name);
+    return c.json({ pullRequest: result.pr });
   })
   // What the thread's cloud tasks saved (its Artifacts workspace): history and one folder or file.
   .get("/:id/threads/:threadId/files", async (c) => {
@@ -1016,6 +1046,10 @@ function localFileType(path: string, bytes: Uint8Array): string {
   const known = LOCAL_FILE_TYPES[/\.([a-z0-9]+)$/i.exec(path)?.[1]?.toLowerCase() ?? ""];
   if (known) return known;
   return bytes.subarray(0, 8000).includes(0) ? "application/octet-stream" : "text/plain; charset=utf-8";
+}
+
+function mergeErrorStatus(err: MergeError) {
+  return err.code === "not_found" ? 404 : err.code === "forbidden" ? 403 : err.code === "github" ? 502 : 409;
 }
 
 async function findThread(env: Env, projectId: string, threadId: string, userId: string): Promise<string | null> {

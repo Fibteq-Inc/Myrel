@@ -1138,6 +1138,18 @@ export class ApiClient {
     return this.request<MergePullResult>(`${base}?repo=${encodeURIComponent(repo)}`, { method: "POST", body: input });
   }
 
+  /** Merges a thread's pull request at the commit the person saw, once its CI passes. */
+  async mergeWhenGreen(projectId: string, threadId: string, repo: string, number: number, input: MergePullInput) {
+    const base = `/api/projects/${encodeURIComponent(projectId)}/threads/${encodeURIComponent(threadId)}/pull-requests/${number}/merge/when-green`;
+    return (await this.request<{ pullRequest: PullRequest }>(`${base}?repo=${encodeURIComponent(repo)}`, { method: "PUT", body: input })).pullRequest;
+  }
+
+  /** Calls off a merge waiting for CI; any member may. */
+  async cancelMergeWhenGreen(projectId: string, threadId: string, repo: string, number: number) {
+    const base = `/api/projects/${encodeURIComponent(projectId)}/threads/${encodeURIComponent(threadId)}/pull-requests/${number}/merge/when-green`;
+    return (await this.request<{ pullRequest: PullRequest }>(`${base}?repo=${encodeURIComponent(repo)}`, { method: "DELETE" })).pullRequest;
+  }
+
   /** What the thread's cloud tasks saved: history and the folder or file at `path`. Null when nothing was saved. */
   async threadFiles(projectId: string, threadId: string, path = "") {
     const base = `/api/projects/${encodeURIComponent(projectId)}/threads/${encodeURIComponent(threadId)}/files`;

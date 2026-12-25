@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "4d32ab2c-6ead-4664-bfd0-62b65468b386",
+  "id": "7ab6dbff-f44f-45de-8355-50be62eae95b",
   "prevId": "3703400f-1602-41c9-8a1f-15d9d0856f6f",
   "tables": {
     "account": {
@@ -3104,20 +3104,6 @@
           "notNull": false,
           "autoincrement": false
         },
-        "cloud_env": {
-          "name": "cloud_env",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "cloud_secrets": {
-          "name": "cloud_secrets",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
         "permission_rules": {
           "name": "permission_rules",
           "type": "text",
@@ -3449,6 +3435,13 @@
         "changed_files": {
           "name": "changed_files",
           "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "auto_merge": {
+          "name": "auto_merge",
+          "type": "text",
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
