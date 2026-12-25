@@ -18,7 +18,8 @@ import { Field, Notice, Select } from "./settings";
 
 /** The settings with what a save is changing already in them, so a switch moves at once. */
 function withChange(settings: Settings, input: UpdateProjectSettingsInput): Settings {
-  const { coordinator: _coordinator, upkeep: _upkeep, cliModels, ...rest } = input;
+  // cloudEnv says what to change (and may carry a secret value), not what the settings then read.
+  const { coordinator: _coordinator, upkeep: _upkeep, cloudEnv: _cloudEnv, cliModels, ...rest } = input;
   const next = { ...settings } as Record<string, unknown>;
   for (const [key, value] of Object.entries(rest)) if (value !== undefined) next[key] = value;
   if (cliModels) next.cliModels = { ...settings.cliModels, ...cliModels };

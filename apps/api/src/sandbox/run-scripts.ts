@@ -40,12 +40,35 @@ export const KILL_SCRIPT = `for F in ${RUN_DIR}/pid /tmp/myrel-harness.pid; do
 done
 exit 0`;
 
+/** The project's setup script and what it printed, in the container (see SETUP_SCRIPT). */
+export const SETUP_LOG = "/tmp/myrel-setup.log";
+const SETUP_FILE = "/tmp/myrel-setup.sh";
+/** How long the setup script may take. */
+export const SETUP_TIMEOUT_SEC = 600;
+
+/**
+ * Runs the project's setup script (MYREL_SETUP, ProjectSettings.cloudEnv) as root in a new container,
+ * stopping at the first command that fails, and prints what it prints. The output goes through a file,
+ * so a server the script leaves running does not keep this from ending. What it put in the home and
+ * work folders is then the harness user's.
+ */
+export const SETUP_SCRIPT = `cd /workspace || exit 1
+printf '%s\n' "$MYREL_SETUP" > ${SETUP_FILE}
+: > ${SETUP_LOG}
+env -u MYREL_SETUP timeout -k 10 ${SETUP_TIMEOUT_SEC} bash -e ${SETUP_FILE} </dev/null >${SETUP_LOG} 2>&1 &
+PID=$!
+tail -n +1 --pid="$PID" -F ${SETUP_LOG} 2>/dev/null
+wait "$PID"
+CODE=$?
+chown -R "$MYREL_SETUP_USER:$MYREL_SETUP_USER" "$HOME" /workspace
+exit "$CODE"`;
+
 /**
  * Node filter between the task script and its output file: replaces the values of the variables
  * named in MYREL_SCRUB_NAMES, line by line, the same way as `secretScrubber`.
  */
 export const SCRUB_JS = `const env = process.env;
-const values = (env.MYREL_SCRUB_NAMES || "").split(",").map((n) => env[n] || "").filter((v) => v.length >= ${MIN_SCRUBBED}).sort((a, b) => b.length - a.length);
+const values = (env.MYREL_SCRUB_NAMES || "").split(",").flatMap((n) => [env[n] || "", ...(env[n] || "").split("\\n")]).filter((v) => v.length >= ${MIN_SCRUBBED}).sort((a, b) => b.length - a.length);
 const scrub = (t) => values.reduce((out, v) => (out.includes(v) ? out.split(v).join("[hidden]") : out), t);
 let rest = "";
 process.stdin.setEncoding("utf8");

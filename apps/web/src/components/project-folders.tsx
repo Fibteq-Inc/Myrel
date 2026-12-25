@@ -19,6 +19,7 @@ import { api, projectSettingsQuery, runnersQuery, workspaceQuery, workspacesQuer
 import { useFormat } from "../lib/format";
 import { Button, cn, errorMessage, GhostButton } from "../lib/ui";
 import { cliName, effortName } from "./chat/cli-picker";
+import { CloudEnvFields } from "./cloud-env";
 import { CloudNetworkField } from "./cloud-network";
 import { FolderPicker, folderPickerBlocker } from "./folder-picker";
 import { CliDefaultFields, hasModels, SaveState, useProjectModel, useSaveSettings } from "./project-settings-parts";
@@ -188,6 +189,7 @@ export function ThreadPlaces({ project, canManage }: { project: Project; canMana
             </Field>
             <p className="text-xs text-subtle">{t(onServerProvider ? "projectSettings.cloudModelServerHint" : "projectSettings.cloudModelOwnHint")}</p>
             <CloudNetworkField value={settings.cloudNetwork} disabled={!canManage} onChange={(cloudNetwork) => save.mutate({ cloudNetwork })} />
+            {settings.cloudEnv && <CloudEnvFields value={settings.cloudEnv} disabled={!canManage} onChange={(cloudEnv) => save.mutateAsync({ cloudEnv })} />}
           </div>
         </PlaceRow>
         {others.map((w) => row(w, null))}

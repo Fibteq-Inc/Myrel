@@ -159,6 +159,7 @@ import { type ResearchState, researchTools } from "../research/research";
 import { answerResearch, pollResearch, type ResearchHost, readResearch, requestResearch, stopResearch } from "../research/thread";
 import { handleMcp, type ModelCallReport, type Tool, tool } from "../llm";
 import { getWorkspace, projectFolderMode, runnerBrowser, runnerHasFeature, setWorkspaceFolder, workspaceClis } from "../runners";
+import { projectCloudEnv } from "../sandbox/cloud-env";
 import { projectCloudNetwork } from "../sandbox/egress";
 import { projectPermissionRules, RULES_OUTDATED } from "../permission-rules";
 import { cloudHarness, localBackend, localCanceller, localGithubToken, ownsComputer, projectCloudCli, projectGithubSecrets, sandboxBackend, type TaskPlace, taskGithubTokens, taskPlace } from "../sandbox/backend";
@@ -1277,7 +1278,14 @@ export class ThreadAgent extends Agent<Env> {
         const harness = cloudHarness(picked.success ? picked.data : await projectCloudCli(this.env, projectId), model.model);
         spec.harness = harness.id;
         spec.title = harness.title;
-        spec.prompt = fullPrompt({ kind: "cloud", images: model.model.images ?? false, saveBranch: saveBranch(threadId), harness: harness.id });
+        const projectEnv = await projectCloudEnv(this.env, projectId);
+        spec.prompt = fullPrompt({
+          kind: "cloud",
+          images: model.model.images ?? false,
+          saveBranch: saveBranch(threadId),
+          harness: harness.id,
+          ...(projectEnv && { env: { setup: !!projectEnv.setup, vars: Object.keys(projectEnv.vars), secrets: Object.keys(projectEnv.secrets) } }),
+        });
         spec.saveRepos = { dir: SANDBOX_REPOS, branch: saveBranch(threadId) };
         if (skills.length) spec.skills = { url: `${origin}${mcpPath}/skills` };
         const secrets: Record<string, string> = { MYREL_MODEL_API_KEY: token, MYREL_MCP_TOKEN: token };
@@ -1306,7 +1314,7 @@ export class ThreadAgent extends Agent<Env> {
         // Revoked when the turn ends or is cancelled (revokeGithub), not left valid for the hour.
         if (github.tokens.length) this.githubTokens.set(taskId, github.tokens);
         if (files.length) secrets.MYREL_FILES = JSON.stringify(files);
-        const backend = sandboxBackend(this.env, threadId, input.requester ?? "", await projectCloudNetwork(this.env, projectId));
+        const backend = sandboxBackend(this.env, threadId, input.requester ?? "", await projectCloudNetwork(this.env, projectId), projectEnv);
         const unavailable = backend.unavailable(spec);
         if (unavailable) throw new Error(unavailable);
         if (workspace) {

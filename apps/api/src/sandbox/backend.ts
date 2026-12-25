@@ -5,13 +5,15 @@ import { getAgentByName } from "agents";
 import { eq } from "drizzle-orm";
 import { freshInstallationToken, GithubError, githubConfigured, installationRepos, type RepoPermissions } from "../github/app";
 import { listProjectRepos, repoWritable } from "../github/store";
+import type { SandboxEnv } from "./cloud-env";
 import { getWorkspace, isRunnerReconnecting, listWorkspaces, runnerHasFeature, workspaceClis } from "../runners";
 
 /**
  * The cloud backend: the thread's own container (see sandbox.ts), for a task that works for `principal`,
- * with the project's Internet access (`network`, ProjectSettings.cloudNetwork).
+ * with the project's Internet access (`network`, ProjectSettings.cloudNetwork) and its setup script and
+ * variables (`project`, ProjectSettings.cloudEnv).
  */
-export function sandboxBackend(env: Env, threadId: string, principal = "", network?: CloudNetwork): RunnerBackend {
+export function sandboxBackend(env: Env, threadId: string, principal = "", network?: CloudNetwork, project?: SandboxEnv | null): RunnerBackend {
   return {
     id: "sandbox",
     unavailable: () =>
@@ -19,7 +21,7 @@ export function sandboxBackend(env: Env, threadId: string, principal = "", netwo
         ? null
         : "This server has no sandbox. Its admin needs to enable Cloudflare Containers (the SANDBOX binding).",
     start: async (spec: TaskSpec, secrets: Record<string, string>) => {
-      await env.SANDBOX!.getByName(threadId).run({ threadId, spec, secrets, principal, ...(network && { network }) });
+      await env.SANDBOX!.getByName(threadId).run({ threadId, spec, secrets, principal, ...(network && { network }), ...(project && { project }) });
     },
     cancel: async (taskId: string) => {
       await env.SANDBOX?.getByName(threadId).cancel(taskId);
