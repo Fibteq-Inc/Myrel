@@ -2369,6 +2369,7 @@ export const en = {
   "mobile.offlineBody": "Check your connection and try again.",
   "mobile.retry": "Try again",
   "mobile.signOutConfirm": "Sign out of {email}?",
+  "mobile.knowledge": "Memory",
   "mobile.projectSettings": "Project settings",
   "mobile.skillUpload": "Upload a SKILL.md",
   "mobile.openInBrowser": "Open in browser",

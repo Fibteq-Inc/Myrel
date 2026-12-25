@@ -13,7 +13,7 @@ import { type CliId, type ClientEventInput, CONVERSATION_PAGE_SIZE, type Convers
 import { createContext, type ReactNode, use, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { AppState } from "react-native";
-import { filesQueryKey, runnersQueryKey, workspaceQueryKey } from "./queries";
+import { filesQueryKey, instructionsQueryKey, memoryQueryKey, runnersQueryKey, workspaceQueryKey } from "./queries";
 import { useSession } from "./session";
 
 type Action =
@@ -94,8 +94,9 @@ export function ProjectProvider({ projectId, children }: { projectId: string; ch
       // A sync page lands in one update instead of one per message.
       onMessages: (messages) => dispatch({ type: "messages", messages }),
       onEvent: (event) => {
-        if (event.type === "knowledge.changed" && event.kind === "files") {
-          void queryClient.invalidateQueries({ queryKey: filesQueryKey(server, projectId) });
+        if (event.type === "knowledge.changed") {
+          const key = event.kind === "files" ? filesQueryKey : event.kind === "memory" ? memoryQueryKey : instructionsQueryKey;
+          void queryClient.invalidateQueries({ queryKey: key(server, projectId) });
         }
         // The folder, its computer or that computer's CLIs changed: the CLI picker follows.
         if (event.type === "workspace.changed") {
