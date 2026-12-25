@@ -50,10 +50,13 @@ import { threadStatus, ThreadStatusIcon } from "../chat/thread-status";
 import { withTasks } from "../workspace/tasks";
 import { defaultWorkspaceTabs, EmptyTab, type WorkspaceTab } from "../workspace/workspace-panel";
 import { CHAT_MIN, PANEL_MIN, useThreadPanel } from "./panel-state";
+import { ShareButton } from "./share-thread";
 import { PullRequestsTab } from "./pull-requests-tab";
 import { ThreadUsageTab } from "./thread-usage";
 
 const CONVERSATION = "conversation";
+/** A panel wider than this (px) has room for words beside the header's icons without squeezing the title. */
+const ROOMY = 620;
 
 /**
  * A thread as a panel on the right of the project chat. Drag its left edge
@@ -317,12 +320,12 @@ export function ThreadPanel({
                     }}
                     className={cn(
                       "relative flex h-7 flex-none items-center justify-center rounded-md outline-none transition-colors focus-visible:ring-2 focus-visible:ring-accent",
-                      selected ? "bg-hover text-fg max-sm:w-7 sm:gap-1.5 sm:pl-2 sm:pr-2.5" : "w-7 text-muted hover:bg-hover hover:text-fg",
+                      selected ? cn("bg-hover text-fg", measured > ROOMY ? "gap-1.5 pl-2 pr-2.5" : "w-7") : "w-7 text-muted hover:bg-hover hover:text-fg",
                     )}
                   >
                     <tab.icon size={15} aria-hidden="true" className="flex-none" />
-                    {selected ? (
-                      <span aria-hidden="true" className="hidden max-w-[9rem] truncate text-[13px] font-medium sm:inline">
+                    {selected && measured > ROOMY ? (
+                      <span aria-hidden="true" className="max-w-[9rem] truncate text-[13px] font-medium">
                         {tab.label}
                         {tab.count ? <span className="ml-1 font-mono text-xs text-muted">{tab.count}</span> : null}
                       </span>
@@ -332,7 +335,7 @@ export function ThreadPanel({
                         aria-hidden="true"
                         className={cn(
                           "absolute -right-1 -top-1 min-w-3.5 rounded-full bg-raised px-[3px] text-center font-mono text-[9px] leading-[14px] text-muted ring-1 ring-line",
-                          selected && "sm:hidden",
+                          selected && measured > ROOMY && "hidden",
                         )}
                       >
                         {tab.count}
@@ -343,6 +346,7 @@ export function ThreadPanel({
               })}
             </div>
 
+            <ShareButton thread={thread} me={me} roomy={measured > ROOMY} />
             <IconButton
               type="button"
               onClick={() => emit({ type: "thread.resolve", threadId: thread.id, resolved: !thread.resolved })}

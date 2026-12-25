@@ -22,6 +22,7 @@ const thread = (title: string, patch: Partial<Thread> = {}): Thread => ({
   parentId: null,
   budget: null,
   resumesAt: null,
+  ownerId: null,
   summary: null,
   label: null,
   createdAt: "2026-12-01T00:00:00.000Z",

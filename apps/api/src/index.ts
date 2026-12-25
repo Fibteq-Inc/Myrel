@@ -37,6 +37,7 @@ import { renewExpiringConnectors } from "./connectors/oauth";
 import { personalInProjectRoutes } from "./routes/personal-in-project";
 import { connectorSuggestionRoutes } from "./routes/connector-suggestions";
 import { threadSuggestionRoutes } from "./routes/thread-suggestions";
+import { sharedThreadRoutes, threadShareRoutes } from "./routes/thread-share";
 import { visualCheckRoutes } from "./routes/visual-checks";
 import { connectorInputRoutes } from "./routes/connector-inputs";
 import { researchRoutes } from "./routes/research";
@@ -238,6 +239,8 @@ const app = new Hono<AppEnv>()
   .route("/projects/:id/blocks", blockRoutes)
   .route("/projects/:id/personal", personalInProjectRoutes)
   .route("/projects/:id/threads/:threadId/connector-suggestions", connectorSuggestionRoutes)
+  .route("/projects/:id/threads/:threadId/share", threadShareRoutes)
+  .route("/shared", sharedThreadRoutes)
   .route("/projects/:id/threads/:threadId/visual-checks", visualCheckRoutes)
   .route("/projects/:id/threads/:threadId/connector-inputs", connectorInputRoutes)
   .route("/projects/:id/research", researchRoutes)

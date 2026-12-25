@@ -15,6 +15,10 @@ import type {
   CheckModels,
   ResearchAction,
   ResearchSummary,
+  SharedThread,
+  SharePreview,
+  ShareThreadInput,
+  ThreadShareLink,
   ReviewModels,
   VisualCheckAction,
   ConnectorInputAnswer,
@@ -773,6 +777,33 @@ export class ApiClient {
    */
   connectSuggestion(projectId: string, threadId: string, suggestionId: string, input: ConnectSuggestionInput) {
     return this.request<ConnectSuggestionResult>(`${this.suggestionPath(projectId, threadId, suggestionId)}/connect`, { method: "POST", body: input });
+  }
+
+  // --- threads shared by link ---
+
+  /** What a link to the thread would show if it were made now. */
+  sharePreview(projectId: string, threadId: string) {
+    return this.request<SharePreview>(`${projectPath(projectId)}/threads/${encodeURIComponent(threadId)}/share/preview`);
+  }
+
+  /** The shared thread's link, for those who may share it. */
+  threadShareLink(projectId: string, threadId: string) {
+    return this.request<ThreadShareLink>(`${projectPath(projectId)}/threads/${encodeURIComponent(threadId)}/share`);
+  }
+
+  /** Makes the thread's link, or updates what it shows, with the messages of a preview (`upTo`). */
+  shareThread(projectId: string, threadId: string, input: ShareThreadInput) {
+    return this.request<ThreadShareLink>(`${projectPath(projectId)}/threads/${encodeURIComponent(threadId)}/share`, { method: "PUT", body: input });
+  }
+
+  /** Ends the link at once; sharing again makes a new one. */
+  async unshareThread(projectId: string, threadId: string) {
+    await this.request(`${projectPath(projectId)}/threads/${encodeURIComponent(threadId)}/share`, { method: "DELETE" });
+  }
+
+  /** What someone's link shows. Fails with 404 once it ended. */
+  sharedThread(token: string) {
+    return this.request<SharedThread>(`/api/shared/${encodeURIComponent(token)}`);
   }
 
   // --- suggested threads ---

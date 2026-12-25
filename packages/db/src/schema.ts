@@ -502,6 +502,23 @@ export const projectInvites = sqliteTable(
   ],
 );
 
+/**
+ * Read-only thread links: which thread a link's token opens. The ProjectAgent holds the shared copy and
+ * the token that counts now, so a row left behind opens nothing.
+ */
+export const threadShares = sqliteTable(
+  "thread_shares",
+  {
+    token: text("token").primaryKey(),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    threadId: text("thread_id").notNull(),
+    createdAt: timestamps.createdAt,
+  },
+  (t) => [index("thread_shares_project_idx").on(t.projectId, t.threadId)],
+);
+
 /** Server-wide settings that admins change at runtime; they override the matching wrangler vars. */
 export const instanceSettings = sqliteTable("instance_settings", {
   key: text("key").primaryKey(),

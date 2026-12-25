@@ -18,6 +18,7 @@ import { Route as AppDevicesRouteImport } from './routes/_app/devices'
 import { Route as AppSettingsRouteImport } from './routes/_app/settings'
 import { Route as AppUsageRouteImport } from './routes/_app/usage'
 import { Route as GiftTokenRouteImport } from './routes/gift.$token'
+import { Route as SharedTokenRouteImport } from './routes/shared.$token'
 import { Route as AppProjectsProjectIdRouteImport } from './routes/_app/projects/$projectId'
 import { Route as AppSettingsIndexRouteImport } from './routes/_app/settings/index'
 import { Route as AppSettingsAgentsRouteImport } from './routes/_app/settings/agents'
@@ -78,6 +79,11 @@ const AppUsageRoute = AppUsageRouteImport.update({
 const GiftTokenRoute = GiftTokenRouteImport.update({
   id: '/gift/$token',
   path: '/gift/$token',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SharedTokenRoute = SharedTokenRouteImport.update({
+  id: '/shared/$token',
+  path: '/shared/$token',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AppProjectsProjectIdRoute = AppProjectsProjectIdRouteImport.update({
@@ -181,6 +187,7 @@ export interface FileRoutesByFullPath {
   '/settings': typeof AppSettingsRouteWithChildren
   '/usage': typeof AppUsageRoute
   '/gift/$token': typeof GiftTokenRoute
+  '/shared/$token': typeof SharedTokenRoute
   '/projects/$projectId': typeof AppProjectsProjectIdRouteWithChildren
   '/settings/agents': typeof AppSettingsAgentsRoute
   '/settings/billing': typeof AppSettingsBillingRoute
@@ -206,6 +213,7 @@ export interface FileRoutesByTo {
   '/devices': typeof AppDevicesRoute
   '/usage': typeof AppUsageRoute
   '/gift/$token': typeof GiftTokenRoute
+  '/shared/$token': typeof SharedTokenRoute
   '/': typeof AppIndexRoute
   '/settings/agents': typeof AppSettingsAgentsRoute
   '/settings/billing': typeof AppSettingsBillingRoute
@@ -234,6 +242,7 @@ export interface FileRoutesById {
   '/_app/settings': typeof AppSettingsRouteWithChildren
   '/_app/usage': typeof AppUsageRoute
   '/gift/$token': typeof GiftTokenRoute
+  '/shared/$token': typeof SharedTokenRoute
   '/_app/': typeof AppIndexRoute
   '/_app/projects/$projectId': typeof AppProjectsProjectIdRouteWithChildren
   '/_app/settings/agents': typeof AppSettingsAgentsRoute
@@ -264,6 +273,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/usage'
     | '/gift/$token'
+    | '/shared/$token'
     | '/projects/$projectId'
     | '/settings/agents'
     | '/settings/billing'
@@ -289,6 +299,7 @@ export interface FileRouteTypes {
     | '/devices'
     | '/usage'
     | '/gift/$token'
+    | '/shared/$token'
     | '/'
     | '/settings/agents'
     | '/settings/billing'
@@ -316,6 +327,7 @@ export interface FileRouteTypes {
     | '/_app/settings'
     | '/_app/usage'
     | '/gift/$token'
+    | '/shared/$token'
     | '/_app/'
     | '/_app/projects/$projectId'
     | '/_app/settings/agents'
@@ -341,6 +353,7 @@ export interface RootRouteChildren {
   LoginRoute: typeof LoginRoute
   ResetPasswordRoute: typeof ResetPasswordRoute
   GiftTokenRoute: typeof GiftTokenRoute
+  SharedTokenRoute: typeof SharedTokenRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -406,6 +419,13 @@ declare module '@tanstack/react-router' {
       path: '/gift/$token'
       fullPath: '/gift/$token'
       preLoaderRoute: typeof GiftTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/shared/$token': {
+      id: '/shared/$token'
+      path: '/shared/$token'
+      fullPath: '/shared/$token'
+      preLoaderRoute: typeof SharedTokenRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/_app/projects/$projectId': {
@@ -609,6 +629,7 @@ const rootRouteChildren: RootRouteChildren = {
   LoginRoute: LoginRoute,
   ResetPasswordRoute: ResetPasswordRoute,
   GiftTokenRoute: GiftTokenRoute,
+  SharedTokenRoute: SharedTokenRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

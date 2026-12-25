@@ -6,6 +6,11 @@
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
 
+# Threads shared by link: never in a search engine, and the link itself goes to no other site.
+/shared/*
+  X-Robots-Tag: noindex, nofollow
+  Referrer-Policy: no-referrer
+
 # Setup scripts (install.sh: a computer's runner; self-host.sh: your own server). Short cache so fixes reach people soon.
 /install.sh
   Cache-Control: public, max-age=300

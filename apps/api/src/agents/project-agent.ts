@@ -67,6 +67,8 @@ import {
   RANGE_PAGE_SIZE,
   SEARCH_MAX_HITS,
   searchMessages,
+  type SharedEntryDraft,
+  sharedEntries,
   type Thread,
   type ThreadCli,
   type ThreadRunner,
@@ -91,6 +93,7 @@ import {
   parseConnectorSuggestion,
   formatThreadSuggestions,
   parseThreadSuggestions,
+  type ThreadShare,
   type ThreadSuggestions,
   threadSuggestionsText,
 } from "@myrel/protocol";
@@ -214,6 +217,9 @@ type MessageRow = {
   edited_at: string | null;
   created_at: string;
 };
+
+/** A shared thread (Thread.share) with its link's token, which only those who may share it get. */
+type ShareRow = { thread_id: string; token: string; title: string; by_id: string; by_name: string; created_at: string; updated_at: string };
 
 type ThreadRow = {
   id: string;
@@ -581,6 +587,22 @@ export class ProjectAgent extends Agent<Env> {
     if (!threadColumns.some((c) => c.name === "budget")) this.sql`ALTER TABLE threads ADD COLUMN budget TEXT`;
     // Added with continuing a thread once its CLI's usage limit resets (Thread.resumesAt).
     if (!threadColumns.some((c) => c.name === "resumes_at")) this.sql`ALTER TABLE threads ADD COLUMN resumes_at TEXT`;
+    // Threads open to read by link: the token that counts, and the copy the link shows (share.ts in the protocol).
+    this.sql`CREATE TABLE IF NOT EXISTS thread_shares (
+      thread_id TEXT PRIMARY KEY,
+      token TEXT NOT NULL,
+      title TEXT NOT NULL,
+      by_id TEXT NOT NULL,
+      by_name TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`;
+    this.sql`CREATE TABLE IF NOT EXISTS shared_entries (
+      thread_id TEXT NOT NULL,
+      n INTEGER NOT NULL,
+      data TEXT NOT NULL,
+      PRIMARY KEY (thread_id, n)
+    )`;
     this.sql`CREATE TABLE IF NOT EXISTS reactions (
       message_id TEXT NOT NULL,
       emoji TEXT NOT NULL,
@@ -2609,6 +2631,8 @@ export class ProjectAgent extends Agent<Env> {
       if (this.sql<{ n: number }>`SELECT COUNT(*) AS n FROM coordinator_inbox`[0]!.n > 0) await this.queue("coordinatorTurn", null);
       return;
     }
+    // Links to its threads end for good; a restored project shares them anew.
+    for (const { id } of this.sql<{ id: string }>`SELECT thread_id AS id FROM thread_shares`) await this.unshareThread(id);
     const working = new Set([...this.active.keys()].filter((id) => id !== null));
     const threads = this.listThreads().filter((t) => !t.resolved || working.has(t.id));
     for (let i = 0; i < threads.length; i += ARCHIVE_STOPS) {
@@ -2620,6 +2644,81 @@ export class ProjectAgent extends Agent<Env> {
         }),
       );
     }
+  }
+
+  // ---- Threads shared by link ---------------------------------------------
+
+  /** The person a thread works for (Thread.ownerId). */
+  private threadOwner(threadId: string, rootMessageId: string): string | null {
+    const [root] = this.sql<{ id: string }>`SELECT author_id AS id FROM messages WHERE id = ${rootMessageId} AND author_kind = 'user'`;
+    if (root) return root.id;
+    const [first] = this.sql<{ id: string }>`SELECT user_id AS id FROM thread_people WHERE thread_id = ${threadId} ORDER BY rowid LIMIT 1`;
+    return first?.id ?? null;
+  }
+
+  private threadShare(threadId: string): ThreadShare | null {
+    const [r] = this.sql<ShareRow>`SELECT * FROM thread_shares WHERE thread_id = ${threadId}`;
+    return r ? { by: r.by_id, byName: r.by_name, at: r.created_at, updatedAt: r.updated_at } : null;
+  }
+
+  /** What a link to the thread would show now, up to message `upTo` (default: the newest). Callable over RPC. */
+  sharePreview(threadId: string, upTo = Number.MAX_SAFE_INTEGER): { title: string; entries: SharedEntryDraft[]; upTo: number } | null {
+    const thread = this.getThread(threadId);
+    if (!thread) return null;
+    const messages = this.sql<MessageRow>`SELECT * FROM messages
+      WHERE (thread_id = ${threadId} OR id = ${thread.rootMessageId}) AND seq <= ${upTo} ORDER BY seq`.map((r) => this.toMessage(r));
+    return { title: thread.title, entries: sharedEntries(messages), upTo: messages.at(-1)?.seq ?? 0 };
+  }
+
+  /**
+   * Opens the thread to read by link, or brings a shared one's copy up to message `upTo`; the link stays
+   * the same until the sharing ends. Null: no such thread, or the project is archived. Callable over RPC;
+   * the caller checks who may.
+   */
+  async shareThread(threadId: string, by: { id: string; name: string }, upTo: number): Promise<{ token: string } | null> {
+    const copy = this.isArchived() ? null : this.sharePreview(threadId, upTo);
+    if (!copy) return null;
+    const now = new Date().toISOString();
+    const [held] = this.sql<ShareRow>`SELECT * FROM thread_shares WHERE thread_id = ${threadId}`;
+    const token = held?.token ?? shareToken();
+    this.sql`DELETE FROM shared_entries WHERE thread_id = ${threadId}`;
+    copy.entries.forEach((e, n) => void this.sql`INSERT INTO shared_entries (thread_id, n, data) VALUES (${threadId}, ${n}, ${JSON.stringify(e)})`);
+    this.sql`INSERT INTO thread_shares (thread_id, token, title, by_id, by_name, created_at, updated_at)
+      VALUES (${threadId}, ${token}, ${copy.title}, ${by.id}, ${by.name}, ${now}, ${now})
+      ON CONFLICT(thread_id) DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at`;
+    this.emit({ type: "thread.updated", thread: this.getThread(threadId)! });
+    // Written again on every update, so a link whose row failed to save works after another try.
+    await createDb(this.env.DB).insert(schema.threadShares).values({ token, projectId: this.name, threadId }).onConflictDoNothing();
+    return { token };
+  }
+
+  /** The link's token, or null when the thread is not shared. Callable over RPC; the caller checks who may. */
+  shareLink(threadId: string): { token: string } | null {
+    const [r] = this.sql<ShareRow>`SELECT * FROM thread_shares WHERE thread_id = ${threadId}`;
+    return r ? { token: r.token } : null;
+  }
+
+  /** What the link with this token shows; null once it ended. Callable over RPC. */
+  sharedThread(threadId: string, token: string): { title: string; updatedAt: string; entries: SharedEntryDraft[] } | null {
+    const [r] = this.sql<ShareRow>`SELECT * FROM thread_shares WHERE thread_id = ${threadId} AND token = ${token}`;
+    if (!r || this.isArchived()) return null;
+    const entries = this.sql<{ data: string }>`SELECT data FROM shared_entries WHERE thread_id = ${threadId} ORDER BY n`;
+    return { title: r.title, updatedAt: r.updated_at, entries: entries.map((e) => JSON.parse(e.data) as SharedEntryDraft) };
+  }
+
+  /** Ends the thread's link at once and drops its copy; sharing again makes a new link. Callable over RPC. */
+  async unshareThread(threadId: string): Promise<void> {
+    const [r] = this.sql<ShareRow>`SELECT * FROM thread_shares WHERE thread_id = ${threadId}`;
+    if (!r) return;
+    this.sql`DELETE FROM thread_shares WHERE thread_id = ${threadId}`;
+    this.sql`DELETE FROM shared_entries WHERE thread_id = ${threadId}`;
+    const thread = this.getThread(threadId);
+    if (thread) this.emit({ type: "thread.updated", thread });
+    // The link is dead without this; the row would only be left over.
+    await createDb(this.env.DB)
+      .delete(schema.threadShares)
+      .where(eq(schema.threadShares.token, r.token))
+      .catch((err: unknown) => console.error("thread share: row not deleted", threadId, err));
   }
 
   // ---- Deletion ---------------------------------------------------------
@@ -4329,6 +4428,8 @@ export class ProjectAgent extends Agent<Env> {
       parentId: r.parent_id ?? null,
       budget: r.budget ? (JSON.parse(r.budget) as UsageBudget) : null,
       resumesAt: r.resumes_at ?? null,
+      ownerId: this.threadOwner(r.id, r.root_message_id),
+      share: this.threadShare(r.id),
       summary: this.threadSummary(r.id),
       createdAt: r.created_at,
       updatedAt: r.updated_at,
@@ -4351,6 +4452,11 @@ export class ProjectAgent extends Agent<Env> {
       createdAt: r.created_at,
     };
   }
+}
+
+/** The secret part of a thread's link: 32 random bytes, in letters a URL takes as they are. */
+function shareToken(): string {
+  return [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 /** An ask reduced to its words, so a resend with other casing, spacing or punctuation still matches. */
