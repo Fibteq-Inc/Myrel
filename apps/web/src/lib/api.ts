@@ -44,6 +44,8 @@ export const queryClient = new QueryClient({
 // app blank at start); without a connection the route's error page retries until it is back.
 export const sessionQuery = queryOptions({ queryKey: ["session"], queryFn: () => api.getSession(), networkMode: "always" });
 export const projectsQuery = queryOptions({ queryKey: ["projects"], queryFn: () => api.listProjects() });
+/** Under "projects", so whatever refetches every list takes it along. */
+export const archivedProjectsQuery = queryOptions({ queryKey: ["projects", "archived"], queryFn: () => api.listArchivedProjects() });
 /** The mutation key of changes to the person's own project list: pins and categories. */
 export const PROJECT_LIST_CHANGE = ["project-list"];
 /**

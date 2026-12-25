@@ -20,6 +20,7 @@ import { homeAgentName } from "./home/scope";
 import { adminRoutes } from "./routes/admin";
 import { fileLinkRoutes, knowledgeRoutes } from "./routes/knowledge";
 import { githubRoutes } from "./routes/github";
+import { archivedReadOnly } from "./projects/archive";
 import { artifactRoutes } from "./routes/artifacts";
 import { projectCategoryRoutes } from "./routes/project-categories";
 import { projectRoutes } from "./routes/projects";
@@ -226,6 +227,7 @@ const app = new Hono<AppEnv>()
   .route("/account", accountRoutes)
   .route("/orgs", orgRoutes)
   .route("/admin", adminRoutes)
+  .use("/projects/:id/*", archivedReadOnly)
   .route("/projects/:id/artifacts", artifactRoutes)
   .route("/projects/:projectId/routines", routineRoutes)
   .route("/projects/:id/connectors", projectConnectorRoutes)

@@ -813,6 +813,8 @@ export class ThreadAgent extends Agent<Env> {
     const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
     const ctx = await project.getThreadContext(threadId);
     if (!ctx) return;
+    // What woke it waits for the first wake after the project is restored.
+    if (ctx.archived) return this.setMeta("dirty", "1");
     await this.tellMarked().catch((err) => console.warn("marking the thread for the project failed", err));
 
     // The person the thread works for: their own connectors are on for it, and only their own computer.
