@@ -774,6 +774,8 @@ export const PullRequest = z.object({
   additions: z.number().int().nullable().default(null),
   deletions: z.number().int().nullable().default(null),
   changedFiles: z.number().int().nullable().default(null),
+  /** Someone chose "merge when CI passes" for the commit `sha`; null when nothing waits. */
+  autoMerge: z.object({ by: z.string(), method: z.enum(["merge", "squash", "rebase"]), sha: z.string() }).nullable().default(null),
   /** When Myrel started following it; null from servers that did not send it yet. Lists show the newest first. */
   createdAt: Timestamp.nullable().default(null),
   updatedAt: Timestamp,
@@ -819,6 +821,8 @@ export const PullMergeState = z.object({
     .nullable(),
   methods: z.array(MergeMethod),
   sha: z.string(),
+  /** Only CI is in the way, so the person may choose "merge when CI passes"; false from servers without it. */
+  whenGreen: z.boolean().default(false),
 });
 export type PullMergeState = z.infer<typeof PullMergeState>;
 

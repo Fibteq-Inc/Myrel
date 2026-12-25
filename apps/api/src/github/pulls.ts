@@ -4,16 +4,18 @@ import { getAgentByName } from "agents";
 import { and, eq, inArray } from "drizzle-orm";
 import { GithubError, githubFetch, installationToken, type RepoPermissions } from "./app";
 import { wrapExternal } from "../agents/external";
+import { AUTO_MERGE_SETTLE_SEC } from "./auto-merge";
 import { type PullCredit, hasAttribution, withAttribution } from "./attribution";
 import { githubAccountOf, listProjectRepos, projectRepoToken } from "./store";
 
 const { pullRequests } = schema;
 
 type Row = typeof pullRequests.$inferSelect;
+export type PullRow = Row;
 type PullsEnv = Env;
 
 /** What reading a pull request and its CI needs; the app asks for nothing more. */
-const READ: RepoPermissions = { pull_requests: "read", checks: "read", statuses: "read", metadata: "read" };
+export const READ: RepoPermissions = { pull_requests: "read", checks: "read", statuses: "read", metadata: "read" };
 /**
  * Opening a pull request, crediting it and assigning it; issues covers the assignees. GitHub reads
  * the head and base branches when it opens one, so without contents it answers "not all refs are
@@ -77,6 +79,7 @@ export function toPullRequest(row: Row): PullRequest {
     additions: row.additions,
     deletions: row.deletions,
     changedFiles: row.changedFiles,
+    autoMerge: row.autoMerge && { by: row.autoMerge.name, method: row.autoMerge.method, sha: row.autoMerge.sha },
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
@@ -355,7 +358,7 @@ export class MergeError extends Error {
   }
 }
 
-async function threadPull(env: PullsEnv, projectId: string, threadId: string, fullName: string, number: number) {
+export async function threadPull(env: PullsEnv, projectId: string, threadId: string, fullName: string, number: number) {
   const [row] = await createDb(env.DB)
     .select()
     .from(pullRequests)
@@ -402,7 +405,7 @@ function mergeBlock(pull: ApiPull, checks: Row["checks"], review: Row["review"])
   return null;
 }
 
-async function mergeView(env: PullsEnv, row: Row, userId: string) {
+export async function mergeView(env: PullsEnv, row: Row, userId: string) {
   const { token } = await installationToken(env, row.installationId, { repositoryIds: [row.repoId], permissions: READ });
   const [pull, repo, permitted] = await Promise.all([
     githubFetch<ApiPull>(token, `/repos/${row.fullName}/pulls/${row.number}`),
@@ -412,11 +415,13 @@ async function mergeView(env: PullsEnv, row: Row, userId: string) {
   const checks = (await checkState(token, row.fullName, pull.head.sha)).state;
   // Fields GitHub leaves out are taken as allowed; GitHub refuses a method the repository turned off.
   const allowed = { merge: repo.allow_merge_commit, squash: repo.allow_squash_merge, rebase: repo.allow_rebase_merge };
+  const blocked = mergeBlock(pull, checks, row.review);
   const state: PullMergeState = {
     permitted,
-    blocked: mergeBlock(pull, checks, row.review),
+    blocked,
     methods: METHODS.filter((m) => allowed[m] !== false),
     sha: pull.head.sha,
+    whenGreen: permitted && blocked === "checks_pending",
   };
   return { state, pull };
 }
@@ -525,7 +530,7 @@ export async function closePullRequest(env: PullsEnv, projectId: string, threadI
     await githubFetch(token, `/repos/${repo.fullName}/pulls/${pull.number}`, { method: "PATCH", body: { state: "closed" } });
   }
   // Saved before GitHub's event arrives, so the close is not news that wakes the thread again.
-  const next = await save(env, row, { state: "closed" });
+  const next = await savePull(env, row, { state: "closed", autoMerge: null });
   const branch = { repo: repo.fullName, number: pull.number, branch: pull.head.ref, blocked: await branchBlocked(token, repo, pull) };
   return { pr: toPullRequest(next), already, branch };
 }
@@ -738,7 +743,8 @@ export async function checkConflict(env: PullsEnv, repoId: number, number: numbe
   }
   const conflict = !pull.mergeable;
   if (conflict === row.conflict) return;
-  await save(env, row, { conflict });
+  await savePull(env, row, { conflict });
+  if (conflict) await lookAtAutoMerge(env, row);
   if (conflict) await wake(env, row, `has merge conflicts with its base branch ${pull.base.ref} and cannot be merged until they are resolved.`);
 }
 
@@ -802,7 +808,7 @@ export async function handlePullEvent(env: PullsEnv, event: string, payload: Pul
     const row = await find(pull.number);
     if (!row) return;
     const moved = pull.head.sha !== row.headSha;
-    const next = await save(env, row, {
+    const next = await savePull(env, row, {
       title: pull.title,
       state: pullState(pull),
       draft: pull.draft ?? false,
@@ -812,7 +818,9 @@ export async function handlePullEvent(env: PullsEnv, event: string, payload: Pul
       ...pullSize(pull),
       // New commits start a new CI run; an earlier review may no longer apply either.
       ...(moved ? { checks: row.checks === null ? null : ("pending" as const) } : {}),
+      ...(pull.state !== "open" && { autoMerge: null }),
     });
+    await lookAtAutoMerge(env, next);
     if (next.state !== row.state && next.state !== "open") {
       const merged = next.state === "merged";
       await wake(env, row, merged ? "was merged." : "was closed without merging.", { pr: `${row.fullName}#${row.number}`, merged });
@@ -842,8 +850,9 @@ export async function handlePullEvent(env: PullsEnv, event: string, payload: Pul
       const { token } = await installationToken(env, row.installationId, { repositoryIds: [row.repoId], permissions: READ });
       const checks = await checkState(token, row.fullName, sha);
       const changed = checks.state !== row.checks;
-      if (changed) await save(env, row, { checks: checks.state });
+      if (changed) await savePull(env, row, { checks: checks.state });
       if (row.state !== "open") continue;
+      if (checks.state !== "pending") await lookAtAutoMerge(env, row, checks.state === "failure" ? undefined : AUTO_MERGE_SETTLE_SEC);
       if (failed) {
         // Each failed run wakes the thread with what it said, also one failing after another already turned the pull request red.
         await wake(env, row, `has failing CI on its latest commit.\n${await failureDetails(token, row.fullName, failed)}`);
@@ -866,12 +875,13 @@ export async function handlePullEvent(env: PullsEnv, event: string, payload: Pul
     if (!row || ignored(payload.sender)) return;
     const state = payload.review.state.toLowerCase();
     if (payload.action === "dismissed") {
-      await save(env, row, { review: null });
+      await savePull(env, row, { review: null });
     } else if (!trusted(payload.review.author_association)) {
       // On a public repository anyone can review, even ask for changes: their words do not reach the agent.
       return;
     } else if (payload.action === "submitted" && (state === "approved" || state === "changes_requested")) {
-      await save(env, row, { review: state });
+      await savePull(env, row, { review: state });
+      await lookAtAutoMerge(env, row);
       if (state === "changes_requested") {
         const q = quote(payload.review.body, "github-pr-review", row, payload.review.user.login);
         await wake(env, row, `got a review from ${payload.review.user.login} asking for changes:\n${q.text}`, undefined, q.external);
@@ -982,7 +992,8 @@ function quote(text: string | null, source: string, row: Row, author: string): {
   return { text: wrapped.text, ...(wrapped.taints && { external: `${source}:${row.fullName}#${row.number}` }) };
 }
 
-async function save(env: PullsEnv, row: Row, set: Partial<Row>): Promise<Row> {
+/** Stores what changed and shows it live. */
+export async function savePull(env: PullsEnv, row: Row, set: Partial<Row>): Promise<Row> {
   const [next] = await createDb(env.DB)
     .update(pullRequests)
     .set({ ...set, updatedAt: new Date() })
@@ -1000,7 +1011,7 @@ async function broadcast(env: PullsEnv, projectId: string, pr: PullRequest) {
 /** What a thread hears when CI turned green on its pull request's latest commit. */
 export type CiPassed = { pr: string; repo: string; number: number; url: string; title: string; branch: string; sha: string; event: string };
 
-function ciPassedOf(row: Row, sha: string): CiPassed {
+export function ciPassedOf(row: Row, sha: string): CiPassed {
   return {
     pr: `${row.fullName}#${row.number}`,
     repo: row.fullName,
@@ -1011,6 +1022,18 @@ function ciPassedOf(row: Row, sha: string): CiPassed {
     sha,
     event: `Pull request ${row.fullName}#${row.number} "${row.title}" (${row.url}, branch ${row.headRef}) passed CI on its latest commit (${sha.slice(0, 7)}).`,
   };
+}
+
+/** Something changed on a pull request waiting to merge when CI passes: its thread's agent looks at it shortly. */
+async function lookAtAutoMerge(env: PullsEnv, row: Row, delaySec = 1): Promise<void> {
+  if (!row.autoMerge) return;
+  try {
+    const agent = await getAgentByName(env.THREAD_AGENT, row.threadId);
+    await agent.autoMergeSoon({ repoId: row.repoId, number: row.number }, delaySec);
+  } catch (err) {
+    // The repeating check comes round anyway.
+    console.warn("auto merge check not scheduled", row.url, err);
+  }
 }
 
 async function wake(env: PullsEnv, row: Row, what: string, settled?: { pr: string; merged: boolean }, external?: string) {

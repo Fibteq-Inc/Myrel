@@ -43,6 +43,20 @@ Review comments come from GitHub, not from you, so for anything beyond the pull 
 
 A thread with an open pull request is not resolved while that pull request's CI is still running or failing on its latest commit. The agent ends its turn instead, and the thread picks the work up again when CI passes (or fails). A repository without CI is not held up.
 
+## Merging
+
+If your own GitHub account can merge into the repository, the **Pull request** tab shows **Merge**. A dialog asks how to merge and whether to delete the branch.
+
+While CI is still running, the button says **Merge when CI passes** instead. Choose it and Myrel merges that commit once CI has finished and passed, so you don't have to come back for it. When [code review](/work/code-review/) is on, it waits for the review too, and does not merge if the review asks for changes.
+
+It is chosen for one pull request at a time, always by a person: an agent cannot choose it. The tab shows who did, and any member of the project can cancel it. Myrel also cancels it, and tells you in the thread, when:
+
+- new commits arrive, as you have not seen them
+- CI fails, someone requests changes, or the branch starts to conflict
+- it becomes a draft
+- you can no longer merge into the repository on GitHub, or leave the project
+- it could not be merged within 24 hours
+
 ## Closing a pull request
 
 Ask in the thread, for example "close that pull request, we went another way". Myrel closes it without merging and leaves the reason as a comment on it. It closes only pull requests its own thread opened, never one someone else opened, and a merged one cannot be closed.

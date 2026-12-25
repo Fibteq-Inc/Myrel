@@ -332,6 +332,7 @@ describe("pull request folding", () => {
     additions: null,
     deletions: null,
     changedFiles: null,
+    autoMerge: null,
     createdAt,
     updatedAt,
   });

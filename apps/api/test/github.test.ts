@@ -894,7 +894,7 @@ describe("pull requests", () => {
 
     // Write access, CI still running: the button shows but waits.
     fakeGithub.permissions["acme/app#octo"] = "write";
-    expect(await state()).toEqual({ permitted: true, blocked: "checks_pending", methods: ["merge", "squash"], sha: "sha-m1" });
+    expect(await state()).toEqual({ permitted: true, blocked: "checks_pending", methods: ["merge", "squash"], sha: "sha-m1", whenGreen: true });
     expect((await merge({ method: "merge", sha: "sha-m1" })).status).toBe(409);
 
     // CI passes. A merge for a commit they did not see, or a method the repo turned off, is refused.
@@ -913,6 +913,156 @@ describe("pull requests", () => {
     expect(put?.body).toMatchObject({ merge_method: "merge", sha: "sha-m1", commit_message: expect.stringContaining("@octo") });
     expect(fakeGithub.branches["acme/app#myrel/merge-me"]).toMatchObject({ deleted: true });
     expect(await state()).toMatchObject({ blocked: "closed" });
+  });
+
+  /** A followed pull request with CI running that the person may merge, and what "merge when CI passes" needs around it. */
+  async function waiting(n: number, sha: string) {
+    const base = await setup();
+    const { token, project, thread } = base;
+    // Set up as the coordinator would, without starting a turn.
+    await runInDurableObject(env.THREAD_AGENT.get(env.THREAD_AGENT.idFromName(thread.id)), async (_: ThreadAgent, state) => {
+      for (const [key, value] of [["project_id", project.id], ["thread_id", thread.id]]) {
+        state.storage.sql.exec("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, value);
+      }
+    });
+    const prUrl = `https://github.com/acme/app/pull/${n}`;
+    const at = (over: Record<string, unknown> = {}) =>
+      pull({ number: n, html_url: prUrl, head: { sha, ref: `myrel/auto-${n}`, repo: { full_name: "acme/app" } }, mergeable_state: "clean", ...over });
+    const ci = (status: string, conclusion: string | null) => {
+      fakeGithub.checks[sha] = { check_runs: [{ name: "test", status, conclusion }], statuses: [] };
+    };
+    fakeGithub.pulls[`acme/app#${n}`] = at();
+    fakeGithub.repoSettings["acme/app"] = { allow_merge_commit: true, allow_squash_merge: true, allow_rebase_merge: false };
+    fakeGithub.permissions["acme/app#octo"] = "write";
+    ci("in_progress", null);
+    await trackPullRequest(env, project.id, thread.id, prUrl);
+    const path = `/api/projects/${project.id}/threads/${thread.id}/pull-requests/${n}/merge/when-green?repo=acme/app`;
+    const choose = (body: unknown = { method: "squash", sha, deleteBranch: true }) => api(path, { method: "PUT", token, body: JSON.stringify(body) });
+    const cancel = () => api(path, { method: "DELETE", token });
+    const current = async () => (await listPullRequests(env.DB, project.id, thread.id))[0]!;
+    const agent = await getAgentByName(env.THREAD_AGENT, thread.id);
+    const look = () => agent.autoMergeCheck({ repoId: 7, number: n });
+    const lines = async () => {
+      const projectAgent = await getAgentByName(env.PROJECT_AGENT, project.id);
+      return (await projectAgent.getThreadContext(thread.id))!.messages.filter((m) => m.authorKind === "system").map((m) => m.body);
+    };
+    const checks = async () =>
+      (await runInDurableObject(env.THREAD_AGENT.get(env.THREAD_AGENT.idFromName(thread.id)), (a: ThreadAgent) => a.getSchedules()))
+        .filter((s) => s.callback === "autoMergeCheck")
+        .map((s) => s.payload as { set?: string });
+    const merges = () => fakeGithub.requests.filter((r) => r.method === "PUT" && r.url.endsWith(`/pulls/${n}/merge`));
+    return { ...base, at, ci, choose, cancel, current, look, lines, checks, merges, path };
+  }
+
+  it("merges the commit a person chose once its CI is done, and not between two jobs", async () => {
+    const n = number + 20;
+    const w = await waiting(n, "sha-a1");
+    // Not without the right on GitHub, nor for a commit they did not see.
+    fakeGithub.permissions["acme/app#octo"] = "read";
+    expect((await w.choose()).status).toBe(403);
+    fakeGithub.permissions["acme/app#octo"] = "write";
+    expect(await (await w.choose({ method: "squash", sha: "sha-old" })).json()).toMatchObject({ error: "head_moved" });
+    expect((await w.choose({ method: "rebase", sha: "sha-a1" })).status).toBe(409);
+    expect((await w.current()).autoMerge).toBeNull();
+
+    expect((await w.choose()).status).toBe(200);
+    expect((await w.current()).autoMerge).toMatchObject({ method: "squash", sha: "sha-a1" });
+    expect(await w.lines()).toEqual([expect.stringContaining(`acme/app#${n}`)]);
+    // One repeating check and one soon.
+    expect((await w.checks()).map((p) => p.set !== undefined).sort()).toEqual([false, true]);
+
+    // CI still runs.
+    await w.look();
+    expect(w.merges()).toHaveLength(0);
+
+    // The first job passed and the workflow's next one is still to come; an app that never reports does not count.
+    w.ci("completed", "success");
+    const idle = { status: "queued", latest_check_runs_count: 0, app: { slug: "some-app" } };
+    fakeGithub.checkSuites["sha-a1"] = [{ status: "in_progress", latest_check_runs_count: 1, app: { slug: "github-actions" } }, idle];
+    await hook("check_run", { action: "completed", check_run: { head_sha: "sha-a1", conclusion: "success" } });
+    await w.look();
+    expect(w.merges()).toHaveLength(0);
+    expect((await w.current()).autoMerge).not.toBeNull();
+
+    // All done: it merges once, as chosen, also when two checks look at the same time.
+    fakeGithub.checkSuites["sha-a1"] = [{ status: "completed", latest_check_runs_count: 2, app: { slug: "github-actions" } }, idle];
+    await Promise.all([w.look(), w.look()]);
+    expect(w.merges()).toHaveLength(1);
+    expect(w.merges()[0]!.body).toMatchObject({ merge_method: "squash", sha: "sha-a1", commit_message: expect.stringContaining("@octo") });
+    expect(fakeGithub.branches[`acme/app#myrel/auto-${n}`]).toMatchObject({ deleted: true });
+    expect((await w.current()).autoMerge).toBeNull();
+    expect((await w.lines()).at(-1)).toContain("was merged");
+  });
+
+  it("waits for the code review before merging, and does not merge when it asks for changes", async () => {
+    const n = number + 25;
+    const w = await waiting(n, "sha-f1");
+    await w.choose();
+    w.ci("completed", "success");
+    const review = (status: string) =>
+      runInDurableObject(env.THREAD_AGENT.get(env.THREAD_AGENT.idFromName(w.thread.id)), async (_: ThreadAgent, state) => {
+        const value = JSON.stringify({ id: "chk_1", round: 1, status, pr: `acme/app#${n}`, url: "", sha: "sha-f1", reviewer: "Codex", reviewerThreadId: null, messageId: "m" });
+        state.storage.sql.exec("INSERT INTO meta (key, value) VALUES ('code_review', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", value);
+      });
+    await review("running");
+    await w.look();
+    expect(w.merges()).toHaveLength(0);
+    expect((await w.current()).autoMerge).not.toBeNull();
+    await review("changes");
+    await w.look();
+    expect(w.merges()).toHaveLength(0);
+    expect((await w.current()).autoMerge).toBeNull();
+    expect((await w.lines()).at(-1)).toContain("code review");
+  });
+
+  it("does not merge by itself after new commits, even with green CI", async () => {
+    const moved = await waiting(number + 21, "sha-b1");
+    await moved.choose();
+    const pushed = moved.at({ head: { sha: "sha-b2", ref: `myrel/auto-${number + 21}`, repo: { full_name: "acme/app" } } });
+    fakeGithub.pulls[`acme/app#${number + 21}`] = pushed;
+    fakeGithub.checks["sha-b2"] = { check_runs: [{ name: "test", status: "completed", conclusion: "success" }], statuses: [] };
+    await hook("pull_request", { action: "synchronize", pull_request: pushed });
+    await moved.look();
+    expect(moved.merges()).toHaveLength(0);
+    expect((await moved.current()).autoMerge).toBeNull();
+    expect((await moved.lines()).at(-1)).toContain("new commits arrived");
+  });
+
+  it("does not merge by itself once CI failed, also when a rerun passes", async () => {
+    const failed = await waiting(number + 22, "sha-c1");
+    await failed.choose();
+    failed.ci("completed", "failure");
+    await failed.look();
+    expect((await failed.lines()).at(-1)).toContain("CI failed");
+    // Green after a rerun: the choice is gone.
+    failed.ci("completed", "success");
+    await failed.look();
+    expect(failed.merges()).toHaveLength(0);
+  });
+
+  it("does not merge for someone who lost their right on GitHub meanwhile", async () => {
+    const lost = await waiting(number + 23, "sha-d1");
+    await lost.choose();
+    lost.ci("completed", "success");
+    fakeGithub.permissions["acme/app#octo"] = "read";
+    await lost.look();
+    expect(lost.merges()).toHaveLength(0);
+    expect((await lost.lines()).at(-1)).toContain("can no longer merge");
+    fakeGithub.permissions["acme/app#octo"] = "write";
+  });
+
+  it("lets any member call the merge off, and nobody outside the project", async () => {
+    const off = await waiting(number + 24, "sha-e1");
+    await off.choose();
+    const stranger = await signUp();
+    expect((await api(off.path, { method: "DELETE", token: stranger })).status).toBe(404);
+    expect((await off.current()).autoMerge).not.toBeNull();
+    expect((await off.cancel()).status).toBe(200);
+    off.ci("completed", "success");
+    await off.look();
+    expect(off.merges()).toHaveLength(0);
+    expect((await off.current()).autoMerge).toBeNull();
+    expect((await off.lines()).at(-1)).toContain("cancelled");
   });
 
   it("ignores events about pull requests no thread opened", async () => {
