@@ -55,6 +55,7 @@ It is chosen for one pull request at a time, always by a person: an agent cannot
 - CI fails, someone requests changes, or the branch starts to conflict
 - it becomes a draft
 - you can no longer merge into the repository on GitHub, or leave the project
+- the project is archived
 - it could not be merged within 24 hours
 
 ## Closing a pull request

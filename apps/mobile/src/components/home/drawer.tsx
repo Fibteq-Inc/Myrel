@@ -43,6 +43,8 @@ export function HomeDrawer({ open, onClose, projects }: { open: boolean; onClose
   const inOrgs = !!categories?.some((c) => c.organizationId);
   const { data: orgs = [] } = useQuery({ queryKey: ["orgs", server], queryFn: () => api.listOrgs(), enabled: inOrgs });
   const [name, setName] = useState("");
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const { data: archived = [] } = useQuery({ queryKey: ["projects", server, "archived"], queryFn: () => api.listArchivedProjects(), enabled: open });
   const go = (href: string) => {
     onClose();
     router.push(href as Href);
@@ -264,6 +266,29 @@ export function HomeDrawer({ open, onClose, projects }: { open: boolean; onClose
                     </View>
                   );
                 })}
+            {archived.length > 0 && (
+              <View style={styles.category}>
+                <Pressable accessibilityRole="button" accessibilityState={{ expanded: archiveOpen }} onPress={() => setArchiveOpen(!archiveOpen)} style={styles.heading}>
+                  <Text style={styles.headingText}>{t("archiveProject.list")}</Text>
+                  <ChevronRight size={13} color={colors.subtle} style={archiveOpen ? { transform: [{ rotate: "90deg" }] } : undefined} />
+                  <Text style={styles.count}>{archived.length}</Text>
+                </Pressable>
+                {archiveOpen &&
+                  archived.map((p) => (
+                    <Pressable
+                      key={p.id}
+                      accessibilityRole="button"
+                      onPress={() => go(`/projects/${p.id}`)}
+                      style={({ pressed }) => [styles.project, { paddingLeft: 8 }, pressed && { backgroundColor: colors.hover }]}
+                    >
+                      <ProjectBadge name={p.name} icon={p.icon} color={p.color} size={24} />
+                      <Text style={[styles.projectName, { color: colors.subtle }]} numberOfLines={1}>
+                        {p.name}
+                      </Text>
+                    </Pressable>
+                  ))}
+              </View>
+            )}
           </ScrollView>
 
           <View style={styles.footer}>

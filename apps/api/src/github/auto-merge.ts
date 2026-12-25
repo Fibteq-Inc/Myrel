@@ -14,7 +14,7 @@ import { type CiPassed, ciPassedOf, MergeError, mergePullRequest, mergeView, typ
  * every AUTO_MERGE_CHECK_SEC, as commit statuses send Myrel no event.
  */
 
-const { pullRequests } = schema;
+const { projects, pullRequests } = schema;
 
 export const AUTO_MERGE_CHECK_SEC = 120;
 /** After a check passed: a workflow's next job may not be there yet, so not at once. */
@@ -35,6 +35,7 @@ export type AutoMergeStop =
   | "review_changes"
   | "forbidden"
   | "not_member"
+  | "archived"
   | "method"
   | "refused"
   | "expired";
@@ -95,6 +96,9 @@ export async function autoMergeStep(env: Env, check: AutoMergeCheck): Promise<Au
   if (!auto || row.state !== "open" || (check.set !== undefined && check.set !== auto.at)) return { do: "nothing" };
   const stop = (reason: AutoMergeStop): AutoMergeStep => ({ do: "stop", row, reason });
   if (Date.now() - Date.parse(auto.at) > AUTO_MERGE_EXPIRES_MS) return stop("expired");
+  // An archived project changes nothing on GitHub either; the wait does not come back with a restore.
+  const [project] = await createDb(env.DB).select({ archivedAt: projects.archivedAt }).from(projects).where(eq(projects.id, row.projectId));
+  if (project?.archivedAt) return stop("archived");
   const member = await env.DB.prepare("SELECT 1 AS y FROM project_members WHERE project_id = ? AND user_id = ?").bind(row.projectId, auto.userId).first();
   if (!member) return stop("not_member");
 
@@ -224,6 +228,7 @@ const STOPPED: Record<AutoMergeStop, { en: string; tr: string }> = {
   review_changes: { en: "the code review found something to change", tr: "kod incelemesi değişiklik istedi" },
   forbidden: { en: "the person who chose it can no longer merge into the repository on GitHub", tr: "seçen kişinin GitHub'da bu repoya merge yetkisi kalmadı" },
   not_member: { en: "the person who chose it is no longer in the project", tr: "seçen kişi artık projede değil" },
+  archived: { en: "the project was archived", tr: "proje arşivlendi" },
   method: { en: "the repository no longer allows that way of merging", tr: "repo bu merge yöntemine artık izin vermiyor" },
   refused: { en: "GitHub did not allow the merge", tr: "GitHub merge'e izin vermedi" },
   expired: { en: "it did not become ready to merge within 24 hours", tr: "24 saat içinde merge edilebilir hale gelmedi" },

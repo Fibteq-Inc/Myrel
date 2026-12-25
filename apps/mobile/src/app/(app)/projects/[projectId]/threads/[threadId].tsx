@@ -13,6 +13,7 @@ import {
 } from "@myrel/client";
 import { useI18n, useT } from "@myrel/i18n/react";
 import { type DecisionPick, lastPromptSize, waitsForAgent } from "@myrel/protocol";
+import { useQuery } from "@tanstack/react-query";
 import { type Href, Stack, useLocalSearchParams, useRouter } from "expo-router";
 import {
   ChartColumn,
@@ -59,8 +60,9 @@ export default function ThreadScreen() {
   const t = useT();
   const { threadId } = useLocalSearchParams<{ threadId: string }>();
   const router = useRouter();
-  const { user, api } = useSession();
+  const { user, api, server } = useSession();
   const { projectId, state, status, ready, send, emit, loadTasks, loadConversation } = useProject();
+  const { data: project } = useQuery({ queryKey: ["projects", server, projectId], queryFn: () => api.getProject(projectId) });
   const names = useNames(projectId);
   const thread = state.threads[threadId];
   const resumes = thread ? limitResumesAt(thread) : null;
@@ -211,6 +213,7 @@ export default function ThreadScreen() {
       {/* The conversation stays mounted so a half-written reply survives a look at another tab. */}
       <View style={current === "conversation" ? styles.fill : styles.hidden}>
         <Conversation
+          archived={!!project?.archivedAt}
           threadId={threadId}
           messages={messages}
           loading={!ready || !held.loaded}

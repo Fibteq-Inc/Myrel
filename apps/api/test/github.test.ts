@@ -997,6 +997,23 @@ describe("pull requests", () => {
     expect((await w.lines()).at(-1)).toContain("was merged");
   });
 
+  it("does not merge once the project is archived", async () => {
+    const n = number + 26;
+    const w = await waiting(n, "sha-g1");
+    await w.choose();
+    w.ci("completed", "success");
+    expect((await api(`/api/projects/${w.project.id}/archive`, { method: "PUT", token: w.token, body: JSON.stringify({ archived: true }) })).status).toBe(200);
+    await w.look();
+    expect(w.merges()).toHaveLength(0);
+    expect((await w.current()).autoMerge).toBeNull();
+    expect((await w.lines()).at(-1)).toContain("archived");
+    // Nor can it be chosen there, and restoring the project does not bring it back.
+    expect((await w.choose()).status).toBe(409);
+    await api(`/api/projects/${w.project.id}/archive`, { method: "PUT", token: w.token, body: JSON.stringify({ archived: false }) });
+    await w.look();
+    expect(w.merges()).toHaveLength(0);
+  });
+
   it("waits for the code review before merging, and does not merge when it asks for changes", async () => {
     const n = number + 25;
     const w = await waiting(n, "sha-f1");

@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "2d3073cc-81e8-474c-b52b-0a25622d0c98",
+  "id": "3703400f-1602-41c9-8a1f-15d9d0856f6f",
   "prevId": "187da03a-37e0-4f5b-adcc-278237a7d72c",
   "tables": {
     "account": {
@@ -3047,6 +3047,13 @@
           "notNull": false,
           "autoincrement": false
         },
+        "archived_at": {
+          "name": "archived_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "icon": {
           "name": "icon",
           "type": "text",
@@ -3428,13 +3435,6 @@
         "changed_files": {
           "name": "changed_files",
           "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "auto_merge": {
-          "name": "auto_merge",
-          "type": "text",
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false

@@ -106,6 +106,19 @@ describe("idle threads", () => {
     expect(resolved).toEqual([stale.id]);
   });
 
+  it("leaves an archived project's threads alone until it is brought back", async () => {
+    const { token, project, agent, open, sweeps } = await setup();
+    const stale = await open("stale", 8);
+    const archive = (archived: boolean) => api(`/api/projects/${project.id}/archive`, { method: "PUT", token, body: JSON.stringify({ archived }) });
+    expect((await archive(true)).status).toBe(200);
+    await agent.resolveIdleThreads();
+    expect((await agent.listThreads()).find((t: Thread) => t.id === stale.id)?.resolved).toBe(false);
+    expect((await sweeps()).length).toBeGreaterThan(0);
+    expect((await archive(false)).status).toBe(200);
+    await agent.resolveIdleThreads();
+    expect((await agent.listThreads()).find((t: Thread) => t.id === stale.id)?.resolved).toBe(true);
+  });
+
   it("plans one look when a thread answers, and none once nothing is left", async () => {
     const { agent, open, sweeps } = await setup();
     await open("a", 8);

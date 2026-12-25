@@ -18,7 +18,7 @@ import {
   type Message,
 } from "@myrel/protocol";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
-import { api, queryClient, runnersQuery, workspaceQuery } from "./api";
+import { api, archivedProjectsQuery, projectQuery, projectsQuery, queryClient, runnersQuery, workspaceQuery } from "./api";
 
 type Action =
   | Parameters<typeof applyEvent>[1]
@@ -92,6 +92,11 @@ export function useProject(projectId: string) {
             const refetch = () => (refetching.delete(kind), void queryClient.invalidateQueries({ queryKey: ["projects", projectId, kind] }));
             refetching.set(kind, setTimeout(refetch, REFETCH_MS));
           }
+        }
+        if (event.type === "project.archived") {
+          void queryClient.invalidateQueries({ queryKey: projectQuery(projectId).queryKey, exact: true });
+          void queryClient.invalidateQueries({ queryKey: projectsQuery.queryKey, exact: true });
+          void queryClient.invalidateQueries({ queryKey: archivedProjectsQuery.queryKey });
         }
         if (event.type === "workspace.changed") {
           void queryClient.invalidateQueries({ queryKey: workspaceQuery(projectId).queryKey });

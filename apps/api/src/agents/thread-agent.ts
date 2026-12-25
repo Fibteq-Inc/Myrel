@@ -826,6 +826,8 @@ export class ThreadAgent extends Agent<Env> {
     const project = await getAgentByName(this.env.PROJECT_AGENT, projectId);
     const ctx = await project.getThreadContext(threadId);
     if (!ctx) return;
+    // What woke it waits for the first wake after the project is restored.
+    if (ctx.archived) return this.setMeta("dirty", "1");
     await this.tellMarked().catch((err) => console.warn("marking the thread for the project failed", err));
 
     // The person the thread works for: their own connectors are on for it, and only their own computer.
@@ -4239,6 +4241,8 @@ export class ThreadAgent extends Agent<Env> {
     const { projectId, threadId } = this.ids();
     const body = autoMergeStoppedMessage(pr, reason, this.language() === "tr", detail);
     await this.systemLine(body);
+    // Whoever archived the project meant its work to stop, so nobody has to come and look.
+    if (reason === "archived") return;
     await (await getAgentByName(this.env.PROJECT_AGENT, projectId)).notifyThread(threadId, "blocked", body);
   }
 

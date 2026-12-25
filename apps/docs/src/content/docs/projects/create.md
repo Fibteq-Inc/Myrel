@@ -45,7 +45,7 @@ On the right of the header are the project's folder (when [your computer](/compu
 
 The gear icon opens the project's settings:
 
-- **General**: the project's name, icon and color, and deleting the project
+- **General**: the project's name, icon and color, and archiving or deleting the project
 - **Work**: where threads run and in which order, the CLI, model and folders on each computer, the cloud, what happens when several threads work at once, and permission rules
 - **Models**: how the coordinator works; under **Advanced**, memory upkeep and the provider, key and model used on Myrel's server and in the cloud
 - **Checks**: the visual check, code review and spending limits
@@ -53,6 +53,18 @@ The gear icon opens the project's settings:
 - **Members**: who is in the project
 
 ![Project settings, General section](../../../assets/screenshots/project-settings.png)
+
+## Archive a project
+
+When a project is finished, or on hold, archive it: **General** → **Archive project** → **Archive**. Owners and admins can.
+
+- It leaves everyone's lists and the home page. In the sidebar it is under **Archived**, at the end of the projects.
+- Work running in it stops, its routines and memory upkeep wait, and a standing goal ends.
+- Everything can still be read: the chat, threads, files and memory. Nobody can write or change anything.
+
+**Restore**, at the top of the archived project or in its settings, brings it back. Routines go on from their next time; runs that were due meanwhile are skipped, including a **Once** routine whose time has passed. A thread that was stopped goes on when someone writes in it.
+
+An archived project still counts toward your plan's projects and storage.
 
 ## Delete a project
 
