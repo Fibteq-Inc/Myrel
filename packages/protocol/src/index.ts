@@ -7,6 +7,7 @@ export * from "./plan";
 export * from "./knowledge";
 export * from "./paths";
 export * from "./usage";
+export * from "./cloud-env";
 export * from "./settings";
 export * from "./permissions";
 export * from "./runner";

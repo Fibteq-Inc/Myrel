@@ -240,6 +240,10 @@ export const projects = sqliteTable("projects", {
    * @myrel/protocol: only the default hosts and these); null = everything, as always.
    */
   cloudNetwork: text("cloud_network"),
+  /** The cloud sandbox's setup script, variables and the names of its secret ones: JSON CloudEnv in @myrel/protocol; null = none. */
+  cloudEnv: text("cloud_env"),
+  /** The secret variables' values, JSON by name, encrypted (apps/api sandbox/cloud-env.ts). Never leaves the server but into a cloud sandbox. */
+  cloudSecrets: text("cloud_secrets"),
   /**
    * The project's permission rules for the CLIs on members' computers: JSON PermissionRule[] in
    * @myrel/protocol, in order (the last that matches decides); null = none.

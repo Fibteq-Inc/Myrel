@@ -136,6 +136,7 @@ describe("project settings", () => {
       color: null,
       cloudCli: "opencode",
       cloudNetwork: { mode: "open" },
+      cloudEnv: { setup: "", vars: [], secretNames: [] },
       permissionRules: [],
       cliModels: {},
       visualCheck: false,

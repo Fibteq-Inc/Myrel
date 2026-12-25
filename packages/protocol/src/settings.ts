@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CloudEnv, CloudEnvInput, NO_CLOUD_ENV } from "./cloud-env";
 import { UsageBudget } from "./budget";
 import { ProjectColor, ProjectIcon, ProjectRole } from "./models";
 import { PermissionRule, PermissionRules } from "./permissions";
@@ -265,6 +266,8 @@ export const ProjectSettings = z.object({
   cloudCli: CloudCli.default("opencode"),
   /** What the cloud sandbox may reach on the Internet. Older servers never send it. */
   cloudNetwork: CloudNetwork.catch({ mode: "open" }).default({ mode: "open" }),
+  /** The cloud sandbox's setup script and variables, secret ones by name only. Older servers never send it. */
+  cloudEnv: CloudEnv.catch(NO_CLOUD_ENV).default(NO_CLOUD_ENV),
   /**
    * The project's permission rules for the CLIs on members' computers, in order: the last that matches
    * a step decides it (see permissions.ts). Older servers never send it.
@@ -333,6 +336,7 @@ export const UpdateProjectSettingsInput = z.object({
   color: ProjectColor.nullable().optional(),
   cloudCli: CloudCli.optional(),
   cloudNetwork: CloudNetwork.optional(),
+  cloudEnv: CloudEnvInput.optional(),
   /** Replaces the whole list. */
   permissionRules: PermissionRules.optional(),
   /** Replaces the defaults of the CLIs it names; a CLI with both null goes back to its own default. */

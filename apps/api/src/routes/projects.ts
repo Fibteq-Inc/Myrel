@@ -62,6 +62,7 @@ import { coordinatorSettings, type StoredCoordinator } from "../coordinator-cli"
 import { type StoredUpkeep, upkeepSettings } from "../upkeep-settings";
 import { getWorkspace, listWorkspaces, notifyProject, parseFolders, parseInfo, projectWorktrees, setWorkspaceFolder, workspaceClis } from "../runners";
 import { ownsComputer } from "../sandbox/backend";
+import { changeCloudEnv, parseCloudEnv } from "../sandbox/cloud-env";
 import { parseCloudNetwork, storeCloudNetwork } from "../sandbox/egress";
 import { parsePermissionRules, storePermissionRules } from "../permission-rules";
 import { parseCliModels } from "../task-model";
@@ -313,7 +314,7 @@ export const projectRoutes = new Hono<AppEnv>()
 
     const db = createDb(c.env.DB);
     const current = await readSettings(c.env, id);
-    const { name, icon, color, model, taskTarget, cloudCli, cloudNetwork, permissionRules, cliModels, visualCheck, codeReview, checkModels, worktrees, folderQueue, coordinator, upkeep, threadBudget, goalBudget, resumeAfterLimit } =
+    const { name, icon, color, model, taskTarget, cloudCli, cloudNetwork, permissionRules, cliModels, visualCheck, codeReview, checkModels, worktrees, folderQueue, coordinator, upkeep, threadBudget, goalBudget, resumeAfterLimit, cloudEnv } =
       input.data;
     // The coordinator works with a CLI only on a computer of the person turning it on, one with this
     // project's folder and that CLI: their own subscription, and every member's message starts it there.
@@ -371,9 +372,12 @@ export const projectRoutes = new Hono<AppEnv>()
     } else if (input.data.keyId === undefined && input.data.provider !== undefined && provider !== current.provider) {
       keyId = null; // the old key belongs to the old provider
     }
+    const storedCloudEnv = cloudEnv && (await changeCloudEnv(c.env, id, cloudEnv));
+    if (storedCloudEnv && "error" in storedCloudEnv) return c.json({ error: "invalid_input", message: storedCloudEnv.error }, 400);
     await db
       .update(projects)
       .set({
+        ...storedCloudEnv,
         ...(name !== undefined && { name }),
         ...(icon !== undefined && { icon }),
         ...(color !== undefined && { color }),
@@ -1168,6 +1172,7 @@ async function readSettings(env: Env, projectId: string): Promise<ProjectSetting
       taskTarget: projects.taskTarget,
       cloudCli: projects.cloudCli,
       cloudNetwork: projects.cloudNetwork,
+      cloudEnv: projects.cloudEnv,
       permissionRules: projects.permissionRules,
       cliModels: projects.cliModels,
       visualCheck: projects.visualCheck,
@@ -1193,6 +1198,7 @@ async function readSettings(env: Env, projectId: string): Promise<ProjectSetting
     taskTarget: TaskTarget.catch("auto").parse(row!.taskTarget),
     cloudCli: CloudCli.catch("opencode").parse(row!.cloudCli ?? "opencode"),
     cloudNetwork: parseCloudNetwork(row!.cloudNetwork),
+    cloudEnv: parseCloudEnv(row!.cloudEnv),
     permissionRules: parsePermissionRules(row!.permissionRules),
     cliModels: parseCliModels(row!.cliModels),
     checkModels: parseCheckModels(row!.checkModels),

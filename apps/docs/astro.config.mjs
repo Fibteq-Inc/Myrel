@@ -27,7 +27,7 @@ export default defineConfig({
       lastUpdated: true,
       sidebar: [
         { label: "Get started", items: ["index", "get-started/quickstart", "get-started/apps"] },
-        { label: "Projects", items: ["projects/create", "projects/members", "projects/knowledge"] },
+        { label: "Projects", items: ["projects/create", "projects/members", "projects/knowledge", "projects/cloud"] },
         {
           label: "Working with Myrel",
           items: ["work/asking", "work/threads", "work/decisions", "work/artifacts", "work/visual-check", "work/code-review", "work/budgets", "work/finishing"],

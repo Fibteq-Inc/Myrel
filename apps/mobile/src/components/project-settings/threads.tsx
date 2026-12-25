@@ -12,6 +12,7 @@ import { Option, Sheet } from "../cli-picker";
 import { Notice, Section, ValueRow } from "../settings-section";
 import { Button, errorMessage, Input, Spinner } from "../ui";
 import { computerSummary } from "./cli-models";
+import { CloudEnvForm, cloudEnvSummary } from "./cloud-env";
 import { PlaceList } from "./folders";
 import { useProjectSettings } from "./general";
 
@@ -32,7 +33,7 @@ export function ThreadsSettings({ projectId, canManage }: { projectId: string; c
   // Only the person's own computers: the ones that take their threads.
   const { data: runners = [], isPending: runnersPending } = useQuery({ queryKey: runnersQueryKey(server), queryFn: () => api.listRunners() });
   const providers = useQuery({ queryKey: ["providers", server], queryFn: () => api.listProviders() });
-  const [open, setOpen] = useState<"where" | "cloud" | "network" | null>(null);
+  const [open, setOpen] = useState<"where" | "cloud" | "network" | "env" | null>(null);
   const [hosts, setHosts] = useState("");
   const [invalidHosts, setInvalidHosts] = useState<string[]>([]);
   if (!settings.data || isPending || runnersPending) {
@@ -97,6 +98,10 @@ export function ThreadsSettings({ projectId, canManage }: { projectId: string; c
                   : undefined
               }
             />
+            {/* Servers before it send none. */}
+            {s.cloudEnv && (
+              <ValueRow label={t("projectSettings.cloudEnv")} value={cloudEnvSummary(s.cloudEnv, t)} onPress={canManage ? () => setOpen("env") : undefined} />
+            )}
           </>
         }
       />
@@ -137,6 +142,15 @@ export function ThreadsSettings({ projectId, canManage }: { projectId: string; c
             }}
           />
         ))}
+      </Sheet>
+      <Sheet open={open === "env"} onClose={() => setOpen(null)} title={t("projectSettings.cloudEnv")}>
+        {open === "env" && s.cloudEnv && (
+          <CloudEnvForm
+            value={s.cloudEnv}
+            error={save.error ? errorMessage(save.error, t("common.error")) : null}
+            onSave={(cloudEnv) => save.mutateAsync({ cloudEnv })}
+          />
+        )}
       </Sheet>
       <Sheet open={open === "network"} onClose={() => setOpen(null)} title={t("projectSettings.cloudNetwork")} hint={t("projectSettings.cloudNetworkHint")}>
         <Option

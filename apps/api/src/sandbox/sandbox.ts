@@ -13,12 +13,23 @@ import type { CloudNetwork } from "@myrel/protocol";
 import { getAgentByName } from "agents";
 import { DurableObject } from "cloudflare:workers";
 import { allowedHosts, EGRESS_ENTRYPOINT, EGRESS_ENV, EGRESS_WAIT } from "./egress";
-import { FOLLOW_SCRIPT, KILL_SCRIPT, MIN_SCRUBBED, PROBE_SCRIPT, SCRUB_JS, START_SCRIPT } from "./run-scripts";
+import type { SandboxEnv } from "./cloud-env";
+import { FOLLOW_SCRIPT, KILL_SCRIPT, MIN_SCRUBBED, PROBE_SCRIPT, SCRUB_JS, SETUP_LOG, SETUP_SCRIPT, SETUP_TIMEOUT_SEC, START_SCRIPT } from "./run-scripts";
 import { SANDBOX_HOME, SANDBOX_USER } from "./setup";
 
-/** principal: the person the task works for ("" for nobody in particular), see `execute`. */
-/** network: what the sandbox may reach on the Internet (ProjectSettings.cloudNetwork); absent: everything. */
-export type SandboxRun = { threadId: string; spec: TaskSpec; secrets: Record<string, string>; principal?: string; network?: CloudNetwork };
+/**
+ * principal: the person the task works for ("" for nobody in particular), see `execute`.
+ * network: what the sandbox may reach on the Internet (ProjectSettings.cloudNetwork); absent: everything.
+ * project: the project's own setup script and variables (ProjectSettings.cloudEnv).
+ */
+export type SandboxRun = {
+  threadId: string;
+  spec: TaskSpec;
+  secrets: Record<string, string>;
+  principal?: string;
+  network?: CloudNetwork;
+  project?: SandboxEnv | null;
+};
 
 /** The image every thread's container starts from (`containers[].images.base` in wrangler.jsonc). */
 const IMAGE = "base";
@@ -33,6 +44,12 @@ const MAX_BATCH = 200;
 const PRINCIPAL_KEY = "principal";
 /** Storage key: the network mode the running container started with ("open" or "limited"; see startFrom). */
 const NETWORK_KEY = "network";
+/** Storage key: the setup script that ran in the running container (its hash), or SETUP_OPEN while one runs or after it failed. */
+const SETUP_KEY = "setup";
+const SETUP_OPEN = "open";
+/** At most this many lines of the setup script's output are shown as they come, and this many of its last ones when it fails. */
+const MAX_SETUP_LINES = 200;
+const SETUP_TAIL = 20;
 /** At most this many refused hosts are named in a turn's terminal. */
 const MAX_BLOCKED_SHOWN = 20;
 
@@ -84,7 +101,7 @@ export class Sandbox extends DurableObject<Env> {
     const spec = TaskSpec.parse(input.spec);
     const abort = new AbortController();
     this.current = { taskId: spec.taskId, abort };
-    this.ctx.waitUntil(this.execute(input.threadId, spec, input.secrets, abort.signal, input.principal ?? "", input.network ?? { mode: "open" }));
+    this.ctx.waitUntil(this.execute(input.threadId, spec, input.secrets, abort.signal, input.principal ?? "", input.network ?? { mode: "open" }, input.project ?? null));
   }
 
   /**
@@ -195,8 +212,9 @@ export class Sandbox extends DurableObject<Env> {
     await this.ctx.storage.deleteAll();
   }
 
-  private async execute(threadId: string, spec: TaskSpec, secrets: Record<string, string>, signal: AbortSignal, principal: string, network: CloudNetwork) {
+  private async execute(threadId: string, spec: TaskSpec, secrets: Record<string, string>, signal: AbortSignal, principal: string, network: CloudNetwork, project: SandboxEnv | null) {
     const harness = HARNESSES[spec.harness];
+    const hidden = { ...project?.secrets, ...secrets };
     const out = await this.outbox(threadId, spec.taskId);
     const limited = network.mode === "limited" ? { threadId, hosts: allowedHosts(network, spec) } : null;
     this.refused = limited ? { out, hosts: new Set() } : null;
@@ -223,6 +241,13 @@ export class Sandbox extends DurableObject<Env> {
         await this.ctx.container.destroy();
         out.push({ type: "log", stream: "system", text: "Starting a fresh sandbox: the project's cloud sandbox internet setting changed." });
       }
+      // A new container for a changed setup script, and for one that did not finish: what it left is unknown.
+      const setup = project?.setup ? await sha256(project.setup) : "";
+      const ran = await this.ctx.storage.get<string>(SETUP_KEY);
+      if (this.ctx.container?.running && !this.starting && ran !== undefined && ran !== setup) {
+        await this.ctx.container.destroy();
+        out.push({ type: "log", stream: "system", text: ran === SETUP_OPEN ? "Starting a fresh sandbox: the setup script did not finish last time." : "Starting a fresh sandbox: the project's setup script changed." });
+      }
       const state = this.starting ? "warming up" : this.ctx.container?.running ? "already running" : "new";
       let container = await this.container(signal, limited);
       if (((await this.ctx.storage.get<string>(NETWORK_KEY)) ?? "open") !== (limited ? "limited" : "open")) {
@@ -238,9 +263,15 @@ export class Sandbox extends DurableObject<Env> {
       await this.ctx.storage.put(PRINCIPAL_KEY, principal);
       const start = state !== "already running" && this.lastStart ? `, first command after ${clock(this.lastStart.ms)} and ${this.lastStart.tries} tries` : "";
       out.push({ type: "log", stream: "system", text: `Sandbox ready (${state}${start})`, ms: Date.now() - opening });
-      const run: StoredRun = { taskId: spec.taskId, threadId, harness: spec.harness, timeoutSec: spec.timeoutSec, deadline: Date.now() + spec.timeoutSec * 1000, lines: 0 };
+      // The setup's time is the turn's: the thread gives the turn up a fixed time after it started.
+      const deadline = Date.now() + spec.timeoutSec * 1000;
+      if (project?.setup && (await this.ctx.storage.get<string>(SETUP_KEY)) !== setup) await this.setUp(container, project, setup, out, signal, !!limited);
+      const run: StoredRun = { taskId: spec.taskId, threadId, harness: spec.harness, timeoutSec: spec.timeoutSec, deadline, lines: 0 };
       const started = await execWhenReady(container, ["bash", "-c", limited ? EGRESS_WAIT + START_SCRIPT : START_SCRIPT], {
         env: {
+          // First, so nothing Myrel sets itself can be replaced by it.
+          ...project?.vars,
+          ...project?.secrets,
           HOME: SANDBOX_HOME,
           CI: "1",
           GIT_TERMINAL_PROMPT: "0",
@@ -249,7 +280,7 @@ export class Sandbox extends DurableObject<Env> {
           ...secrets,
           MYREL_TASK_SCRIPT: taskScript(),
           MYREL_SCRUB_JS: SCRUB_JS,
-          MYREL_SCRUB_NAMES: scrubbedNames(secrets).join(","),
+          MYREL_SCRUB_NAMES: scrubbedNames(hidden).join(","),
         },
         user: SANDBOX_USER,
         signal,
@@ -258,13 +289,71 @@ export class Sandbox extends DurableObject<Env> {
       await this.ctx.storage.put(RUN_KEY, run);
       // What the run prints is kept and shown in the thread; a token it echoes (`env`, a failed git
       // command) is not. This does not stop an agent that means to show one, only accidents.
-      done = await this.follow(container, run, out, signal, secretScrubber(secrets));
+      done = await this.follow(container, run, out, signal, secretScrubber(hidden));
     } catch (err) {
       const message = signal.aborted ? "Cancelled." : err instanceof Error ? err.message : String(err);
       done = { type: "done", ok: false, error: message.slice(0, 4000) };
     }
     this.refused = null;
     await this.settle(spec.taskId, out, done);
+  }
+
+  /**
+   * Runs the project's setup script in a new container and shows its output. One that fails does not
+   * stop the turn: the agent is told where its output is, and the next turn tries in a fresh container.
+   */
+  private async setUp(container: Container, project: SandboxEnv, hash: string, out: Outbox, signal: AbortSignal, limited: boolean) {
+    const started = Date.now();
+    await this.ctx.storage.put(SETUP_KEY, SETUP_OPEN);
+    out.push({ type: "log", stream: "system", text: "Running the project's setup script…" });
+    const proc = await execWhenReady(container, ["bash", "-c", limited ? EGRESS_WAIT + SETUP_SCRIPT : SETUP_SCRIPT], {
+      env: {
+        ...project.vars,
+        ...project.secrets,
+        HOME: SANDBOX_HOME,
+        CI: "1",
+        GIT_TERMINAL_PROMPT: "0",
+        // The system Python is the sandbox's own (see the Dockerfile), and nobody can answer apt.
+        DEBIAN_FRONTEND: "noninteractive",
+        PIP_BREAK_SYSTEM_PACKAGES: "1",
+        ...(limited && EGRESS_ENV),
+        MYREL_SETUP: project.setup,
+        MYREL_SETUP_USER: SANDBOX_USER,
+      },
+      user: "root",
+      stdout: "pipe",
+      signal,
+    });
+    const scrub = secretScrubber(project.secrets);
+    const lines = new LineSplitter();
+    const last: string[] = [];
+    let count = 0;
+    const show = (line: string) => {
+      const text = scrub(line).slice(0, 2000);
+      if (++count <= MAX_SETUP_LINES) out.push({ type: "log", stream: "stdout", text });
+      else {
+        if (count === MAX_SETUP_LINES + 1) out.push({ type: "log", stream: "system", text: `More output is in ${SETUP_LOG} in the sandbox.` });
+        last.push(text);
+        if (last.length > SETUP_TAIL) last.shift();
+      }
+    };
+    const reader = proc.stdout!.getReader();
+    for (;;) {
+      const { value, done } = await abortable(reader.read(), signal);
+      if (done) break;
+      for (const line of lines.push(value as Uint8Array)) show(line);
+    }
+    for (const line of lines.end()) show(line);
+    const code = await abortable(proc.exitCode, signal);
+    const ms = Date.now() - started;
+    if (code === 0) {
+      await this.ctx.storage.put(SETUP_KEY, hash);
+      out.push({ type: "log", stream: "system", text: "Setup script finished", ms });
+      return;
+    }
+    for (const text of last) out.push({ type: "log", stream: "stdout", text });
+    const why = code === 124 ? `took longer than ${SETUP_TIMEOUT_SEC / 60} minutes and was stopped` : `failed with code ${code}`;
+    out.push({ type: "log", stream: "system", text: `The setup script ${why}; the turn goes on without the rest of it.`, ms });
   }
 
   /** Follows a run again after this object restarted, from the line it got to. */
@@ -455,8 +544,8 @@ export class Sandbox extends DurableObject<Env> {
 
   private async startFrom(container: Container, limited: Limited | null) {
     if (container.running) await container.destroy();
-    // A new container has run nobody's task yet.
-    await this.ctx.storage.delete(PRINCIPAL_KEY);
+    // A new container has run nobody's task yet, nor a setup script.
+    await this.ctx.storage.delete([PRINCIPAL_KEY, SETUP_KEY]);
     // Limited: no Internet but what the intercept lets through. It is registered before start, so the
     // CA the HTTPS intercept signs with is there when the entrypoint adds it to the trust store.
     if (limited) await this.intercept(container, limited);
@@ -509,10 +598,17 @@ export function scrubbedNames(secrets: Record<string, string>): string[] {
 export function secretScrubber(secrets: Record<string, string>): (line: string) => string {
   const values = Object.entries(secrets)
     .filter(scrubbed)
-    .map(([, value]) => value)
+    // Output comes line by line, so of a value of several lines (a private key) each one is hidden.
+    .flatMap(([, value]) => [value, ...value.split("\n")])
+    .filter((value) => value.length >= MIN_SCRUBBED)
     .sort((a, b) => b.length - a.length);
   if (!values.length) return (line) => line;
   return (line) => values.reduce((out, value) => (out.includes(value) ? out.split(value).join("[hidden]") : out), line);
+}
+
+async function sha256(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 /** Settles like `promise`, or rejects as soon as `signal` aborts. */
