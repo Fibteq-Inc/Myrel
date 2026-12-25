@@ -214,6 +214,17 @@ export function describeCall(tool: string, input: Record<string, unknown>, langu
         what: l === "tr" ? `hafızaya **${s("name")}** notunu yazmak` : `write the memory note **${s("name")}**`,
         detail: `${s("description")}\n\n${s("content")}`,
       };
+    case "change_instructions": {
+      const [now, after] = l === "tr" ? ["Şimdi", "Sonra"] : ["Now", "After"];
+      return {
+        what: !s("find").trim()
+          ? l === "tr" ? "proje talimatlarına ekleme yapmak" : "add to the project instructions"
+          : !s("replace").trim()
+            ? l === "tr" ? "proje talimatlarından bir bölümü silmek" : "remove a passage from the project instructions"
+            : l === "tr" ? "proje talimatlarının bir bölümünü değiştirmek" : "change a passage of the project instructions",
+        detail: [s("find").trim() && `${now}:\n${s("find")}`, s("replace").trim() && `${after}:\n${s("replace")}`].filter(Boolean).join("\n\n"),
+      };
+    }
     case "memory_delete":
       return { what: l === "tr" ? `hafızadan **${s("name")}** notunu silmek` : `delete the memory note **${s("name")}**`, detail: "" };
     case "create_routine":
@@ -301,6 +312,10 @@ export function approvalMessage(tool: string, input: Record<string, unknown>, so
         ? l === "tr"
           ? `${read}Ajan ${what} istiyor. Repoyu görebilen herkes bunu görür, bu yüzden önce senin onayın gerekiyor.`
           : `${read}The agent wants to ${what}. Everyone who can see the repository sees this, so a person allows it first.`
+      : tool === "change_instructions"
+        ? l === "tr"
+          ? `${read}Ajan ${what} istiyor. Projedeki bütün ajanlar bu talimatlara uyar, bu yüzden önce senin onayın gerekiyor.`
+          : `${read}The agent wants to ${what}. Every agent in the project follows them, so a person allows it first.`
       : l === "tr"
       ? `Bu thread dışarıdan gelen içerik okudu (${from}). Ajan ${what} istiyor; bu tür değişiklikler sonraki ajanları da etkilediği için önce senin onayın gerekiyor.`
       : `This thread read content from outside the project (${from}). The agent wants to ${what}; changes like this reach later agents too, so a person allows them first.`;

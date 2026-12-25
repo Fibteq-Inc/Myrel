@@ -119,6 +119,17 @@ describe("external text", () => {
     expect(approvalMessage("open_issues", issues, ["connector:linear"], "en")).toContain("Open these issues?");
   });
 
+  it("shows a change to the project instructions before and after, in any thread", () => {
+    const change = approvalMessage("change_instructions", { find: "Reply in English.", replace: "Reply in Turkish." }, [], "en");
+    expect(change).toContain("The agent wants to change a passage of the project instructions.");
+    expect(change).toContain("Now:\nReply in English.\n\nAfter:\nReply in Turkish.");
+    expect(change).not.toContain("read content from outside");
+    expect(approvalMessage("change_instructions", { find: "", replace: "PR'ları taslak aç." }, ["connector:linear"], "tr")).toContain(
+      "Bu thread dışarıdan gelen içerik okudu (connector:linear). Ajan proje talimatlarına ekleme yapmak istiyor.",
+    );
+    expect(approvalMessage("change_instructions", { find: "Old rule.", replace: "" }, [], "en")).toContain("remove a passage from the project instructions");
+  });
+
   it("puts pausing or deleting a routine and closing a pull request on a card too", () => {
     for (const name of ["delete_routine", "set_routine_paused", "close_pull_request"]) expect(GUARDED_TOOLS.has(name)).toBe(true);
     expect(approvalMessage("delete_routine", { routine_id: "rtn_1" }, ["connector:linear"], "en")).toContain("delete the routine **rtn_1**");
@@ -619,6 +630,35 @@ describe("a thread that read outside text", () => {
     expect((await messages()).find((x) => x.id === card!.id)?.body).toBe(card!.body);
     // Answering the card started no turn.
     expect(prompts).toHaveLength(1);
+    close();
+  });
+
+  it("puts a change to the project instructions on a card in a thread that read nothing from outside", { timeout: 30_000 }, async () => {
+    const token = await signUp();
+    const results: string[] = [];
+    const { project, close } = await agentProject(token, async (turn, index) => {
+      if (index !== 0) return;
+      results.push((await turn.call("change_instructions", { find: "Reply in French.", replace: "x" })).text);
+      results.push((await turn.call("change_instructions", { find: "Reply in English.", replace: "Reply in Turkish." })).text);
+    });
+    const me = ((await (await api("/api/auth/get-session", { token })).json()) as { user: { id: string } }).user.id;
+    const projectAgent = await getAgentByName(env.PROJECT_AGENT, project.id);
+    await projectAgent.setInstructions("Reply in English.\nOpen drafts.", { kind: "user", id: "someone" });
+    const root = await projectAgent.sendMessage({ threadId: null, authorKind: "user", authorId: me, body: "Answer in Turkish from now on" });
+    const thread = await projectAgent.createThread(root.id, "Language");
+    const threadAgent = await getAgentByName(env.THREAD_AGENT, thread.id);
+    await threadAgent.start({ projectId: project.id, threadId: thread.id, brief: "Change the language rule." });
+
+    await until(() => results.length === 2, "the calls");
+    expect(results[0]).toContain("do not have that passage");
+    expect(results[1]).toContain("waits for a person's OK");
+    expect((await projectAgent.getInstructions()).text).toBe("Reply in English.\nOpen drafts.");
+    await until(async () => (await projectAgent.getThread(thread.id))?.status !== "working", "the turn to end");
+
+    const m = await projectAgent.sendMessage({ threadId: thread.id, authorKind: "user", authorId: me, body: "Allow this change" });
+    await threadAgent.wake({ kind: "message", messageId: m.id, body: m.body, authorId: me, seq: m.seq });
+    await until(async () => (await projectAgent.getInstructions()).text !== "Reply in English.\nOpen drafts.", "the change");
+    expect(await projectAgent.getInstructions()).toMatchObject({ text: "Reply in Turkish.\nOpen drafts.", updatedBy: me });
     close();
   });
 });

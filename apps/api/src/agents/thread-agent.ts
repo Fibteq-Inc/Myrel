@@ -213,7 +213,7 @@ import {
 } from "./folder-access";
 import { answeredSshMessage, sshAnswer, sshMessage, sshToolOutput } from "./ssh-access";
 import { matchSshHost, projectSshHostRows, recordSshAudit, type SshHostRow, sshTarget } from "../ssh/store";
-import { type Author, fileKey, knowledgeTools, signFileLink } from "./knowledge";
+import { type Author, editInstructions, fileKey, instructionTools, knowledgeTools, signFileLink } from "./knowledge";
 import { suggestionTools } from "./connector-suggestions";
 import { composeStatus, hasChanges, mergePlanUpdates, type Plan, planChanges } from "./plan";
 import {
@@ -1038,6 +1038,18 @@ export class ThreadAgent extends Agent<Env> {
     if (this.getMeta("closed") === "1") return "idle";
     if (this.runningTask()) return "running";
     return this.getMeta("dirty") === "1" || this.limitWait() ? "queued" : "idle";
+  }
+
+  /**
+   * The language to tell people in that this thread is resolved for being quiet, or null while something
+   * here still moves: a turn, a question with the coordinator, a research that waits or runs. Callable
+   * over RPC by the ProjectAgent.
+   */
+  idleLanguage(): string | null {
+    if (this.turnState() !== "idle" || this.getMeta("pending_question")) return null;
+    const research = this.research()?.status;
+    if (research === "asking" || research === "budget" || research === "running") return null;
+    return this.language();
   }
 
   /** Whether `taskId` is this thread's running task, for a RunnerAgent that thinks it still runs. Callable over RPC. */
@@ -3460,6 +3472,13 @@ export class ThreadAgent extends Agent<Env> {
           return origin ? signFileLink(this.env, origin, { projectId, path, mode, by: THREAD_AGENT_ID, ...marked }) : null;
         },
       }),
+      ...instructionTools({
+        // Only runs once a person allowed the card (see below), so the change is theirs.
+        change: async (edit) => {
+          if (!opts.approver) throw new Error("A person allows a change to the project instructions first.");
+          await project.setInstructions(editInstructions((await project.getInstructions()).text, edit), { kind: "user", id: opts.approver });
+        },
+      }),
       ...routineTools({
         listRoutines: () => project.listRoutines(),
         // A routine the agent sets up works for the person this turn works for.
@@ -3517,6 +3536,16 @@ export class ThreadAgent extends Agent<Env> {
               outsider,
             });
             return card ? this.askExternalApproval(t.name, input as Record<string, unknown>, card) : t.run(input);
+          },
+        };
+      }
+      // Every agent follows the project instructions, so a person sees each change first, in any thread.
+      if (t.name === "change_instructions") {
+        return {
+          ...t,
+          run: async (input) => {
+            editInstructions((await project.getInstructions()).text, input as { find: string; replace: string });
+            return this.askExternalApproval(t.name, input as Record<string, unknown>);
           },
         };
       }
