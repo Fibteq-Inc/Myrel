@@ -422,6 +422,11 @@ export const tr: Catalog = {
   "starter.step.computerHintMobile": "Masaüstü uygulamasından ya da terminalden",
   "starter.step.github": "GitHub'ı bağla",
   "starter.step.githubHint": "Ajanlar dal açıp pull request göndersin",
+  "tour.title": "Projeyi tanıyayım mı?",
+  "tour.body": "Kodu okur, sana talimat taslağı, birkaç hafıza notu ve işe yarar rutinler öneririm. Her birini sen onaylarsın, kod değişmez. Her görev gibi kullanımından harcar.",
+  "tour.start": "Tanı",
+  "tour.starting": "Başlıyor…",
+  "tour.later": "Şimdi değil",
   "tip.computer.title": "Sıradakini kendi bilgisayarında yaptır",
   "tip.computer.body":
     "Myrel kendi Claude Code, Codex, Antigravity ya da OpenCode'unla, kendi klasörlerinde de çalışabilir. Dosyaların ve girişlerin bilgisayarında kalır.",
