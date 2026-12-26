@@ -292,6 +292,15 @@ export const ThreadSummary = z.object({
 });
 export type ThreadSummary = z.infer<typeof ThreadSummary>;
 
+/** A thread open to read by link: who shared it, when, and the moment the link shows it as of. */
+export const ThreadShare = z.object({
+  by: z.string(),
+  byName: z.string(),
+  at: Timestamp,
+  updatedAt: Timestamp,
+});
+export type ThreadShare = z.infer<typeof ThreadShare>;
+
 export const Thread = z.object({
   id: ThreadId,
   projectId: ProjectId,
@@ -341,6 +350,13 @@ export const Thread = z.object({
    * limit (and from older servers).
    */
   resumesAt: Timestamp.nullable().default(null),
+  /**
+   * The person it works for: who asked for it, else the first person a turn of it worked for. Null:
+   * nobody yet (and from older servers).
+   */
+  ownerId: z.string().nullable().default(null),
+  /** Its read-only link, seen by every member; null: not shared. Older servers have no links and leave it out. */
+  share: ThreadShare.nullable().optional(),
   /** Null from older servers: clients add it up from the messages they have. */
   summary: ThreadSummary.nullable().default(null),
   createdAt: Timestamp,

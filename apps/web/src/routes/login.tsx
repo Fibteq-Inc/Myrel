@@ -6,6 +6,7 @@ import { KeyRound, Monitor, Smartphone, TabletSmartphone } from "lucide-react";
 import { type FormEvent, type ReactNode, useState } from "react";
 import { DOWNLOADS } from "../lib/downloads";
 import { pendingGift } from "../lib/gift";
+import { pendingShare } from "../lib/shared-link";
 import { twoFactorProblem } from "@myrel/client";
 import { api, canChooseServer, server, serverInfoQuery, sessionQuery } from "../lib/api";
 import { Checkbox } from "../components/ui/controls";
@@ -111,6 +112,9 @@ function LoginPage() {
   async function signedIn() {
     // Refetch now: the app layout reads the cached session, and invalidating alone keeps the old null.
     await queryClient.fetchQuery({ ...sessionQuery, staleTime: 0 });
+    // Someone who came from a shared thread's link goes back to it.
+    const shared = pendingShare();
+    if (shared) return navigate({ to: "/shared/$token", params: { token: shared } });
     // Someone who came from a gift link goes on to claim it.
     await navigate({ to: pendingGift() ? "/settings/billing" : "/" });
   }
@@ -156,6 +160,7 @@ function LoginPage() {
         <form onSubmit={onSubmit} className="w-full max-w-sm space-y-4">
           {search.reset === "done" && mode === "signin" && <p className="text-sm text-muted">{t("login.resetDone")}</p>}
           <h1 className="text-2xl font-semibold">{mode === "signin" ? t("login.signInTitle") : t("login.signUpTitle")}</h1>
+          {pendingShare() && <p className="text-sm text-muted">{t("share.signIn")}</p>}
           {!signUpInBrowser && (
             <>
               {mode === "signup" && <Input name="name" placeholder={t("login.name")} required autoComplete="name" />}

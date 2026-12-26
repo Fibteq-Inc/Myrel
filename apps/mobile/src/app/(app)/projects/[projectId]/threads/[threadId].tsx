@@ -35,6 +35,7 @@ import { ContextPicker } from "../../../../../components/context-gauge";
 import { Conversation } from "../../../../../components/conversation";
 import { Tabs } from "../../../../../components/project/tabs";
 import { WorkspaceFilesTab } from "../../../../../components/thread/files";
+import { ShareThread } from "../../../../../components/thread/share-sheet";
 import { OutputsTab } from "../../../../../components/thread/outputs";
 import { PullRequestsTab } from "../../../../../components/thread/pull-requests";
 import { ChangesTab, TerminalTab } from "../../../../../components/thread/tasks";
@@ -193,19 +194,22 @@ export default function ThreadScreen() {
             ),
           headerRight: () =>
             thread ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={thread.resolved ? t("thread.reopen") : t("thread.resolve")}
-                hitSlop={10}
-                onPress={() => emit({ type: "thread.resolve", threadId, resolved: !thread.resolved })}
-                style={styles.resolve}
-              >
-                {thread.resolved ? (
-                  <RotateCcw size={18} color={colors.fg} />
-                ) : (
-                  <CircleCheck size={18} color={colors.fg} />
-                )}
-              </Pressable>
+              <View style={styles.actions}>
+                <ShareThread thread={thread} me={user?.id ?? ""} role={project?.role} archived={!!project?.archivedAt} style={styles.resolve} />
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={thread.resolved ? t("thread.reopen") : t("thread.resolve")}
+                  hitSlop={10}
+                  onPress={() => emit({ type: "thread.resolve", threadId, resolved: !thread.resolved })}
+                  style={styles.resolve}
+                >
+                  {thread.resolved ? (
+                    <RotateCcw size={18} color={colors.fg} />
+                  ) : (
+                    <CircleCheck size={18} color={colors.fg} />
+                  )}
+                </Pressable>
+              </View>
             ) : null,
         }}
       />
@@ -300,8 +304,9 @@ export default function ThreadScreen() {
 const useStyles = makeStyles((colors) =>
   StyleSheet.create({
     fill: { flex: 1 },
+    actions: { flexDirection: "row", gap: 8 },
     hidden: { display: "none" },
-    title: { flexDirection: "row", alignItems: "center", gap: 8, maxWidth: 240 },
+    title: { flexDirection: "row", alignItems: "center", gap: 8, maxWidth: 200 },
     titleLines: { flexShrink: 1 },
     titleText: { color: colors.fg, fontSize: 17, fontWeight: "600", flexShrink: 1 },
     usage: { color: colors.subtle, fontSize: 11, fontVariant: ["tabular-nums"] },

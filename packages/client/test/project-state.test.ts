@@ -58,6 +58,7 @@ const thread = (rootMessageId: string, patch: Partial<Thread> = {}): Thread => (
   parentId: null,
   budget: null,
   resumesAt: null,
+  ownerId: null,
   summary: null,
   label: null,
   createdAt: now,

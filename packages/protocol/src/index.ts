@@ -39,5 +39,6 @@ export * from "./moderation";
 export * from "./waiting";
 export * from "./home";
 export * from "./find";
+export * from "./share";
 export * from "./git-hooks";
 export * from "./orgs";
