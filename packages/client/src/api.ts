@@ -27,6 +27,9 @@ import type {
   CliSessionList,
   ImportSessionInput,
   ImportSessionResult,
+  ProjectTour,
+  StartTourInput,
+  StartTourResult,
   CreateApiKeyInput,
   CreateConnectorInput,
   CreateSkillInput,
@@ -800,6 +803,23 @@ export class ApiClient {
   /** Opens a thread that continues a copy of one of them. */
   importCliSession(projectId: string, input: ImportSessionInput) {
     return this.request<ImportSessionResult>(`${projectPath(projectId)}/cli-sessions`, { method: "POST", body: input });
+  }
+
+  // --- getting to know the project ---
+
+  /** Whether the project's chat offers the caller a thread that gets to know it. Older servers answer 404. */
+  projectTour(projectId: string) {
+    return this.request<ProjectTour>(`${projectPath(projectId)}/tour`);
+  }
+
+  /** Starts that thread as the caller's own ask, or returns the one already started. */
+  startProjectTour(projectId: string, input: StartTourInput) {
+    return this.request<StartTourResult>(`${projectPath(projectId)}/tour/start`, { method: "POST", body: input });
+  }
+
+  /** Not now: nobody is offered it again in this project. */
+  async dismissProjectTour(projectId: string) {
+    await this.request(`${projectPath(projectId)}/tour/dismiss`, { method: "POST", body: {} });
   }
 
   /**

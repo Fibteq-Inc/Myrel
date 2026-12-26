@@ -38,6 +38,7 @@ import { personalInProjectRoutes } from "./routes/personal-in-project";
 import { connectorSuggestionRoutes } from "./routes/connector-suggestions";
 import { cliSessionRoutes } from "./routes/cli-sessions";
 import { threadSuggestionRoutes } from "./routes/thread-suggestions";
+import { tourRoutes } from "./routes/tour";
 import { visualCheckRoutes } from "./routes/visual-checks";
 import { connectorInputRoutes } from "./routes/connector-inputs";
 import { researchRoutes } from "./routes/research";
@@ -244,6 +245,7 @@ const app = new Hono<AppEnv>()
   .route("/projects/:id/research", researchRoutes)
   .route("/projects/:id/thread-suggestions", threadSuggestionRoutes)
   .route("/projects/:id/cli-sessions", cliSessionRoutes)
+  .route("/projects/:id/tour", tourRoutes)
   .route("/projects", projectRoutes)
   // Shares the /projects base, whose auth middleware (in projectRoutes) also covers these routes.
   .route("/projects", knowledgeRoutes)

@@ -127,6 +127,7 @@ import {
   type TurnNow,
 } from "./coordinator";
 import { importAsk, importBrief } from "../projects/import-session";
+import { TOUR_ASK, TOUR_BRIEF, TOUR_KEY, type TourAnswer } from "../projects/tour";
 import { GUARDED_TOOLS } from "./external";
 import { answered, IDLE_SWEEP_MAX, IDLE_SWEEP_SEC, IDLE_SWEEP_SOON_SEC, idleResolvedMessage, quietLongEnough } from "./idle-threads";
 import { overlap, ThreadIndex } from "./thread-search";
@@ -1865,6 +1866,35 @@ export class ProjectAgent extends Agent<Env> {
       session: { id: input.sessionId, runnerId: input.runnerId },
     });
     return thread.id;
+  }
+
+  // ---- Getting to know the project (protocol tour.ts) ---------------------
+
+  /** Whether the offer still stands: nobody answered it, and there are no instructions or notes yet. Callable over RPC. */
+  tourOpen(): boolean {
+    return !this.ctx.storage.kv.get<TourAnswer>(TOUR_KEY) && !this.getInstructions().text.trim() && !this.listMemory().length;
+  }
+
+  /**
+   * Opens the thread that reads the project, as the person's own ask. Another tap gets the same thread;
+   * null once someone said not now. Callable over RPC.
+   */
+  async startTour(userId: string, language: "en" | "tr"): Promise<string | null> {
+    const answered = this.ctx.storage.kv.get<TourAnswer>(TOUR_KEY);
+    if (answered) return answered.state === "started" ? answered.threadId : null;
+    const { title, body } = TOUR_ASK[language];
+    // Created and kept before anything is awaited: another tap meanwhile finds it started.
+    const root = this.sendMessage({ threadId: null, authorKind: "user", authorId: userId, body });
+    const thread = this.createThread(root.id, title);
+    this.ctx.storage.kv.put(TOUR_KEY, { state: "started", threadId: thread.id } satisfies TourAnswer);
+    const agent = await getAgentByName(this.env.THREAD_AGENT, thread.id);
+    await agent.start({ projectId: this.name, threadId: thread.id, brief: TOUR_BRIEF, actor: userId, tour: true });
+    return thread.id;
+  }
+
+  /** Not now: the project is not offered it again. Callable over RPC. */
+  dismissTour(): void {
+    if (!this.ctx.storage.kv.get<TourAnswer>(TOUR_KEY)) this.ctx.storage.kv.put(TOUR_KEY, { state: "dismissed" } satisfies TourAnswer);
   }
 
   getThread(id: string): Thread | null {

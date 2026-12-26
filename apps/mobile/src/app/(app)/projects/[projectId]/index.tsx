@@ -22,6 +22,7 @@ import { ThreadsTab } from "../../../../components/project/threads-tab";
 import { UsageTab } from "../../../../components/project/usage-tab";
 import { ThreadCard } from "../../../../components/thread-card";
 import { ComputerTip } from "../../../../components/tips";
+import { TourCard } from "../../../../components/tour-card";
 import { drafts } from "../../../../lib/drafts";
 import { useProject } from "../../../../lib/project";
 import { useSession } from "../../../../lib/session";
@@ -224,6 +225,7 @@ function ChatTab({ owner, role, archived }: { owner: boolean; role: string; arch
         asked || state.goal ? (
           <>
             {asked && <StarterList projectId={projectId} owner={owner} asked folded />}
+            {asked && ready && <TourCard projectId={projectId} enabled={role !== "member" && !archived} style={{ marginTop: 8, marginHorizontal: 12 }} />}
             {asked && ready && <ComputerTip threads={Object.values(state.threads)} />}
             {state.goal && (
               <GoalBanner
@@ -254,6 +256,7 @@ function ChatTab({ owner, role, archived }: { owner: boolean; role: string; arch
         status === "open" ? (
           <View style={{ alignItems: "center", alignSelf: "stretch", gap: 6, paddingHorizontal: 8 }}>
             <Text style={styles.emptyTitle}>{t("chat.emptyTitle")}</Text>
+            <TourCard projectId={projectId} enabled={role !== "member" && !archived} />
             <Text style={styles.emptyHint}>{t("starter.try")}</Text>
             <StarterExamples onPick={(text, select) => composer.current?.fill(text, select)} />
             <StarterList projectId={projectId} owner={owner} asked={false} />

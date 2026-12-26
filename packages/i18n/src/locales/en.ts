@@ -443,6 +443,11 @@ export const en = {
   "cliSessions.uncommitted": "The thread may work in its own copy of the project, made from the last commit.",
   "cliSessions.start": "Continue as a thread",
   "cliSessions.starting": "Starting…",
+  "tour.title": "Shall I get to know the project?",
+  "tour.body": "I read its code, then suggest instructions, a few memory notes and useful routines. You approve each one, and no code changes. It counts towards your usage like any task.",
+  "tour.start": "Get to know it",
+  "tour.starting": "Starting…",
+  "tour.later": "Not now",
   "tip.computer.title": "Run the next one on your computer",
   "tip.computer.body":
     "Myrel can also work with your own Claude Code, Codex, Antigravity or OpenCode, in your folders. Your files and sign-ins stay on your computer.",

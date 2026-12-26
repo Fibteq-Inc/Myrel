@@ -25,6 +25,7 @@ export * from "./skills";
 export * from "./connector-suggestion";
 export * from "./thread-suggestions";
 export * from "./cli-sessions";
+export * from "./tour";
 export * from "./visual-check";
 export * from "./research";
 export * from "./connector-input";
