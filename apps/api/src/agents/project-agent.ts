@@ -68,6 +68,7 @@ import {
   SEARCH_MAX_HITS,
   searchMessages,
   type Thread,
+  OWN_ACCOUNT,
   type ThreadCli,
   type ThreadRunner,
   type ThreadModel,
@@ -125,6 +126,7 @@ import {
   type ThreadCandidate,
   type TurnNow,
 } from "./coordinator";
+import { importAsk, importBrief } from "../projects/import-session";
 import { TOUR_ASK, TOUR_BRIEF, TOUR_KEY, type TourAnswer } from "../projects/tour";
 import { GUARDED_TOOLS } from "./external";
 import { answered, IDLE_SWEEP_MAX, IDLE_SWEEP_SEC, IDLE_SWEEP_SOON_SEC, idleResolvedMessage, quietLongEnough } from "./idle-threads";
@@ -1841,6 +1843,29 @@ export class ProjectAgent extends Agent<Env> {
     if (!found) return false;
     this.editMessage(messageId, formatThreadSuggestions({ ...found.card, state: "dismissed" }));
     return true;
+  }
+
+  /**
+   * Opens a thread that continues one of the person's own Claude Code sessions, as their ask: on that
+   * computer, with Claude Code and its own login, whose session it is. Callable over RPC.
+   */
+  async importSession(
+    userId: string,
+    input: { runnerId: string; sessionId: string; folder: string; title?: string; note?: string; language: "en" | "tr" },
+  ): Promise<string> {
+    const { title, body } = importAsk(input);
+    const root = this.sendMessage({ threadId: null, authorKind: "user", authorId: userId, body });
+    const cli: ThreadCli = { id: "claude", options: ["claude"], by: "person", reason: null, account: OWN_ACCOUNT };
+    const thread = this.createThread(root.id, title, null, createId("thread"), cli, { id: input.runnerId, by: "person", reason: null });
+    const agent = await getAgentByName(this.env.THREAD_AGENT, thread.id);
+    await agent.start({
+      projectId: this.name,
+      threadId: thread.id,
+      brief: importBrief(input.folder),
+      actor: userId,
+      session: { id: input.sessionId, runnerId: input.runnerId },
+    });
+    return thread.id;
   }
 
   // ---- Getting to know the project (protocol tour.ts) ---------------------

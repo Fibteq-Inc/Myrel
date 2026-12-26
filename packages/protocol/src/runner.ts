@@ -234,6 +234,8 @@ export type RunnerCli = z.infer<typeof RunnerCli>;
  * permission settings, and says in a "task.note" which of them the CLI cannot apply.
  * "connector-login": runs a command connector's own sign-in on the computer and hands its link to
  * Myrel ("connector.login.start/finish/cancel/check"); the login it makes stays on the computer.
+ * "cli-sessions": lists the person's own Claude Code sessions in a shared folder ("sessions.list") and
+ * starts a thread's session as a copy of one (task.start's `session`).
  */
 export const RunnerFeature = z.enum([
   "folders",
@@ -264,6 +266,7 @@ export const RunnerFeature = z.enum([
   "checkpoints",
   "permission-rules",
   "connector-login",
+  "cli-sessions",
 ]);
 
 /**
@@ -453,6 +456,23 @@ export const RunnerDirListing = z.object({
 });
 export type RunnerDirListing = z.infer<typeof RunnerDirListing>;
 
+/** Most sessions "sessions.list" sends back, the latest ones. */
+export const MAX_CLI_SESSIONS = 20;
+
+/**
+ * One of the person's own Claude Code sessions in a project's folder, for them to continue as a thread.
+ * Read from the computer when they open the list, shown only to them and never stored.
+ */
+export const CliSession = z.object({
+  id: z.string().uuid(),
+  /** The start of the first message they wrote in it. */
+  title: z.string().max(200),
+  /** When it was last used. */
+  at: Timestamp,
+  branch: z.string().max(200).optional(),
+});
+export type CliSession = z.infer<typeof CliSession>;
+
 /** What the CLI reported using so far in one task, summed from its start. Older runners never send it. */
 export const CliUsage = z.object({
   inputTokens: z.number().int().nonnegative(),
@@ -640,6 +660,8 @@ export const RunnerToServer = z.discriminatedUnion("type", [
   z.object({ type: z.literal("folders"), requestId: RunnerRequestId, folders: z.array(RunnerFolder).max(200) }),
   z.object({ type: z.literal("request.failed"), requestId: RunnerRequestId, message: z.string().max(500) }),
   RunnerFile.extend({ type: z.literal("file"), requestId: RunnerRequestId }),
+  /** Answers "sessions.list". */
+  z.object({ type: z.literal("sessions"), requestId: RunnerRequestId, sessions: z.array(CliSession).max(MAX_CLI_SESSIONS) }),
   /** Answers "settings.set" with the settings now saved (feature "settings"). */
   z.object({ type: z.literal("settings"), requestId: RunnerRequestId, settings: RunnerSettings }),
   /** Answers "claude.add": Claude Code's sign-in is waiting for the person (feature "claude-manage"). */
@@ -780,6 +802,11 @@ export const ServerToRunner = z.discriminatedUnion("type", [
      * access level, and never lets one loosen Myrel's own denies. Older runners ignore them.
      */
     rules: PermissionRules.min(1).optional(),
+    /**
+     * One of the person's own Claude Code sessions in `folder` (feature "cli-sessions"): while the thread
+     * has no session of its own here, its first turn continues a copy of this one. The person's stays as it is.
+     */
+    session: z.object({ id: z.string().uuid() }).optional(),
   }),
   /** A new GitHub token for a running task, before its last one expires (feature "git-token"). */
   z.object({ type: z.literal("task.github"), taskId: TaskId, github: TaskGithub }),
@@ -799,6 +826,8 @@ export const ServerToRunner = z.discriminatedUnion("type", [
    */
   z.object({ type: z.literal("dir.create"), requestId: RunnerRequestId, path: z.string().min(1).max(1024), name: RunnerDirName }),
   /** Share or stop sharing a folder, as asked in the web app. Answered with "folders". */
+  /** The person's own latest Claude Code sessions in a shared folder (feature "cli-sessions"). Answered with "sessions". */
+  z.object({ type: z.literal("sessions.list"), requestId: RunnerRequestId, folder: z.string().min(1).max(1024) }),
   z.object({ type: z.literal("folder.share"), requestId: RunnerRequestId, path: z.string().min(1).max(1024) }),
   z.object({ type: z.literal("folder.unshare"), requestId: RunnerRequestId, path: z.string().min(1).max(1024) }),
   /**

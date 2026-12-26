@@ -51,6 +51,23 @@ The panel stays open while you pick, so you can switch the CLI and then pick its
 
 Only the person whose computer the thread works on can change these; others see the same button read-only. In the cloud, any member can pick the CLI and the project's model runs.
 
+## Continue a session from your terminal
+
+Work you began in Claude Code in a terminal can go on as a thread, without explaining it again.
+
+1. Open the project's **Threads** tab and choose **Sessions on my computer**. The button shows when one of your computers with Claude Code has the project's folder.
+2. Pick a session. The list has your latest ones in that folder, with the start of your first message, when you last used it and its branch.
+3. Give the thread a name if you like, and say what comes next.
+4. Choose **Continue as a thread**.
+
+Good to know:
+
+- **Only you see the list.** It is read from your computer when you open it, and Myrel does not store it.
+- **Members see a summary, not the old conversation.** The thread starts with a short summary the agent writes. The agent knows the whole conversation and may mention it, so don't share a session that holds something the project's members should not learn.
+- **Your session stays as it is.** The thread works from a copy, on that computer and with Claude Code's own login there.
+- **Changes you did not commit stay in your folder.** When threads work in their own copies, the thread starts from your last commit; the agent looks in your folder for the rest and says so.
+- It works with Claude Code only, and needs a recent `myrel-runner`; the dialog tells you when to update.
+
 ## More than one Claude Code account
 
 If you have two Claude Code logins, for example a personal one and one from work, the computer can keep both and each thread picks one. Add the second on the computer:

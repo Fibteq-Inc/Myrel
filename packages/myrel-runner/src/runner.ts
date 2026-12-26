@@ -12,6 +12,7 @@ import {
 import { helloAccounts, limitsKey } from "./accounts";
 import { cancelClaudeLogin, completeClaudeLogin, type PendingClaudeLogin, startClaudeLogin } from "./claude-login";
 import { cancelConnectorLogin, checkConnectorLogin, finishConnectorLogin, type PendingConnectorLogin, startConnectorLogin } from "./connector-login";
+import { listClaudeSessions } from "./claude-sessions";
 import { ClaudeSettings } from "./claude-settings";
 import { CliUpdater } from "./cli-update";
 import { ADAPTERS, cliVersion, detectClis } from "./clis";
@@ -32,7 +33,7 @@ import { findThreadWorktree, pruneWorktrees } from "./worktrees";
 import { restoreCheckpoint } from "./checkpoints";
 import { cleanGoalChecks, type GoalCheckOutcome, runGoalCheck } from "./goal-check";
 
-export const RUNNER_VERSION = "0.51.0";
+export const RUNNER_VERSION = "0.52.0";
 
 /** How often a background runner with auto-update on looks for a newer version. */
 const AUTO_UPDATE_EVERY_MS = 6 * 60 * 60 * 1000;
@@ -150,7 +151,8 @@ export async function startRunner(opts: StartOptions = {}): Promise<RunnerHandle
   const readCodex = () => {
     if (clis.some((c) => c.id === "codex")) void readCodexLimits().then((l) => setLimits("codex", l), () => {});
   };
-  const tasks = new TaskRunner({ config: () => config, sessions: new SessionStore(), log, onLimits: setLimits, onChange: writeRunning, version: RUNNER_VERSION });
+  const sessions = new SessionStore();
+  const tasks = new TaskRunner({ config: () => config, sessions, log, onLimits: setLimits, onChange: writeRunning, version: RUNNER_VERSION });
   const claudeSettings = new ClaudeSettings();
   const claudeLoginAbort = new AbortController();
   let pendingClaudeLogin: PendingClaudeLogin | undefined;
@@ -274,6 +276,7 @@ export async function startRunner(opts: StartOptions = {}): Promise<RunnerHandle
         "checkpoints",
         "permission-rules",
         "connector-login",
+        "cli-sessions",
         ...(updates === "service" ? (["update"] as const) : []),
         ...(statsOn() ? (["stats"] as const) : []),
       ],
@@ -381,6 +384,11 @@ export async function startRunner(opts: StartOptions = {}): Promise<RunnerHandle
     }
     if (frame.type === "task.steer") return send({ type: "task.steered", requestId, taken: await tasks.steer(frame.taskId, frame.text) });
     if (frame.type === "file.read") return send({ type: "file", requestId, ...(await readProjectFile(config, frame)) });
+    if (frame.type === "sessions.list") {
+      const folder = await sharedFolder(config, frame.folder);
+      if (!folder) throw new Error(`The folder ${frame.folder} is not shared on this computer.`);
+      return send({ type: "sessions", requestId, sessions: await listClaudeSessions(folder, sessions) });
+    }
     if (frame.type === "ssh.keygen") {
       const key = await makeKey({ projectId: frame.projectId, alias: frame.alias }, frame.comment, frame.existing);
       log(`${frame.existing ? "Using" : "Made"} an SSH key for ${frame.alias} (${key.fingerprint}, from Myrel)`);

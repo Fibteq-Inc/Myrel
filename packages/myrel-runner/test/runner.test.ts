@@ -1,10 +1,11 @@
-import { chmod, mkdir, mkdtemp, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunnerToServer } from "@myrel/protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { sessionsDir } from "../src/claude-sessions";
 import { ADAPTERS, type ParseState } from "../src/clis";
 import { loadConfig, type RunnerConfig, SessionStore, saveConfig, shareFolder, unshareFolder } from "../src/config";
 import { readRunning, saveInterrupted, takeInterrupted, writeRunning } from "../src/restart";
@@ -558,6 +559,45 @@ printf '{"type":"result","subtype":"success","is_error":false,"result":"%s / %s"
     // A session that did not see the last turn (it ran in the cloud, say) gets the whole thread.
     await sessions.set("thr_01JTEST0000000000000000000", "claude", { id: "sess-1", task: "task_01JTEST0000000000000000009" });
     expect((await agentTurn(folder, "task_01JTEST0000000000000000001")).result).toBe("sess-1 / whole thread");
+  });
+
+  it("continues a copy of the person's own session, once", async () => {
+    await fakeClaude(`read prompt
+r=""; prev=""; for a in "$@"; do [ "$prev" = "--resume" ] && r="$a"; prev="$a"; done
+printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$r"
+printf '{"type":"result","subtype":"success","is_error":false,"result":"%s / %s"}\n' "$r" "$prompt"`);
+    const before = process.env.CLAUDE_CONFIG_DIR;
+    process.env.CLAUDE_CONFIG_DIR = join(home, "claude");
+    try {
+      const folder = join(home, "proj");
+      await mkdir(folder);
+      const own = "00000000-0000-4000-8000-000000000001";
+      const dir = sessionsDir(await realpath(folder))!;
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, `${own}.jsonl`), `{"type":"user","sessionId":"${own}"}\n`);
+      const turn = async (id: string, more: object = {}) => {
+        const frames: RunnerToServer[] = [];
+        const runner = new TaskRunner({ config: () => ({ folders: [{ path: folder, name: "proj" }], access: "edit" }), sessions: new SessionStore() });
+        runner.setSender((f) => frames.push(f));
+        await runner.start({ type: "task.start", taskId: "task_01JTEST0000000000000000002", threadId: "thr_01JTEST0000000000000000000", folder, cli: "claude", prompt: "go on", session: { id }, ...more });
+        return frames.at(-1) as { ok: boolean; result: string };
+      };
+      const first = await turn(own);
+      expect(first).toMatchObject({ ok: true, result: expect.stringMatching(/^[0-9a-f-]{36} \/ go on$/) });
+      expect(first.result).not.toContain(own);
+      // The next turn goes on in the thread's own session, not in another copy.
+      expect((await turn(own)).result).toBe(first.result);
+      expect((await readdir(dir)).length).toBe(2);
+      // Gone before its first turn: said, rather than started without the conversation.
+      await rm(join(home, "sessions.json"));
+      expect(await turn("00000000-0000-4000-8000-000000000009")).toMatchObject({ ok: false, result: expect.stringContaining("no longer on this computer") });
+      // A later turn goes on from the thread.
+      const agent = { mcpPath: "/api/agent-mcp/thr_01JTEST0000000000000000000", token: "t".repeat(32), resume: { after: "task_01JTEST0000000000000000001", prompt: "new" } };
+      expect(await turn("00000000-0000-4000-8000-000000000009", { agent })).toMatchObject({ ok: true, result: " / go on" });
+    } finally {
+      if (before === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = before;
+    }
   });
 
   it("starts a new session with the whole thread when the old one cannot be resumed", async () => {

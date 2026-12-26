@@ -6,6 +6,7 @@ import { CLI_NAMES, type CliId, type CliLimits, type RunnerToServer, type Server
 import { type AcpMcpServer, AcpTurn } from "./acp";
 import { type AppServerAsk, type AppServerAskInput, AppServerTurn, type AppServerTurnOptions, approveAccess, askConnectorQuestion } from "./app-server";
 import { checkpointTurn } from "./checkpoints";
+import { copyClaudeSession } from "./claude-sessions";
 import { signInNotes } from "./connector-login";
 import { ClaudeStreamTurn } from "./claude-stream";
 import { accountEnv, signInHint } from "./accounts";
@@ -142,7 +143,18 @@ export class TaskRunner {
     const asks = !!task.agent && task.cli === "claude";
     // A CLI session belongs to the folder it ran in, so a new worktree (or the folder itself, after one) starts a new one.
     const stored = RESUMES.has(task.cli) && !isolated?.created ? await this.opts.sessions.get(task.threadId, task.cli, task.account) : undefined;
-    const session = stored && (await ranIn(stored, cwd, isolated ? null : { folder, threadId: task.threadId })) ? stored : undefined;
+    let session = stored && (await ranIn(stored, cwd, isolated ? null : { folder, threadId: task.threadId })) ? stored : undefined;
+    // A thread made from the person's own session starts with a copy of it, which gets the whole prompt.
+    if (!session && task.session && task.cli === "claude") {
+      try {
+        session = { id: await copyClaudeSession({ id: task.session.id, folder, cwd, configDir: login.CLAUDE_CONFIG_DIR }), cwd };
+        log("  continuing a copy of a Claude Code session started here");
+      } catch (err) {
+        // Only the first turn needs it: a later one here has the thread itself to go on from.
+        if (!task.agent?.resume) return fail(`Could not continue the Claude Code session this thread was made from: ${errorLine(err)}.`);
+        log(`  the Claude Code session this thread was made from is gone (${errorLine(err)}); starting a new one`);
+      }
+    }
     // A session that saw the thread's last turn already holds the thread: it only needs what is new.
     const short = session && task.agent?.resume && session.task === task.agent.resume.after ? task.agent.resume.prompt : undefined;
     log(`▶ ${adapter.id}${task.account ? `@${task.account}` : ""} in ${cwd}: ${task.prompt.split("\n")[0]!.slice(0, 80)}`);

@@ -131,6 +131,12 @@ export class SessionStore {
     return typeof value === "string" ? { id: value } : value;
   }
 
+  /** Every session Myrel's threads run in, of any CLI. */
+  async ids(): Promise<Set<string>> {
+    const all = (await readJson<Record<string, string | StoredSession>>(this.path)) ?? {};
+    return new Set(Object.values(all).map((s) => (typeof s === "string" ? s : s.id)));
+  }
+
   async set(threadId: string, cli: CliId, session: StoredSession, account?: string): Promise<void> {
     const all = (await readJson<Record<string, string | StoredSession>>(this.path)) ?? {};
     all[sessionKey(threadId, cli, account)] = session;

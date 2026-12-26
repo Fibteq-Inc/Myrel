@@ -8,6 +8,7 @@ import { useProjectContext } from "../lib/project-context";
 import { cn, Kbd, useRelativeTime } from "../lib/ui";
 import { ChildThreads } from "./chat/thread-card";
 import { threadActivity, ThreadStatusIcon, WaitingBadge } from "./chat/thread-status";
+import { CliSessionsButton } from "./cli-sessions";
 import { ProjectResearch } from "./project-research";
 import { useProjectView } from "./project-view";
 
@@ -77,6 +78,7 @@ export function ProjectThreads() {
               <span className="max-sm:sr-only">{t("sidebar.newRequest")}</span>
             </button>
           </div>
+          <CliSessionsButton project={project} />
 
           {open.length === 0 && (
             <p className="px-2.5 py-2 text-[13px] text-subtle">{query ? t("sidebar.noMatch") : t("sidebar.noThreads")}</p>
