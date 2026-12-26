@@ -5,6 +5,16 @@ description: Tell Myrel how your project works, once, for every task.
 
 Every task in the project works from three things: instructions and memory, in the **Memory and instructions** tab (the brain icon; **Memory** in the mobile app), and files, in the **Files** tab.
 
+## Let Myrel get to know the project
+
+After you connect a repository or a folder on your computer to a project that has no instructions and no memory yet, the project chat asks **Shall I get to know the project?** once. Owners and admins see it.
+
+- **Get to know it** opens a thread that only reads: the README, `AGENTS.md` and `CLAUDE.md`, the packages, tests, CI and recent commits. It changes no code and opens no pull request.
+- It then proposes a short draft of instructions, up to five memory notes and up to three routines. Each comes on a card of its own, and nothing is saved until you choose **Allow this change**.
+- **Not now** puts the offer away for everyone in the project. You can still ask for the same in your own words.
+
+It never starts by itself, and it counts towards your usage like any other task.
+
 ## Instructions
 
 Rules every task in the project follows, such as the tone to write in, the branch to use or who to check with before something is published.

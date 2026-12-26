@@ -162,11 +162,11 @@ export function cardWaitsResult(reason: IssueCardReason | null): string {
 export const MAX_EXTERNAL_CARDS = 5;
 
 /** The tool's answer when the same call already waits on a card, or as many cards wait as may. `open`: that card, or the oldest one. */
-export function cardOccupiedResult(open: Pick<ExternalApproval, "tool" | "input">, tool: string, input: Record<string, unknown>): string {
+export function cardOccupiedResult(open: Pick<ExternalApproval, "tool" | "input">, tool: string, input: Record<string, unknown>, limit = MAX_EXTERNAL_CARDS): string {
   const { what } = describeCall(open.tool, open.input, "en");
   return open.tool === tool && JSON.stringify(open.input) === JSON.stringify(input)
     ? `Not done yet: this same change already waits on its card in the thread (${what}). Do not call the tool again; Myrel makes it once a person allows it.`
-    : `Not done yet: ${MAX_EXTERNAL_CARDS} cards already wait for the person in this thread (the oldest: ${what}), and no card was posted for this change. Say in your reply that this change has no card yet; call the tool again once they answered one.`;
+    : `Not done yet: ${limit} cards already wait for the person in this thread (the oldest: ${what}), and no card was posted for this change. Say in your reply that this change has no card yet; call the tool again once they answered one.`;
 }
 
 type CardMessage = { id: string; authorKind: string; body: string; attachments?: unknown[] | null; pick?: DecisionPick | null };
@@ -229,13 +229,21 @@ export function describeCall(tool: string, input: Record<string, unknown>, langu
       return { what: l === "tr" ? `hafızadan **${s("name")}** notunu silmek` : `delete the memory note **${s("name")}**`, detail: "" };
     case "create_routine":
     case "update_routine": {
+      const { prompt, ...rest } = input;
       const name = s("name") || s("routine_id");
       return {
         what:
           tool === "create_routine"
             ? l === "tr" ? `**${name}** rutinini kurmak` : `schedule the routine **${name}**`
             : l === "tr" ? `**${name}** rutinini değiştirmek` : `change the routine **${name}**`,
-        detail: JSON.stringify(input, null, 2),
+        detail: [
+          Object.entries(rest)
+            .map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`)
+            .join("\n"),
+          typeof prompt === "string" ? prompt : "",
+        ]
+          .filter(Boolean)
+          .join("\n\n"),
       };
     }
     case "set_routine_paused":
@@ -317,8 +325,8 @@ export function approvalMessage(tool: string, input: Record<string, unknown>, so
           ? `${read}Ajan ${what} istiyor. Projedeki bütün ajanlar bu talimatlara uyar, bu yüzden önce senin onayın gerekiyor.`
           : `${read}The agent wants to ${what}. Every agent in the project follows them, so a person allows it first.`
       : l === "tr"
-      ? `Bu thread dışarıdan gelen içerik okudu (${from}). Ajan ${what} istiyor; bu tür değişiklikler sonraki ajanları da etkilediği için önce senin onayın gerekiyor.`
-      : `This thread read content from outside the project (${from}). The agent wants to ${what}; changes like this reach later agents too, so a person allows them first.`;
+      ? `${read}Ajan ${what} istiyor; bu tür değişiklikler sonraki ajanları da etkilediği için önce senin onayın gerekiyor.`
+      : `${read}The agent wants to ${what}; changes like this reach later agents too, so a person allows them first.`;
   const who =
     l === "tr"
       ? "Yalnızca thread'i isteyen kişi ya da projenin sahibi veya bir yöneticisi yanıtlayabilir."

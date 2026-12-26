@@ -15,7 +15,7 @@ import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tansta
 import { Link } from "@tanstack/react-router";
 import { ArrowUpToLine, Folder, FolderMinus, FolderPlus, FolderX, MoreHorizontal, Plus, Trash2 } from "lucide-react";
 import { type ReactNode, useState } from "react";
-import { api, projectSettingsQuery, runnersQuery, workspaceQuery, workspacesQuery } from "../lib/api";
+import { api, projectSettingsQuery, runnersQuery, tourQuery, workspaceQuery, workspacesQuery } from "../lib/api";
 import { useFormat } from "../lib/format";
 import { Button, cn, errorMessage, GhostButton } from "../lib/ui";
 import { cliName, effortName } from "./chat/cli-picker";
@@ -54,7 +54,12 @@ export function ThreadPlaces({ project, canManage }: { project: Project; canMana
   const toggle = (row: string) => setOpen(open === row ? null : row);
   const [joining, setJoining] = useState(false);
 
-  const refresh = () => queryClient.invalidateQueries({ queryKey: workspaceQuery(project.id).queryKey });
+  const refresh = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: workspaceQuery(project.id).queryKey }),
+      // The first folder makes the offer to get to know the project due.
+      queryClient.invalidateQueries({ queryKey: tourQuery(project.id).queryKey }),
+    ]);
   const addFolder = useMutation({
     mutationFn: ({ path, runnerId }: { path: string; runnerId: string }) => api.addWorkspaceFolder(project.id, path, runnerId),
     onSuccess: refresh,

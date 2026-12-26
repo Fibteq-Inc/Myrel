@@ -20,6 +20,7 @@ import { ChatSkeleton } from "./skeleton";
 import { StarterExamples, StarterList } from "./starter";
 import { ThreadCard } from "./thread-card";
 import { ComputerTip } from "./tips";
+import { TourCard } from "./tour-card";
 import { waitingAnchor } from "./waiting-cards";
 
 const NONE: Message[] = [];
@@ -107,6 +108,7 @@ export function ProjectChat({ me, className = "" }: { me: string; className?: st
           {!asked &&
             (ready ? (
               <EmptyChat>
+                <TourCard project={project} />
                 <StarterExamples onPick={(text, select) => composer.current?.fill(text, select)} />
                 <StarterList project={project} asked={false} />
               </EmptyChat>
@@ -143,6 +145,7 @@ export function ProjectChat({ me, className = "" }: { me: string; className?: st
           })}
           <LaterMessages later={history.later} onShow={history.showLater} />
           {thinking && !history.later && <Thinking />}
+          {ready && asked && !history.later && <TourCard project={project} />}
           {ready && asked && !history.later && <ComputerTip threads={Object.values(state.threads)} />}
         </div>
       </ScrollToEnd>
